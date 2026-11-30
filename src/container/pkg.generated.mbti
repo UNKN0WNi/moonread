@@ -16,6 +16,8 @@ pub fn build_checked(String, Array[(String, String)], Int32) -> (Archive, Array[
 
 pub fn build_checked_with_binaries(String, Array[(String, String)], Array[(String, Array[Int32])], Int32) -> (Archive, Array[String], Bool)
 
+pub fn build_checked_with_raw(String, Array[(String, String)], Array[(String, Array[Int32])], Array[(String, Array[Int32])], Int32) -> (Archive, Array[String], Bool)
+
 pub fn entries(Archive) -> Array[EntryInfo]
 
 pub fn entry_count(Archive) -> Int32
@@ -50,6 +52,7 @@ pub(all) struct Archive {
   name : String
   items : Array[(String, String)]
   binaries : Array[(String, Array[Int32])]
+  raw : Array[(String, Array[Int32])]
 }
 
 #derive(Eq, @debug.Debug)

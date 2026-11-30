@@ -33,11 +33,18 @@ pub(all) struct Archive {
   name : String
   items : Array[(String, String)]
   binaries : Array[(String, Array[Int32])]
+  /// 每个条目的**原始解包字节**（文本条目也保留）。UTF-16 OPF 的字节
+  /// 不能被 `read_bytes` 按 UTF-8 重新编码后交给宿主（N1）。
+  raw : Array[(String, Array[Int32])]
 }
 
 ///|
 pub fn archive(name : String, items : Array[(String, String)]) -> Archive {
-  Archive::{ name, items, binaries: [], }
+  let raw : Array[(String, Array[Int32])] = []
+  for kv in items {
+    raw.push((kv.0, @util.utf8_encode(kv.1)))
+  }
+  Archive::{ name, items, binaries: [], raw, }
 }
 
 ///|
@@ -46,7 +53,14 @@ pub fn archive_with_binaries(
   items : Array[(String, String)],
   binaries : Array[(String, Array[Int32])],
 ) -> Archive {
-  Archive::{ name, items, binaries, }
+  let raw : Array[(String, Array[Int32])] = []
+  for kv in items {
+    raw.push((kv.0, @util.utf8_encode(kv.1)))
+  }
+  for kv in binaries {
+    raw.push(kv)
+  }
+  Archive::{ name, items, binaries, raw, }
 }
 
 ///|
@@ -104,23 +118,15 @@ pub fn all_names(a : Archive) -> Array[String] {
 /// 读取任意条目的原始字节。文本条目按 UTF-8 重新编码为字节，
 /// 二进制条目直接返回归档时保存的字节。找不到时返回带归档名的错误。
 pub fn read_bytes(a : Archive, name : String) -> Result[Array[Int32], String] {
+  // 原始字节优先：文本条目可能是 UTF-16，重新按 UTF-8 编码就不是原书内容。
+  for kv in a.raw {
+    if kv.0 == name {
+      return Ok(kv.1)
+    }
+  }
   match find_index(a, name) {
     Some(i) => Ok(@util.utf8_encode(a.items[i].1))
-    None => {
-      let mut j = 0
-      let mut found : Array[Int32]? = None
-      while j < a.binaries.length() {
-        if a.binaries[j].0 == name {
-          found = Some(a.binaries[j].1)
-          break
-        }
-        j = j + 1
-      }
-      match found {
-        Some(b) => Ok(b)
-        None => Err("归档 '" + a.name + "' 中不存在条目 '" + name + "'")
-      }
-    }
+    None => Err("归档 '" + a.name + "' 中不存在条目 '" + name + "'")
   }
 }
 
@@ -188,9 +194,23 @@ pub fn build_checked_with_binaries(
   binaries : Array[(String, Array[Int32])],
   budget_bytes : Int32,
 ) -> (Archive, Array[String], Bool) {
+  build_checked_with_raw(name, items, binaries, [], budget_bytes)
+}
+
+///|
+/// 与 `build_checked_with_binaries` 相同，但文本条目也带上原始解包字节。
+/// 预算按**真实字节数**计，而不是重新编码后的 UTF-8 长度（N1）。
+pub fn build_checked_with_raw(
+  name : String,
+  items : Array[(String, String)],
+  binaries : Array[(String, Array[Int32])],
+  raw_items : Array[(String, Array[Int32])],
+  budget_bytes : Int32,
+) -> (Archive, Array[String], Bool) {
   let warnings : Array[String] = []
   let kept : Array[(String, String)] = []
   let kept_bin : Array[(String, Array[Int32])] = []
+  let kept_raw : Array[(String, Array[Int32])] = []
   let mut total = 0
   let mut truncated = false
   for kv in items {
@@ -201,7 +221,8 @@ pub fn build_checked_with_binaries(
     match find_index(archive_with_binaries(name, kept, kept_bin), kv.0) {
       Some(_) => warnings.push("重复条目名 '" + kv.0 + "'，保留首个")
       None => {
-        let l = @util.utf8_len(kv.1)
+        let raw_bytes = raw_bytes_of(raw_items, kv.0, @util.utf8_encode(kv.1))
+        let l = raw_bytes.length()
         if budget_bytes > 0 && total + l > budget_bytes {
           warnings.push(
             "输出总量超出预算 " +
@@ -215,6 +236,7 @@ pub fn build_checked_with_binaries(
         }
         total = total + l
         kept.push((kv.0, kv.1))
+        kept_raw.push((kv.0, raw_bytes))
       }
     }
   }
@@ -240,10 +262,29 @@ pub fn build_checked_with_binaries(
         }
         total = total + l
         kept_bin.push((kv.0, kv.1))
+        kept_raw.push(kv)
       }
     }
   }
-  (Archive::{ name, items: kept, binaries: kept_bin, }, warnings, truncated)
+  (
+    Archive::{ name, items: kept, binaries: kept_bin, raw: kept_raw, },
+    warnings,
+    truncated,
+  )
+}
+
+///|
+fn raw_bytes_of(
+  raw_items : Array[(String, Array[Int32])],
+  name : String,
+  fallback : Array[Int32],
+) -> Array[Int32] {
+  for kv in raw_items {
+    if kv.0 == name {
+      return kv.1
+    }
+  }
+  fallback
 }
 
 ///|

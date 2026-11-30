@@ -37,11 +37,22 @@ pub(all) struct DecodedEntry {
 
 ///|
 pub fn text_entry(name : String, content : String) -> DecodedEntry {
+  text_entry_bytes(name, content, @util.utf8_encode(content))
+}
+
+///|
+/// 文本条目连同**原始解包字节**一起保存：UTF-16 的 OPF 不能按 UTF-8
+/// 重新编码后交给 `read_bytes`（N1）。
+pub fn text_entry_bytes(
+  name : String,
+  content : String,
+  bytes : Array[Int32],
+) -> DecodedEntry {
   DecodedEntry::{
     name,
-    byte_len: @util.utf8_len(content),
+    byte_len: bytes.length(),
     text: Some(content),
-    bytes: [],
+    bytes,
   }
 }
 
@@ -82,6 +93,7 @@ pub fn entries_to_archive(
   }
   let text_items : Array[(String, String)] = []
   let binary_items : Array[(String, Array[Int32])] = []
+  let raw_items : Array[(String, Array[Int32])] = []
   let binary_names : Array[String] = []
   let warnings : Array[String] = []
   let mut total = 0
@@ -108,15 +120,18 @@ pub fn entries_to_archive(
       )
     }
     match e.text {
-      Some(t) => text_items.push((e.name, t))
+      Some(t) => {
+        text_items.push((e.name, t))
+        raw_items.push((e.name, e.bytes))
+      }
       None => {
         binary_names.push(e.name)
         binary_items.push((e.name, e.bytes))
       }
     }
   }
-  let (a, cw, cut) = @container.build_checked_with_binaries(
-    name, text_items, binary_items, budget_bytes,
+  let (a, cw, cut) = @container.build_checked_with_raw(
+    name, text_items, binary_items, raw_items, budget_bytes,
   )
   if cut {
     // 这一层已经按同一份预算逐条累加过，正常不会走到这里；留一道

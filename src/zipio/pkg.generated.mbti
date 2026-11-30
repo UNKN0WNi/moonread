@@ -23,6 +23,8 @@ pub fn open_epub_bytes(String, Bytes, Int32) -> Result[ZipReport, String]
 
 pub fn text_entry(String, String) -> DecodedEntry
 
+pub fn text_entry_bytes(String, String, Array[Int32]) -> DecodedEntry
+
 // Errors
 
 // Types and methods

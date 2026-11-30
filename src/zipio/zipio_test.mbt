@@ -119,3 +119,93 @@ test "A7 构造期截断有显式标记" {
   assert_eq(cut2, false, msg="预算刚好够时不算截断")
   assert_eq(@container.entry_count(a2), 3)
 }
+
+///|
+fn ints_to_fixed(xs : Array[Int32]) -> FixedArray[Byte] {
+  let out = FixedArray::make(xs.length(), b'\x00')
+  let mut i = 0
+  while i < xs.length() {
+    out[i] = xs[i].to_byte()
+    i = i + 1
+  }
+  out
+}
+
+///|
+/// N1：UTF-16 的 OPF 解码成文本供内核读，但 `read_bytes` 必须给回原字节。
+test "N1 文本条目保留原始字节，预算也按原字节计" {
+  let payload : Array[Int32] = [0xff, 0xfe]
+  for ch in @util.to_chars("<package/>") {
+    let cp = @util.char_to_int(ch)
+    payload.push(cp & 0xff)
+    payload.push(cp >> 8)
+  }
+  let z = make_zip([
+    ("mimetype", @fzip.str_to_u8("application/epub+zip")),
+    ("OEBPS/book.opf", ints_to_fixed(payload)),
+  ])
+  match @zipio.open_archive_from_bytes("utf16.epub", z, 1048576) {
+    Err(e) => assert_true(false, msg=e)
+    Ok(r) => {
+      match @container.read_bytes(r.archive, "OEBPS/book.opf") {
+        Err(e) => assert_true(false, msg=e)
+        Ok(b) => {
+          assert_true(b.length() == payload.length(), msg="字节数不变")
+          assert_true(b[0] == 0xff && b[1] == 0xfe, msg="BOM 仍是原字节")
+        }
+      }
+      match @container.read(r.archive, "OEBPS/book.opf") {
+        Ok(t) => assert_true(@util.contains(t, "package"), msg="文本通道仍可读")
+        Err(e) => assert_true(false, msg=e)
+      }
+      assert_eq(r.total_bytes, 20 + payload.length())
+    }
+  }
+}
+
+///|
+/// A3：后缀与开头 1 KiB 都不参与文本判定。
+test "A3 长版权注释、前导空行与非文本后缀仍进文本通道" {
+  let long_comment = "/*" + "x".repeat(1100) + "*/\nbody { color: red; }"
+  let leading = "\n".repeat(1025) + "<p>ok</p>"
+  let z = make_zip([
+    ("mimetype", @fzip.str_to_u8("application/epub+zip")),
+    ("OEBPS/a.css", @fzip.str_to_u8(long_comment)),
+    ("OEBPS/b.xhtml", @fzip.str_to_u8(leading)),
+    ("OEBPS/c.jpg", @fzip.str_to_u8("<p>xhtml 叫 jpg</p>")),
+  ])
+  match @zipio.open_archive_from_bytes("a3.epub", z, 1048576) {
+    Err(e) => assert_true(false, msg=e)
+    Ok(r) => {
+      assert_eq(r.text_names.length(), 4)
+      match @container.read(r.archive, "OEBPS/a.css") {
+        Ok(t) => assert_true(@util.contains(t, "color: red"), msg="CSS 没丢")
+        Err(e) => assert_true(false, msg=e)
+      }
+      match @container.read(r.archive, "OEBPS/c.jpg") {
+        Ok(t) => assert_true(@util.contains(t, "xhtml"), msg="后缀不再决定角色")
+        Err(e) => assert_true(false, msg=e)
+      }
+    }
+  }
+}
+
+///|
+/// A8：mimetype 内容必须精确，尾部换行不能被 trim 放过。
+test "A8 mimetype 尾部多一个换行被报告" {
+  let z = make_zip([
+    ("mimetype", @fzip.str_to_u8("application/epub+zip\n")),
+  ])
+  match @zipio.open_archive_from_bytes("a8.epub", z, 1048576) {
+    Err(e) => assert_true(false, msg=e)
+    Ok(r) => {
+      let mut hit = false
+      for w in r.warnings {
+        if @util.contains(w, "精确") {
+          hit = true
+        }
+      }
+      assert_true(hit, msg="尾部换行应告警")
+    }
+  }
+}

@@ -43,50 +43,43 @@ fn fixed_to_ints(b : FixedArray[Byte]) -> Array[Int32] {
 }
 
 ///|
-/// 已知的二进制扩展名。不在名单里的条目会先尝试按文本解码，
-/// 解码失败或含 NUL 才当二进制——这样 manifest 声明的无后缀 XHTML
-/// （`EPUB/read`）不会再被后缀白名单提前剔出文本通道。
-fn is_binary_ext(name : String) -> Bool {
-  let n = @util.ascii_lower(name)
-  @util.ends_with(n, ".png") ||
-  @util.ends_with(n, ".jpg") ||
-  @util.ends_with(n, ".jpeg") ||
-  @util.ends_with(n, ".jpe") ||
-  @util.ends_with(n, ".gif") ||
-  @util.ends_with(n, ".webp") ||
-  @util.ends_with(n, ".bmp") ||
-  @util.ends_with(n, ".tif") ||
-  @util.ends_with(n, ".tiff") ||
-  @util.ends_with(n, ".ico") ||
-  @util.ends_with(n, ".avif") ||
-  @util.ends_with(n, ".svgz") ||
-  @util.ends_with(n, ".ttf") ||
-  @util.ends_with(n, ".otf") ||
-  @util.ends_with(n, ".woff") ||
-  @util.ends_with(n, ".woff2") ||
-  @util.ends_with(n, ".eot") ||
-  @util.ends_with(n, ".mp3") ||
-  @util.ends_with(n, ".mp4") ||
-  @util.ends_with(n, ".m4a") ||
-  @util.ends_with(n, ".m4b") ||
-  @util.ends_with(n, ".ogg") ||
-  @util.ends_with(n, ".oga") ||
-  @util.ends_with(n, ".opus") ||
-  @util.ends_with(n, ".wav") ||
-  @util.ends_with(n, ".aac") ||
-  @util.ends_with(n, ".webm") ||
-  @util.ends_with(n, ".zip") ||
-  @util.ends_with(n, ".pdf") ||
-  @util.ends_with(n, ".jfif")
+/// 二进制判定只看**字节本身**（NUL / UTF-8 可解码性），不看扩展名、
+/// 更不看开头 1 KiB 有没有标记字符。合法 CSS 可以长达 1 KiB 的版权注释，
+/// XHTML 可以前导大量空行，manifest 声明的 XHTML 也可以叫 `.jpg`（A3）。
+fn has_nul(bytes : Array[Int32]) -> Bool {
+  for b in bytes {
+    if b == 0 {
+      return true
+    }
+  }
+  false
 }
 
 ///|
-/// 按 BOM 与内容把条目字节解码成文本：
-/// - UTF-8 BOM（EF BB BF）剥掉后按 UTF-8；
-/// - UTF-16 LE/BE BOM 按对应字节序解码（EPUB 允许 UTF-16 的 OPF/CSS）；
-/// - 其余按 UTF-8。
-/// BOM 是编码标记，不是文档字符，必须在这里剥掉，否则 XML 入口会在
-/// 第一个字符处报错。
+/// UTF-16 的文本必然含 NUL 字节，不能用 NUL 把它判成二进制。
+fn has_utf16_bom(bytes : Array[Int32]) -> Bool {
+  bytes.length() >= 2 &&
+    ((bytes[0] == 0xff && bytes[1] == 0xfe) ||
+      (bytes[0] == 0xfe && bytes[1] == 0xff))
+}
+
+///|
+fn be16(d : FixedArray[Byte], i : Int32) -> Int32 {
+  d[i].to_int() * 256 + d[i + 1].to_int()
+}
+
+///|
+fn be32(d : FixedArray[Byte], i : Int32) -> Int32 {
+  // 用位移而非乘法：0xff << 24 会越过 Int32 正数范围，乘法在 debug 下 panic。
+  (d[i].to_int() << 24) |
+    (d[i + 1].to_int() << 16) |
+    (d[i + 2].to_int() << 8) |
+    d[i + 3].to_int()
+}
+
+///|
+/// 按 BOM 与内容把条目字节解码成文本：UTF-8 BOM 剥掉；UTF-16 LE/BE
+/// 按字节序解码（EPUB 允许 UTF-16 的 OPF/CSS）；其余按 UTF-8。
 fn decode_text_bytes(bytes : Array[Int32]) -> Result[String, String] {
   let n = bytes.length()
   if n >= 3 && bytes[0] == 0xef && bytes[1] == 0xbb && bytes[2] == 0xbf {
@@ -113,22 +106,78 @@ fn slice_ints(xs : Array[Int32], from : Int32, to : Int32) -> Array[Int32] {
 }
 
 ///|
-/// 文本判定：解码成功、前 1 KiB 无 NUL，且看起来像标记 / JSON / CSS / 纯文本。
-fn looks_like_text(text : String) -> Bool {
-  let cs = @util.to_chars(text)
+/// 中央目录里每个条目的 UTF-8 标志位（bit 11），顺序与 `unzip_sync` 一致。
+/// fzip 只返回名字与内容，不返回标志位；按原始名字解码一次必须知道它（A4）。
+fn utf8_flags(d : FixedArray[Byte]) -> Array[Bool] {
+  let out : Array[Bool] = []
+  let n = d.length()
+  if n < 22 {
+    return out
+  }
+  let floor = if n > 65557 { n - 65557 } else { 0 }
+  let mut eocd = -1
+  let mut i = n - 22
+  while i >= floor {
+    if d[i].to_int() == 0x50 && d[i + 1].to_int() == 0x4b &&
+      d[i + 2].to_int() == 0x05 && d[i + 3].to_int() == 0x06 {
+      eocd = i
+      break
+    }
+    i = i - 1
+  }
+  if eocd < 0 {
+    return out
+  }
+  if eocd + 22 > n {
+    return out
+  }
+  let entries = be16(d, eocd + 10)
+  let mut o = be32(d, eocd + 16)
+  // ZIP64 的哨兵值按 Int32 解读会是负数；本函数只用于读标志位，
+  // 遇到哨兵直接放弃，不能拿负下标去索引字节数组。
+  if o < 0 {
+    return out
+  }
+  let mut k = 0
+  while k < entries && o >= 0 && o + 46 <= n {
+    if d[o].to_int() != 0x50 || d[o + 1].to_int() != 0x4b ||
+      d[o + 2].to_int() != 0x01 || d[o + 3].to_int() != 0x02 {
+      break
+    }
+    out.push((be16(d, o + 8) & 2048) != 0)
+    o = o + 46 + be16(d, o + 28) + be16(d, o + 30) + be16(d, o + 32)
+    k = k + 1
+  }
+  out
+}
+
+///|
+/// mimetype 必须是**第一个本地头**、STORED、内容精确为 `application/epub+zip`。
+/// 中央目录顺序是对的，但不能替代物理顺序（A8）。
+fn mimetype_warning(d : FixedArray[Byte]) -> String? {
+  let n = d.length()
+  if n < 30 || d[0].to_int() != 0x50 || d[1].to_int() != 0x4b ||
+    d[2].to_int() != 0x03 || d[3].to_int() != 0x04 {
+    return Some("首个本地 ZIP 头不是文件头，无法确认 mimetype 位置")
+  }
+  let name_len = be16(d, 26)
+  if 30 + name_len > n {
+    return Some("首个本地 ZIP 头的文件名越界")
+  }
+  let name : Array[Int32] = []
   let mut i = 0
-  let mut markup = false
-  while i < cs.length() && i < 1024 {
-    let cp = @util.char_to_int(cs[i])
-    if cp == 0 {
-      return false
-    }
-    if cs[i] == '<' || cs[i] == '{' || cs[i] == '[' || cs[i] == '@' {
-      markup = true
-    }
+  while i < name_len {
+    name.push(d[30 + i].to_int())
     i = i + 1
   }
-  markup || cs.length() == 0
+  let want = @util.utf8_encode("mimetype")
+  if name != want {
+    return Some("第一个本地 ZIP 头是 '" + @util.utf8_decode(name).unwrap_or("?") + "'，不是 mimetype")
+  }
+  if be16(d, 8) != 0 {
+    return Some("mimetype 必须 STORED 存放，实际 compression method=" + be16(d, 8).to_string())
+  }
+  None
 }
 
 ///|
@@ -156,33 +205,54 @@ pub fn open_archive_from_bytes(
     @fzip.FzipError(message~, ..) => return Err(adapter_error("fzip", message))
   }
   let entries : Array[DecodedEntry] = []
+  let flags = utf8_flags(data)
+  let mut idx = 0
   for (raw_name, content) in unzipped {
-    let entry_name = fix_name(raw_name)
+    // 标志位 11 已置时 fzip 已按 UTF-8 解出名字，不能再 Latin-1 往返一次。
+    let entry_name = if idx < flags.length() && flags[idx] {
+      raw_name
+    } else {
+      fix_name(raw_name)
+    }
     let bytes = fixed_to_ints(content)
-    // mimetype 是精确字节串（`application/epub+zip`），没有标记字符，
-    // 必须强制走文本通道，否则会被 looks_like_text 判成二进制。
-    if entry_name == "mimetype" {
+    let text = if entry_name == "mimetype" {
       match @util.utf8_decode(bytes) {
-        Ok(text) => entries.push(text_entry(entry_name, text))
-        Err(_) => entries.push(binary_entry(entry_name, bytes))
+        Ok(t) => Some(t)
+        Err(_) => None
       }
-    } else if is_binary_ext(entry_name) {
-      entries.push(binary_entry(entry_name, bytes))
     } else {
       match decode_text_bytes(bytes) {
-        Ok(text) =>
-          if looks_like_text(text) {
-            entries.push(text_entry(entry_name, text))
+        Ok(t) =>
+          if has_nul(bytes) && !has_utf16_bom(bytes) {
+            None
           } else {
-            entries.push(binary_entry(entry_name, bytes))
+            Some(t)
           }
-        Err(_) => entries.push(binary_entry(entry_name, bytes))
+        Err(_) => None
       }
     }
+    match text {
+      Some(t) => entries.push(text_entry_bytes(entry_name, t, bytes))
+      None => entries.push(binary_entry(entry_name, bytes))
+    }
+    idx = idx + 1
   }
   match entries_to_archive(name, entries, budget_bytes) {
     Err(msg) => Err(adapter_error("fzip", msg))
-    Ok(r) => Ok(r)
+    Ok(res) => {
+      let r = res
+      match mimetype_warning(data) {
+        Some(w) => r.warnings.push("mimetype 检查：" + w)
+        None => ()
+      }
+      // 精确字节串：末尾多一个换行也是违规，不能靠 trim 放过。
+      for m in r.archive.raw {
+        if m.0 == "mimetype" && m.1 != @util.utf8_encode("application/epub+zip") {
+          r.warnings.push("mimetype 内容必须精确为 application/epub+zip（不接受尾部空白）")
+        }
+      }
+      Ok(r)
+    }
   }
 }
 
