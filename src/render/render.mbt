@@ -110,9 +110,9 @@ fn is_svg_visual(t : String) -> Bool {
 ///|
 /// 元素是否不可见（应被排除出可见块）：
 /// - `hidden` 属性（HTML5 全局属性）；
-/// - `aria-hidden="true"`；
 /// - `template` / `script` / `style` / `head` / `title` 的内容不是正文。
-/// 这是 DOM 层的语义排除，不是 CSS 布局实现。
+/// `aria-hidden="true"` 只影响辅助技术，**不能**删掉视觉可见文字（R2）：
+/// 这是 DOM 层的视觉可见性判断，不是 CSS 布局实现，也不是无障碍树。
 fn is_hidden_element(el : @xml.Element) -> Bool {
   let t = @util.ascii_lower(@xml.local_name(el.tag))
   if t == "template" ||
@@ -129,10 +129,6 @@ fn is_hidden_element(el : @xml.Element) -> Bool {
       if @util.ascii_lower(@util.trim(v)) != "false" {
         return true
       }
-    None => ()
-  }
-  match @xml.attr_ci(el, "aria-hidden") {
-    Some(v) => if @util.ascii_lower(@util.trim(v)) == "true" { return true }
     None => ()
   }
   false
@@ -238,7 +234,9 @@ fn collect_leaf_blocks(
   let has_block_child = contains_block_child(el)
   let tag_l = @util.ascii_lower(@xml.local_name(el.tag))
   // figure 的图片与图注必须同页：整体作为不可拆块，不拆成两个块。
-  if tag_l == "figure" {
+  if tag_l == "figure" || tag_l == "svg" {
+    // 一张 SVG 画布是一个不可拆的整体：同一画布里的多个图元不能被拆成
+    // 多个可分页块，否则页边界会把一幅图切到两页（R1）。
     out.push(measure_one(el, my_path, chars_per_line, line_height))
     return
   }
@@ -345,7 +343,11 @@ fn emit_list_item(
     match c {
       @xml.EText(t) => buf = buf + t
       @xml.EPi(_, _) => ()
-      @xml.EElement(child) =>
+      @xml.EElement(child) => {
+        if is_hidden_element(child) {
+          continue
+        }
+        let tag = @util.ascii_lower(@xml.local_name(child.tag))
         if is_list_tag(child.tag) {
           flush_list_segment(
             buf, cp, seg, out, chars_per_line, line_height, depth, item, ordered,
@@ -361,9 +363,15 @@ fn emit_list_item(
             line_height,
             depth + 1,
           )
+        } else if tag == "br" {
+          // `text_of(<br>)` 看不到父节点里的 br 标记，这里单独补上（R4）。
+          buf = buf + BR_MARK.to_string()
+        } else if tag == "img" {
+          buf = buf + alt_text(child)
         } else {
           buf = buf + text_of(child)
         }
+      }
     }
   }
   flush_list_segment(
@@ -451,6 +459,9 @@ fn collect_list(
     match c {
       @xml.EElement(li) =>
         if @util.ascii_lower(@xml.local_name(li.tag)) == "li" {
+          if is_hidden_element(li) {
+            continue
+          }
           let cp = @xml.child_path(my_path, li.tag, idx)
           idx = idx + 1
           // `li value` 覆盖当前序号。
@@ -617,12 +628,21 @@ fn text_of(el : @xml.Element) -> String {
       @xml.EText(t) => out = out + t
       @xml.EPi(_, _) => ()
       @xml.EElement(child) => {
+        if is_hidden_element(child) {
+          continue
+        }
         let tag = @util.ascii_lower(@xml.local_name(child.tag))
         if tag == "br" {
           // 用占位符区分「显式 <br>」与源码空白，交给 normalize_ws 处理。
           out = out + BR_MARK.to_string()
         } else if tag == "pre" {
           out = out + raw_text(child)
+        } else if tag == "img" {
+          // 插图没有文字子节点；替代文字就是它进入可见文本的唯一表示（R1）。
+          out = out + alt_text(child)
+        } else if tag == "td" || tag == "th" {
+          // 单元格之间给一个可辨认的边界，否则 2×2 表格压成 Cost20Tax3（R5）。
+          out = out + " " + text_of(child)
         } else {
           out = out + text_of(child)
         }
@@ -666,7 +686,7 @@ pub fn preserved_text(el : @xml.Element) -> String {
 ///|
 /// `<br>` 在文本收集阶段的占位符。它是**显式换行**，必须在空白折叠后
 /// 仍保留；源码里的普通换行则应按 HTML 空白规则折成空格。
-const BR_MARK : Char = '\u{E000}'
+const BR_MARK : Char = '\u{FFFF}'
 
 ///|
 fn normalize_ws(raw : String, preserve : Bool) -> String {

@@ -698,3 +698,20 @@ test "T3 页内几何不自洽时单调不变式失败" {
     msg="y 不连续必须被发现",
   )
 }
+
+///|
+/// R6：9/10 页遇到 12 行段落时，当前页没有合法切点，应整块移到下一页，
+/// 再按 10+2 切；旧实现先切 1 行，得到 1+9+2。
+test "R6 无合法切点时整块移到下一页再切" {
+  let p = page_limit(10.0)
+  let blocks = [
+    @paginate.text_block("a", 9, 1.0),
+    @paginate.text_block("b", 12, 1.0),
+  ]
+  let r = @paginate.paginate(blocks, p)
+  assert_true(@paginate.page_count(r) == 3, msg="三页")
+  assert_true(@paginate.approx_eq(r.pages[0].used, 9.0), msg="首页 9 行")
+  assert_true(@paginate.approx_eq(r.pages[1].used, 10.0), msg="次页 10 行")
+  assert_true(@paginate.approx_eq(r.pages[2].used, 2.0), msg="末页 2 行")
+  all_pass("R6", blocks, p)
+}

@@ -241,3 +241,88 @@ test "T3 等高块被替换或错序时可见文字不变式失败" {
     msg="错序必须被发现",
   )
 }
+
+///|
+fn panic_blocks(msg : String) -> Array[@render.MeasuredBlock] raise {
+  assert_true(false, msg=msg)
+  []
+}
+
+fn measure_text(xml : String) -> Array[String] raise {
+  let root = match @xml.parse_document(xml) {
+    Err(e) => panic_path(e)
+    Ok(r) => r
+  }
+  let blocks = match @render.measure(@render.Null, @render.RenderRequest::{
+    doc: root,
+    viewport_width: 400.0,
+    line_height: 20.0,
+    font_size_px: 16.0,
+    avg_char_width_ratio: 0.5,
+  }) {
+    Err(e) => panic_blocks(e)
+    Ok(bs) => bs
+  }
+  let out : Array[String] = []
+  for b in blocks {
+    out.push(b.block.text)
+  }
+  out
+}
+
+///|
+fn panic_path(msg : String) -> @xml.Element raise {
+  assert_true(false, msg=msg)
+  @xml.Element::{ tag: "", attrs: [], children: [], ns: [] }
+}
+
+///|
+/// R1：行内图片的替代文字与单一 SVG 画布都要进入块模型。
+test "R1 行内图片与多图元画布不丢内容也不被拆页" {
+  let texts = measure_text(
+    "<html><body><p><a><img alt=\"diagram\"/></a></p><svg viewBox=\"0 0 10 10\"><rect x=\"1\"/><circle r=\"2\"/><path d=\"M0 0\"/></svg></body></html>",
+  )
+  let mut has_alt = false
+  for t in texts {
+    if @util.contains(t, "diagram") {
+      has_alt = true
+    }
+  }
+  assert_true(has_alt, msg="图片替代文字不能在正文里消失")
+  assert_true(texts.length() == 2, msg="三个图元应合成一个画布块")
+}
+
+///|
+/// R2：`aria-hidden` 只影响辅助技术，视觉可见文字不能被删；嵌套 hidden 不测。
+test "R2 aria-hidden 保留文字，hidden 子树排除" {
+  let texts = measure_text(
+    "<html><body><p aria-hidden=\"true\">可见文字</p><div hidden=\"\"><p>隐藏文字</p></div></body></html>",
+  )
+  assert_true(texts.length() == 1, msg="只留一个可见块")
+  assert_true(@util.contains(texts[0], "可见文字"), msg="aria-hidden 不删视觉文字")
+}
+
+///|
+/// R4/R5：列表里的 br、图片替代文字与表格单元格边界都要保留。
+test "R4/R5 列表换行、图片与表格边界" {
+  let texts = measure_text(
+    "<html><body><ul><li>five<br/>six<img alt=\"pic\"/></li></ul><table><tr><td>Cost</td><td>20</td></tr><tr><td>Tax</td><td>3</td></tr></table></body></html>",
+  )
+  let joined = @util.join_nl(texts)
+  assert_true(@util.contains(joined, "five\nsix"), msg="li 里的 br 必须是换行")
+  assert_true(@util.contains(joined, "pic"), msg="列表里的 img 替代文字")
+  assert_true(@util.contains(joined, "Cost 20"), msg="单元格边界")
+  assert_true(@util.contains(joined, "Tax 3"), msg="第二行单元格边界")
+}
+
+///|
+/// R4：正文里合法的私用字符 U+E000 不是内部换行标记。
+test "R4 私用字符 U+E000 不被当作硬换行" {
+  let texts = measure_text(
+    "<html><body><p>A\u{E000}B</p></body></html>",
+  )
+  assert_true(
+    @util.contains(texts[0], "\u{E000}"),
+    msg="合法字符应原样保留",
+  )
+}

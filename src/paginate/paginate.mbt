@@ -516,8 +516,6 @@ pub fn paginate(blocks : Array[Block], policy : PagePolicy) -> Paginated {
     // 4) 可拆块：按行推进
     let mut rem = b.lines
     let mut is_first_piece = true
-    // 一整页能放的行数：判断「整块能不能整体移到下一页」要用它。
-    let lines_per_page = floor_lines(limit, b.line_height)
     while rem > 0 {
       let free = limit - used
       let fit = floor_lines(free, b.line_height)
@@ -541,9 +539,12 @@ pub fn paginate(blocks : Array[Block], policy : PagePolicy) -> Paginated {
         }
         if chosen > 0 {
           take = chosen
-        } else if rem <= lines_per_page {
-          // 没有合法切点，但整块在**全新一页**上放得下：整体换页，
-          // 不做任何违反约束的切分。
+        } else {
+          // 当前页没有同时满足 orphan/widow 的切点：整块移到下一页再切。
+          // 原先只在「整块放得进一整页」时才换页，于是 9/10 页遇到 12 行段
+          // 会先切 1 行留下，再 9+2，两端阈值都难看（R6）。
+          // 下一页若仍无合法切点，下面的 take<=0 分支会按最大可放行推进，
+          // 不会死循环。
           take = 0
         }
       }
