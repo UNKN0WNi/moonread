@@ -24,7 +24,7 @@ pub fn merge_style(@xml.Element, String, String) -> @xml.Element
 
 pub fn parse_selector(String) -> Result[Selector, String]
 
-pub fn rule_matches(Rule, Array[@xml.Element]) -> Bool
+pub fn rule_matches(Rule, Array[NodePos]) -> Bool
 
 pub fn set_attr(@xml.Element, String, String) -> @xml.Element
 
@@ -66,6 +66,13 @@ pub(all) struct Compound {
   classes : Array[String]
   attrs : Array[(String, String, String)]
   pseudo : Array[String]
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct NodePos {
+  el : @xml.Element
+  index : Int32
+  siblings : Int32
 }
 
 #derive(Eq, @debug.Debug)

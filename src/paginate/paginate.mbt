@@ -516,6 +516,8 @@ pub fn paginate(blocks : Array[Block], policy : PagePolicy) -> Paginated {
     // 4) 可拆块：按行推进
     let mut rem = b.lines
     let mut is_first_piece = true
+    // 一整页能放的行数：判断「整块能不能整体移到下一页」要用它。
+    let lines_per_page = floor_lines(limit, b.line_height)
     while rem > 0 {
       let free = limit - used
       let fit = floor_lines(free, b.line_height)
@@ -524,14 +526,25 @@ pub fn paginate(blocks : Array[Block], policy : PagePolicy) -> Paginated {
       let will_split = cap < rem
       let mut take = cap
       if will_split {
-        // orphan：本页至少留 orphan_min 行（除非整块本来就不多）
-        if take > 0 && take < policy.orphan_min && rem > policy.orphan_min {
-          take = 0
+        // 切点必须**同时**满足两侧约束（CSS `orphans` / `widows`）：
+        // 本页留至少 orphan_min 行，下一页留至少 widow_min 行。
+        // 旧实现把两个条件写成「rem > orphan_min」，当剩余行数正好等于
+        // 阈值时两个条件都失效，2 行段落被切成 1+1，两侧约束全部违反（R6）。
+        let mut s = cap
+        let mut chosen = -1
+        while s >= 1 {
+          if s >= policy.orphan_min && rem - s >= policy.widow_min {
+            chosen = s
+            break
+          }
+          s = s - 1
         }
-        // widow：下一页至少留 widow_min 行
-        if take > 0 && rem - take < policy.widow_min && rem > policy.widow_min {
-          let t = rem - policy.widow_min
-          take = if t > 0 { t } else { 0 }
+        if chosen > 0 {
+          take = chosen
+        } else if rem <= lines_per_page {
+          // 没有合法切点，但整块在**全新一页**上放得下：整体换页，
+          // 不做任何违反约束的切分。
+          take = 0
         }
       }
       if take <= 0 {
@@ -542,8 +555,9 @@ pub fn paginate(blocks : Array[Block], policy : PagePolicy) -> Paginated {
           used = 0.0
           continue
         }
-        // 空页也放不下整整一行：强制放一行，允许溢出（见不变式 2 的例外）
-        take = 1
+        // 空页也放不下整整一行（或整块比一整页还高）：
+        // 按最大可放行数排，允许溢出（见不变式 2 的例外）。
+        take = if cap > 0 { cap } else { 1 }
       }
       let h = take.to_double() * b.line_height
       frag.push(PlacedFragment::{
@@ -629,12 +643,65 @@ pub fn invariant_no_pagination_loss(
 }
 
 ///|
-/// 不变式 1：分页不丢内容。
+/// 不变式 1：分页不丢内容（三重判定）。
+///
+/// 1. 高度守恒：碎片高度之和 == 块高度之和；
+/// 2. **有序覆盖**：碎片按输出顺序的块 id 序列（合并相邻重复）必须等于
+///    有高度块的文档顺序序列。旧实现只查高度，把等高的 A、B 换成 A、A
+///    仍然通过（T3）；
+/// 3. 逐块完整：每个可拆块的全部碎片高度之和必须等于该块本身的高度。
 pub fn invariant_no_content_loss(
   blocks : Array[Block],
   result : Paginated,
 ) -> Bool {
-  approx_eq(sum_block_heights(blocks), sum_fragment_heights(result))
+  if !approx_eq(sum_block_heights(blocks), sum_fragment_heights(result)) {
+    return false
+  }
+  let expected : Array[String] = []
+  for b in blocks {
+    if b.height > 0.0 {
+      expected.push(b.id)
+    }
+  }
+  let actual : Array[String] = []
+  for pg in result.pages {
+    for f in pg.fragments {
+      let mut same = false
+      if actual.length() > 0 && actual[actual.length() - 1] == f.block_id {
+        same = true
+      }
+      if !same {
+        actual.push(f.block_id)
+      }
+    }
+  }
+  if expected.length() != actual.length() {
+    return false
+  }
+  let mut i = 0
+  while i < expected.length() {
+    if expected[i] != actual[i] {
+      return false
+    }
+    i = i + 1
+  }
+  for b in blocks {
+    if b.height <= 0.0 {
+      continue
+    }
+    let mut sum = 0.0
+    for pg in result.pages {
+      for f in pg.fragments {
+        if f.block_id == b.id {
+          sum = sum + f.height
+        }
+      }
+    }
+    if !approx_eq(sum, b.height) {
+      return false
+    }
+  }
+  true
 }
 
 ///|
@@ -680,19 +747,34 @@ pub fn oversized_unbreakable_blocks(
 }
 
 ///|
-/// 不变式 3：片段序号严格单调递增。
+/// 不变式 3：片段序号严格递增，且页内几何自洽。
+///
+/// 只查 `seq` 是不够的：`seq` 是分页器自己递增的计数器，任何伪造的输出
+/// （例如块顺序被打乱、碎片重叠）都还能保持递增。这里再加两条几何约束：
+/// - 页内第一个碎片从 `y = 0` 起，后续碎片首尾相接（不重叠、不留缝）；
+/// - 页的 `used` 等于该页所有碎片高度之和（T3）。
 pub fn invariant_monotonic(result : Paginated) -> Bool {
   let mut last = -1
-  let mut ok = true
   for pg in result.pages {
+    let mut y = 0.0
     for f in pg.fragments {
       if f.seq <= last {
-        ok = false
+        return false
       }
       last = f.seq
+      if f.height < 0.0 {
+        return false
+      }
+      if !approx_eq(f.y, y) {
+        return false
+      }
+      y = y + f.height
+    }
+    if !approx_eq(y, pg.used) {
+      return false
     }
   }
-  ok
+  true
 }
 
 ///|

@@ -6,9 +6,15 @@ import {
 }
 
 // Values
+pub fn all_names(Archive) -> Array[String]
+
 pub fn archive(String, Array[(String, String)]) -> Archive
 
-pub fn build_checked(String, Array[(String, String)], Int32) -> (Archive, Array[String])
+pub fn archive_with_binaries(String, Array[(String, String)], Array[(String, Array[Int32])]) -> Archive
+
+pub fn build_checked(String, Array[(String, String)], Int32) -> (Archive, Array[String], Bool)
+
+pub fn build_checked_with_binaries(String, Array[(String, String)], Array[(String, Array[Int32])], Int32) -> (Archive, Array[String], Bool)
 
 pub fn entries(Archive) -> Array[EntryInfo]
 
@@ -17,6 +23,8 @@ pub fn entry_count(Archive) -> Int32
 pub fn find_index(Archive, String) -> Int32?
 
 pub fn has(Archive, String) -> Bool
+
+pub fn has_bytes(Archive, String) -> Bool
 
 pub fn memory_archive(Array[(String, String)]) -> Archive
 
@@ -27,6 +35,8 @@ pub fn names(Archive) -> Array[String]
 pub fn names_natural_sorted(Archive) -> Array[String]
 
 pub fn read(Archive, String) -> Result[String, String]
+
+pub fn read_bytes(Archive, String) -> Result[Array[Int32], String]
 
 pub fn sort_natural(Array[String]) -> Unit
 
@@ -39,6 +49,7 @@ pub fn total_bytes(Archive) -> Int32
 pub(all) struct Archive {
   name : String
   items : Array[(String, String)]
+  binaries : Array[(String, Array[Int32])]
 }
 
 #derive(Eq, @debug.Debug)

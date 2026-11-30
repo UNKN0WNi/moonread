@@ -22,6 +22,38 @@ pub(all) struct Book {
   config : @config.Config
   rules : @rules.RuleSet
   backend : @render.Backend
+  /// 最近一次分页的章号与页数（R11）。**只缓存页数**，不缓存 DOM 与
+  /// 告警数组，所以不会把可变内容带出去。
+  pages_hint : PageHint
+}
+
+///|
+/// 分页页数缓存（单条）。
+///
+/// `step` 每前进一步都要知道「当前章有几页」，而算页数在过去等于把整章
+/// 重新解析、重排、分页一遍——2000 字的章按一次键就是几十毫秒（R11）。
+/// 页数只由（书, 章, 布局配置）决定，书与配置不变就可以直接复用。
+/// 布局配置随 `Book` 走，所以只要用同一个 `Book` 实例就不会串味。
+#derive(Debug, Eq)
+pub(all) struct PageHint {
+  /// 缓存的章号；`valid = false` 时无意义。
+  mut chapter : Int32
+  mut count : Int32
+  mut valid : Bool
+  /// 实际发生的整章分页次数与命中次数，供宿主观察成本（也用于回归测试）。
+  mut renders : Int32
+  mut hits : Int32
+}
+
+///|
+fn new_page_hint() -> PageHint {
+  PageHint::{ chapter: -1, count: 0, valid: false, renders: 0, hits: 0, }
+}
+
+///|
+/// （整章分页次数, 缓存命中次数）。同一章内连续翻页时前者不应增长。
+pub fn pagination_stats(b : Book) -> (Int32, Int32) {
+  (b.pages_hint.renders, b.pages_hint.hits)
 }
 
 ///|
@@ -57,7 +89,14 @@ pub fn open_book(
           "配置换算出的内容区高度非正，请检查 page 段",
         )
       }
-      Ok(Book::{ epub, toc: @toc.from_book(epub), config: cfg, rules, backend, })
+      Ok(Book::{
+        epub,
+        toc: @toc.from_book(epub),
+        config: cfg,
+        rules,
+        backend,
+        pages_hint: new_page_hint(),
+      })
     }
   }
 }
@@ -119,7 +158,210 @@ pub fn render_chapter(b : Book, index : Int32) -> Result[ChapterPages, String] {
       " 章）",
     )
   }
-  let path = paths[index]
+  render_at(b, index, paths[index])
+}
+
+///|
+/// 按**归档路径**读取并分页任意章节资源。
+///
+/// 目录里的主动链接可以指向 `linear="no"` 的附录：顺序翻页应当略过它，
+/// 但「点链接打开」必须成功。所以「线性阅读顺序」与「可访问目标」是两件事：
+/// 前者是 `chapters()`，后者是这里。路径不在顺序里时
+/// `ChapterPages.chapter_index` 为 -1，宿主据此知道这不是顺读位置。
+pub fn render_path(b : Book, path : String) -> Result[ChapterPages, String] {
+  render_at(b, chapter_index_of_path(b, path), path)
+}
+
+///|
+/// 路径在阅读顺序里的下标；不在顺序里返回 -1。
+/// 旧实现查不到时返回固定的 `1`，把「查无目标」伪装成「第二章」（B1）。
+pub fn chapter_index_of_path(b : Book, path : String) -> Int32 {
+  let paths = chapters(b)
+  let mut i = 0
+  while i < paths.length() {
+    if paths[i] == path {
+      return i
+    }
+    i = i + 1
+  }
+  -1
+}
+
+///|
+/// 章节内某个锚点（XHTML 元素的 `@id`）落在第几页；查无返回 -1。
+///
+/// 目录项常常带片段（`ch1.xhtml#sec2`），旧实现只按「文件」定位，
+/// 点进去永远停在章首，也认不出「当前小节」（B5）。
+/// 片段在 URL 里可以是百分号编码（`#%E7%AC%AC1%E8%8A%82`），
+/// 匹配 `@id` 前要先解码——这是 XHTML id 与 URL 片段之间的必要转换。
+pub fn page_of_anchor(cp : ChapterPages, anchor : String) -> Int32 {
+  let raw = @util.trim(anchor)
+  if raw.length() == 0 {
+    return if cp.paginated.pages.length() > 0 { 0 } else { -1 }
+  }
+  let id = match @util.percent_decode(raw) {
+    Ok(v) => v
+    Err(_) => raw
+  }
+  let all : Array[(String, @xml.Element)] = []
+  @xml.walk_paths(cp.doc, "", all)
+  let mut target = ""
+  let mut found = false
+  for kv in all {
+    if found {
+      break
+    }
+    match @xml.attr_ci(kv.1, "id") {
+      Some(v) =>
+        if v == id || v == raw {
+          target = kv.0
+          found = true
+        }
+      None => ()
+    }
+  }
+  // `a name="…"` 是 HTML 4 的旧锚点写法，EPUB 2 语料里仍常见。
+  if !found {
+    for kv in all {
+      if found {
+        break
+      }
+      if @xml.tag_is(kv.1, "a") {
+        match @xml.attr_ci(kv.1, "name") {
+          Some(v) =>
+            if v == id || v == raw {
+              target = kv.0
+              found = true
+            }
+          None => ()
+        }
+      }
+    }
+  }
+  if !found {
+    return -1
+  }
+  let block_id = block_for_path(cp, target)
+  if block_id.length() == 0 {
+    return -1
+  }
+  page_of_block(cp, block_id)
+}
+
+///|
+/// 覆盖某个 DOM 路径的块：块路径等于它、在其内部，或是其祖先。
+///
+/// 块 id 就是 `xml.walk_paths` 的结构路径（`html[0]/body[1]/p[2]`），
+/// 所以「锚点落在哪一块」是纯字符串前缀判断，不需要额外的映射表。
+fn block_for_path(cp : ChapterPages, path : String) -> String {
+  for b in cp.blocks {
+    if block_covers(b.id, path) {
+      return b.id
+    }
+  }
+  ""
+}
+
+///|
+fn block_covers(block_id : String, path : String) -> Bool {
+  if block_id == path {
+    return true
+  }
+  // 块在锚点内部（锚点是容器）：取块的路径。
+  if path.length() == 0 || @util.starts_with(block_id, path + "/") {
+    return true
+  }
+  // 块是锚点的祖先：锚点在这个块里。
+  if @util.starts_with(path, block_id + "/") {
+    return true
+  }
+  false
+}
+
+///|
+/// 某个块 id 落在第几页；查无返回 -1。
+pub fn page_of_block(cp : ChapterPages, block_id : String) -> Int32 {
+  let mut i = 0
+  while i < cp.paginated.pages.length() {
+    for f in cp.paginated.pages[i].fragments {
+      if f.block_id == block_id {
+        return i
+      }
+    }
+    i = i + 1
+  }
+  -1
+}
+
+///|
+/// 按「路径 + 片段」打开阅读目标，返回（分页结果，落点页号）。
+///
+/// 这是目录、guide、地标、脚注等**所有跳转入口**的统一实现：
+/// - 路径可以对准 `linear="no"` 的附录（`render_path` 不查阅读顺序）；
+/// - 片段先按 `@id` 定位到块，再落到包含该块的页；
+/// - 片段查无时落章首并留下告警，而不是静默停在错误位置。
+pub fn open_target(
+  b : Book,
+  path : String,
+  fragment : String,
+) -> Result[(ChapterPages, Int32), String] {
+  match render_path(b, path) {
+    Err(e) => Err(e)
+    Ok(cp) => {
+      let page = page_of_anchor(cp, fragment)
+      if page < 0 {
+        if @util.trim(fragment).length() > 0 {
+          cp.warnings.push(
+            "锚点 '" +
+            fragment +
+            "' 在 " +
+            path +
+            " 中找不到对应 id，定位到章首",
+          )
+        }
+        let first = if cp.paginated.pages.length() > 0 { 0 } else { -1 }
+        return Ok((cp, first))
+      }
+      Ok((cp, page))
+    }
+  }
+}
+
+///|
+/// 当前**小节**：本章目录项里「锚点已越过、且最靠后」的那一项。
+///
+/// `toc.current_item` 只能按文件回答「当前是哪一章」；带片段的合法目录
+/// （`ch1.xhtml#sec3`）需要能回答「当前是哪一节」，否则每节都显示章标题（B5）。
+pub fn current_section(
+  b : Book,
+  cp : ChapterPages,
+  page : Int32,
+) -> @toc.TocItem? {
+  let mut best : @toc.TocItem? = None
+  let mut best_page = -1
+  for it in @toc.depth_first(b.toc.items) {
+    if it.path != cp.chapter_path || it.fragment.length() == 0 {
+      continue
+    }
+    let p = page_of_anchor(cp, it.fragment)
+    if p < 0 || p > page {
+      continue
+    }
+    // 同页多个小节时取目录顺序中靠后的那一个（更贴近当前位置）。
+    if p >= best_page {
+      best_page = p
+      best = Some(it)
+    }
+  }
+  best
+}
+
+///|
+fn render_at(
+  b : Book,
+  index : Int32,
+  path : String,
+) -> Result[ChapterPages, String] {
   let warnings : Array[String] = []
   let text = match @container.read(b.epub.archive, path) {
     Err(e) => return Err("章节读取失败：" + e)
@@ -158,7 +400,10 @@ pub fn render_chapter(b : Book, index : Int32) -> Result[ChapterPages, String] {
   if result.error.length() > 0 {
     return Err("分页失败：" + result.error)
   }
-  let title = chapter_title_of(raw_doc)
+  // 标题与 `chapter_title()` 必须用同一规则：目录 label → h1 → 文件名。
+  // 旧实现这里只读 h1，导致目录为 Read、正文只有普通段落的书出现空标题，
+  // 而页眉/命令行另一套规则却显示 Read。
+  let title = chapter_title_from(b, path, applied.doc)
   let footers = @paginate.page_footers(policy, result, title)
   let headers = @paginate.page_headers(policy, result, title)
   for u in @rules.unfired_rules(b.rules, applied.effects) {
@@ -194,6 +439,13 @@ pub fn render_chapter(b : Book, index : Int32) -> Result[ChapterPages, String] {
       "不变式 3（单调）未通过——这是缺陷，请附带本书与配置上报",
     )
   }
+  // 记下页数：下一步翻页就不必把整章再分一遍（R11）。
+  b.pages_hint.renders = b.pages_hint.renders + 1
+  if index >= 0 {
+    b.pages_hint.chapter = index
+    b.pages_hint.count = @paginate.page_count(result)
+    b.pages_hint.valid = true
+  }
   Ok(ChapterPages::{
     chapter_index: index,
     chapter_path: path,
@@ -209,10 +461,24 @@ pub fn render_chapter(b : Book, index : Int32) -> Result[ChapterPages, String] {
 }
 
 ///|
-fn chapter_title_of(doc : @xml.Element) -> String {
+/// 章节标题的统一规则：目录里指向该章的第一项 → `<h1>` → 文件名。
+/// `chapter_title()` 与 `render_chapter()` 共用，避免两处答案不一致。
+fn chapter_title_from(b : Book, path : String, doc : @xml.Element) -> String {
+  for it in @toc.depth_first(b.toc.items) {
+    if it.path == path && @util.trim(it.label).length() > 0 {
+      return @util.trim(it.label)
+    }
+  }
   match @xml.find_descendant(doc, "h1") {
-    None => ""
-    Some(h) => @util.trim(@xml.text_content(h))
+    None => @util.path_basename(path)
+    Some(h) => {
+      let t = @util.trim(@xml.text_content(h))
+      if t.length() > 0 {
+        t
+      } else {
+        @util.path_basename(path)
+      }
+    }
   }
 }
 
@@ -258,10 +524,19 @@ pub fn reader_chapter_count(r : Reader) -> Int32 {
 }
 
 ///|
-/// 当前章的页数（会触发一次完整分页，宿主应缓存 `render_chapter` 结果）。
+/// 当前章的页数。
+///
+/// 页数只由（书, 章, 布局配置）决定，同一 `Book` 实例上重复询问没有必要
+/// 重新分页：`step` 每按一次键都会问一次，旧实现因此把整章重排重分一遍，
+/// 2000 字的章就是几十毫秒的翻页延迟（R11）。命中缓存时不会重新渲染。
 pub fn pages_in_chapter(r : Reader, index : Int32) -> Result[Int32, String] {
+  let hint = r.book.pages_hint
+  if hint.valid && hint.chapter == index {
+    hint.hits = hint.hits + 1
+    return Ok(hint.count)
+  }
   match render_chapter(r.book, index) {
-    Err(e) => return Err(e)
+    Err(e) => Err(e)
     Ok(cp) => Ok(@paginate.page_count(cp.paginated))
   }
 }
@@ -307,7 +582,11 @@ pub fn step(r : Reader, delta : Int32) -> Result[Reader, String] {
           if total == 0 {
             continue
           }
-          pg = total - 1
+          // 保留**剩余位移**：`-2` 从上一章末页再往前一页，而不是停在末页。
+          pg = total + pg
+          if pg >= total {
+            pg = total - 1
+          }
         }
       }
     } else {
@@ -320,8 +599,9 @@ pub fn step(r : Reader, delta : Int32) -> Result[Reader, String] {
           if ch + 1 >= n {
             return Err("已在书尾")
           }
+          // 保留**剩余位移**：`+2` 跨过整章后应落在下一章的第 2 页。
+          pg = pg - total
           ch = ch + 1
-          pg = 0
         }
       }
     }
@@ -387,10 +667,15 @@ pub fn progress_of(
   cp : ChapterPages,
   updated : String,
 ) -> @paginator.Progress {
-  @paginator.make_progress(
+  // 记录页首块的路径作为**内容锚点**：只存页号时，改字号后「第 2 页」
+  // 已经不是同一段文字，恢复会跳到无关位置（R9）。
+  let ids = block_ids_on_page(cp, r.page)
+  let anchor = if ids.length() > 0 { ids[0] } else { "" }
+  @paginator.make_progress_at(
     book_key(r.book),
     r.chapter,
     r.page,
+    anchor,
     cp.paginated.pages.length(),
     chapter_count(r.book),
     updated,
@@ -399,10 +684,16 @@ pub fn progress_of(
 
 ///|
 /// 书的稳定标识：EPUB 用第一个 dc:identifier，退化用 OPF 路径。
+
+///|
+/// 书的稳定标识：`package@unique-identifier` 指向的标识值 → 首个标识 → OPF 路径。
+/// 旧实现永远取首个 `dc:identifier`，OPF 指向第二条时进度会绑错书（R8）。
 pub fn book_key(b : Book) -> String {
-  let ids = b.epub.metadata.identifiers
-  if ids.length() > 0 {
-    ids[0].1
+  let md = b.epub.metadata
+  if md.unique_identifier.length() > 0 {
+    md.unique_identifier
+  } else if md.identifiers.length() > 0 {
+    md.identifiers[0].1
   } else {
     b.epub.opf_path
   }
@@ -414,12 +705,37 @@ pub fn restore_reader(
   r : Reader,
   p : @paginator.Progress,
 ) -> @paginator.Restore {
-  @paginator.restore(p, chapter_count(r.book), fn(index : Int32) -> Int32 {
-    match render_chapter(r.book, index) {
-      Ok(cp) => @paginate.page_count(cp.paginated)
-      Err(_) => 0
-    }
-  })
+  // 进度带书键：来自另一本书的进度不能被当成「精确恢复」（R8）。
+  let key = book_key(r.book)
+  if p.book_key.length() > 0 && p.book_key != key {
+    return @paginator.Rejected(
+      "进度属于另一本书（进度：" +
+      p.book_key +
+      "，本书：" +
+      key +
+      "）",
+    )
+  }
+  // 读取/渲染失败用 -1 表达「不知道」，与「本章 0 页」区分开：
+  // 旧实现两者都返回 0，恢复逻辑据此报「存在第 1 页」（R9）。
+  @paginator.restore_anchored(
+    p,
+    chapter_count(r.book),
+    fn(index : Int32) -> Int32 {
+      match render_chapter(r.book, index) {
+        Ok(cp) => @paginate.page_count(cp.paginated)
+        Err(_) => -1
+      }
+    },
+    // 锚点是**块路径**（`render` 的结构路径），不是 XHTML id：
+    // 重排只改变块落在哪一页，不改变块路径，所以按块路径就能回到同一段文字。
+    fn(index : Int32, anchor : String) -> Int32 {
+      match render_chapter(r.book, index) {
+        Ok(cp) => page_of_block(cp, anchor)
+        Err(_) => -1
+      }
+    },
+  )
 }
 
 ///|

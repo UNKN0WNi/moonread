@@ -1,0 +1,5 @@
+== ZIP ==
+条目：4
+mimetype 首位：true
+解压总量：2014 字节
+moonread: 内核打开失败：打开失败：无法打开：严格模式 归档 'utf16-opf.epub' 中不存在条目 'EPUB/book.opf'；宽松模式 归档 'utf16-opf.epub' 中不存在条目 'EPUB/book.opf'

@@ -4,22 +4,29 @@
 /// 首选 `moonbit-community/XMLParser`。本包是**同接口的本地实现**，
 /// 理由写在 `docs/ARCHITECTURE.md` 的「依赖取舍」：
 /// 1. 预研沙箱无法联网取包，主线代码必须能在零外部依赖下编译并跑测试；
-/// 2. EPUB 只需要 XML 1.0 的一个良构子集（无外部实体、无命名空间 URI 归一化）；
-/// 3. 接口做成 `Element`/`Node` 树 + 纯函数访问器，换实现时只需要替换本包。
+/// 2. EPUB 只需要 XML 1.0 的良构子集：不读取外部 DTD、不包含参数实体、不做验证；
+/// 3. 接口做成 `Element`/`Node` 树 + 纯函数访问器，换实现时只需替换本包。
 ///
-/// 实体处理遵循 EPUB 3.3「XML conformance」条款：
-/// - 支持 DOCTYPE 内部子集声明的**内部实体**（`<!ENTITY name "value">`），
+/// 实体处理遵循 EPUB 3.3「XML conformance」条款与 XML 1.0 §2.8：
+/// - 支持 DOCTYPE 内部子集声明的**内部一般实体**（`<!ENTITY name "value">`），
 ///   文本与属性值中按 XML 规则展开——这是合法 EPUB 输入的一部分；
-/// - 拒绝**外部实体**（SYSTEM / PUBLIC，含网络与 file URL），
+/// - 拒绝**外部实体声明**（SYSTEM / PUBLIC，含网络与 file URL），
 ///   规范原文「MUST NOT contain external entity declarations in the internal DTD subset」，
 ///   防止 XXE；
-/// - 命名空间前缀原样保留（`opf:`、`xmlns:epub` 等），
-///   由上层用 `local_name` / 大小写无关比较处理，不做 URI 归一化。
+/// - 参数实体按**出现位置**区分：`<!ENTITY % n "v">` 声明与声明之间的 `%n;`
+///   引用是良构的，非验证处理器不要求包含，故不展开；标记声明**内部**的
+///   `%n;`（含实体值内）违反 WFC「PEs in Internal Subset」，strict 报错、
+///   lenient 按脏输入恢复；
+/// - 命名空间按 XML Namespaces 1.0 解析：每个元素记录作用域内 `xmlns` 绑定，
+///   标准词汇按 `{URI}local name` 识别（见 `namespace_uri` / `element_is`），
+///   未声明前缀的历史语料按 local name 兼容。
 ///
 /// `lenient` 模式（已知风险「真实 EPUB 语料比预期脏」的缓解）：
 /// - 未识别的命名实体按字面保留；
 /// - HTML 空元素（`br`/`img`/`meta` …）允许不写自闭合斜杠；
-/// - 结束标签大小写与开始标签不一致时按 ASCII 大小写无关匹配。
+/// - 结束标签大小写与开始标签不一致时按 ASCII 大小写无关匹配；
+/// - 内部子集标记声明内的参数实体引用、`]]>` 字符数据、注释内 `--` 不报错。
+/// 外部实体声明在两种模式下都拒绝。
 #derive(Debug, Eq)
 pub(all) struct Element {
   tag : String
@@ -35,6 +42,9 @@ pub(all) struct Element {
 pub(all) enum Node {
   EElement(Element)
   EText(String)
+  /// 处理指令：`<?target data?>`。EPUB 正文里常用 `<?pagebreak?>` 一类指令
+  /// 标记位置，宿主需要能查到它们；旧实现整段丢弃，DOM 里无从回查（X5）。
+  EPi(String, String)
 }
 
 ///|
@@ -42,6 +52,14 @@ pub(all) enum Node {
 pub(all) struct ParseOptions {
   lenient : Bool
 }
+
+///|
+/// XML 命名空间 URI（XML Namespaces 1.0 §3）。
+const XML_NS_URI : String = "http://www.w3.org/XML/1998/namespace"
+
+///|
+/// xmlns 自身的保留 URI（XML Namespaces 1.0 §3）。
+const XMLNS_NS_URI : String = "http://www.w3.org/2000/xmlns/"
 
 ///|
 pub fn strict_options() -> ParseOptions {
@@ -61,11 +79,39 @@ priv struct XP {
   opts : ParseOptions
   /// DOCTYPE 内部子集声明的内部实体：name -> value。外部实体不进表。
   entities : Array[(String, String)]
-  /// 内部参数实体 `<!ENTITY % name "value">`：只在 DTD 内部子集中展开，
-  /// 用于构造其它声明。EPUB 3.3 §3.9 只禁「外部实体声明」，内部参数实体合法。
+  /// 内部参数实体 `<!ENTITY % name "value">` 的声明表。EPUB 3.3 §3.9 只禁
+  /// 「外部实体声明」，声明本身合法。
+  ///
+  /// 参数实体引用只在内部子集的 DeclSep 位置（标记声明之间）被**包含**：
+  /// 替换文本按标记重新扫描，其中的声明进入实体表——这与 Expat 等非验证
+  /// 处理器一致，也是「`%defs;` 里声明的一般实体能在正文引用」的前提。
   param_entities : Array[(String, String)]
+  /// 内部 ATTLIST 声明的属性（name / 类型 / 默认值），用于 X6 的默认属性
+  /// 与按类型归一化。非验证处理器不要求读取它们，但读了就要按规范使用。
+  attdecls : Array[AttDecl]
   /// 实体替换递归深度；避免自引用实体无限展开。
   entity_depth : Int32
+}
+
+///|
+/// ATTLIST 里一条属性声明的类型（XML 1.0 §3.3.1）。
+///
+/// 类型决定属性值归一化（§3.3.3）：CDATA 只把字面空白字符换成空格；
+/// 其余类型（NMTOKEN(S)、ID(REF(S))、ENTITY(IES)、枚举）还要去掉首尾空白
+/// 并把连续空白折成一个空格。
+#derive(Eq)
+priv enum AttType {
+  ACData
+  ATokenized
+}
+
+///|
+/// ATTLIST 里一条属性声明。`default` 为 `None` 表示 #IMPLIED / #REQUIRED。
+priv struct AttDecl {
+  elem : String
+  name : String
+  ty : AttType
+  default : String?
 }
 
 ///|
@@ -81,20 +127,73 @@ pub fn parse_document_lenient(text : String) -> Result[Element, String] {
 }
 
 ///|
+/// XML 1.0 §2.11 End-of-Line Handling：解析前把 `\r\n` 与单独的 `\r`
+/// 都归一成 `\n`。规范化后再做属性值空白处理，`k="x\r\ny"` 才会得到
+/// 一个空格而不是两个。
+fn normalize_line_ends(text : String) -> String {
+  if !@util.contains(text, "\r") {
+    return text
+  }
+  let cs = @util.to_chars(text)
+  let out : Array[Char] = []
+  let n = cs.length()
+  let mut i = 0
+  while i < n {
+    if cs[i] == '\r' {
+      if i + 1 < n && cs[i + 1] == '\n' {
+        i = i + 1
+      }
+      out.push('\n')
+    } else {
+      out.push(cs[i])
+    }
+    i = i + 1
+  }
+  @util.from_chars(out)
+}
+
+///|
 pub fn parse_document_with(
   text : String,
   opts : ParseOptions,
 ) -> Result[Element, String] {
+  // XML 1.0 §2.11 行尾归一：外部的 CRLF / 单独 CR 在解析前一律变成 LF。
+  // 归一放在入口做，正文、属性值、实体值就不会各自出现「CR 保留」「CRLF 变
+  // 两个空格」的分歧。
+  let src = @util.to_chars(normalize_line_ends(text))
   let p = XP::{
-    src: @util.to_chars(text),
+    src,
     pos: 0,
     depth: 0,
     opts,
     entities: [],
     param_entities: [],
+    attdecls: [],
     entity_depth: 0,
   }
-  match skip_prolog(p) {
+  // U+FEFF 签名（BOM）是编码标记（XML 1.0 §4.3.3），不属于文档字符；
+  // 带 BOM 的合法文档不能因为第一个字符不是 '<' 被拒。
+  if p.src.length() > 0 && @util.char_to_int(p.src[0]) == 0xfeff {
+    p.pos = 1
+  }
+  // XML 1.0 §2.2 Char 产生式对整个文档生效：控制字符即使出现在注释或
+  // 属性值里也是非良构。strict 报错，lenient 留给真实脏语料。
+  if !opts.lenient {
+    let mut i = p.pos
+    while i < p.src.length() {
+      if !is_xml_char(@util.char_to_int(p.src[i])) {
+        return Err(
+          "第 " +
+          i.to_string() +
+          " 个字符处：出现 XML Char 产生式不允许的码位 U+" +
+          @util.char_to_int(p.src[i]).to_string(),
+        )
+      }
+      i = i + 1
+    }
+  }
+  let doc_start = p.pos
+  match skip_prolog(p, true, doc_start) {
     Ok(_) => ()
     Err(e) => return Err(e)
   }
@@ -105,7 +204,8 @@ pub fn parse_document_with(
     Ok(__try_v_1) => __try_v_1
     Err(__try_e_1) => return Err(__try_e_1)
   }
-  match skip_prolog(p) {
+  // prolog 产生式：doctypedecl 只能出现在根元素之前；根元素之后只允许 Misc。
+  match skip_prolog(p, false, doc_start) {
     Ok(_) => ()
     Err(e) => return Err(e)
   }
@@ -158,6 +258,39 @@ fn err_at_str(p : XP, msg : String) -> Result[String, String] {
 }
 
 ///|
+fn err_at_unit(p : XP, msg : String) -> Result[Unit, String] {
+  Err("第 " + p.pos.to_string() + " 个字符处：" + msg)
+}
+
+///|
+/// 跳过注释。XML 1.0 §2.5：注释体内不得出现 `--`（它只能是结束标记的开头）；
+/// strict 模式报告为错误，lenient 保留给真实语料。
+fn skip_comment(p : XP) -> Result[Unit, String] {
+  let n = p.src.length()
+  let start = p.pos
+  let mut i = p.pos + 4
+  while i + 1 < n {
+    if p.src[i] == '-' && p.src[i + 1] == '-' {
+      if i + 2 < n && p.src[i + 2] == '>' {
+        p.pos = i + 3
+        return Ok(())
+      }
+      if !p.opts.lenient {
+        return Err(
+          "第 " +
+          i.to_string() +
+          " 个字符处：注释内不得出现 '--'（XML 1.0 §2.5）",
+        )
+      }
+    }
+    i = i + 1
+  }
+  Err(
+    "第 " + start.to_string() + " 个字符处：未找到终止标记 '-->'",
+  )
+}
+
+///|
 fn starts_here(p : XP, lit : String) -> Bool {
   @util.matches_at(p.src, p.pos, @util.to_chars(lit))
 }
@@ -176,22 +309,49 @@ fn skip_ws(p : XP) -> Unit {
 /// 跳过前言：空白、`<?...?>`、`<!--...-->`、`<!DOCTYPE ...>`（含内部子集）。
 /// 前言中的语法错误（未闭合、禁止的外部实体）必须原样上抛，
 /// 否则会被后面的根元素解析误报成「期望名称」。
-fn skip_prolog(p : XP) -> Result[Unit, String] {
+/// `allow_doctype=false` 用于根元素之后：此时 Misc 不含 doctypedecl。
+/// XML 1.0 §2.8 prolog：doctypedecl 至多出现一次；XMLDecl 只能是文档的第一个
+/// 构成（PITarget "xml" 为保留名，不能当作普通处理指令出现在别处）。
+fn skip_prolog(
+  p : XP,
+  allow_doctype : Bool,
+  doc_start : Int32,
+) -> Result[Unit, String] {
   let n = p.src.length()
   let mut keep = true
+  let mut seen_doctype = false
   while keep && p.pos < n {
     skip_ws(p)
     if starts_here(p, "<!--") {
-      match skip_until(p, "-->") {
+      match skip_comment(p) {
         Ok(_) => ()
         Err(e) => return Err(e)
       }
     } else if starts_here(p, "<?") {
+      if pi_target(p) == "xml" && !(allow_doctype && p.pos == doc_start) {
+        return err_at_unit(
+          p, "XML 声明只能出现在文档开头（PITarget 'xml' 为保留名，Misc 不含 XMLDecl）",
+        )
+      }
       match skip_until(p, "?>") {
         Ok(_) => ()
         Err(e) => return Err(e)
       }
     } else if starts_here(p, "<!") {
+      if !allow_doctype {
+        return err_at_unit(p, "根元素之后不允许出现 DOCTYPE")
+      }
+      if seen_doctype {
+        return err_at_unit(
+          p, "文档中出现了第二个 DOCTYPE（prolog 至多一个 doctypedecl）",
+        )
+      }
+      if !starts_here(p, "<!DOCTYPE") {
+        return err_at_unit(
+          p, "前言中只允许注释、处理指令与 DOCTYPE",
+        )
+      }
+      seen_doctype = true
       match skip_doctype(p) {
         Ok(_) => ()
         Err(e) => return Err(e)
@@ -201,6 +361,17 @@ fn skip_prolog(p : XP) -> Result[Unit, String] {
     }
   }
   Ok(())
+}
+
+///|
+/// 读取 `<?` 之后的 PITarget（ASCII 小写）。调用方保证当前位置是 `<?`。
+fn pi_target(p : XP) -> String {
+  let n = p.src.length()
+  let mut j = p.pos + 2
+  while j < n && is_name_char(p.src[j]) {
+    j = j + 1
+  }
+  @util.ascii_lower(@util.from_chars(@util.slice_chars(p.src, p.pos + 2, j)))
 }
 
 ///|
@@ -235,6 +406,7 @@ fn skip_until(p : XP, term : String) -> Result[Unit, String] {
 /// 由 `parse_internal_subset` 完成（那里同样跳过注释与引号）。
 fn skip_doctype(p : XP) -> Result[Unit, String] {
   let n = p.src.length()
+  let doctype_from = p.pos
   let mut i = p.pos + 2
   let mut in_subset = false
   let mut subset_start = 0
@@ -304,6 +476,18 @@ fn skip_doctype(p : XP) -> Result[Unit, String] {
           Ok(_) => ()
         }
       }
+      // DOCTYPE 声明了 W3C 的 XHTML DTD 时，把该 DTD 引入的命名实体
+      // 词表**离线**装进实体表：`&eacute;` / `&copy;` 在这类文档里合法，
+      // 旧实现只认 5 个 XML 预定义实体，正文于是显示字面的 `Caf&eacute;`（B14）。
+      // 内部子集先解析、词表后追加，所以文档自己声明的同名单实体优先。
+      let doctype = @util.from_chars(
+        @util.slice_chars(p.src, doctype_from, i + 1),
+      )
+      if declares_xhtml_dtd(doctype) {
+        for ent in xhtml_entities() {
+          p.entities.push(ent)
+        }
+      }
       p.pos = i + 1
       return Ok(())
     }
@@ -313,101 +497,255 @@ fn skip_doctype(p : XP) -> Result[Unit, String] {
 }
 
 ///|
-/// 解析 DOCTYPE 内部子集中的实体声明（EPUB 3.3 §3.9「XML conformance」）。
+/// 解析 DOCTYPE 内部子集（EPUB 3.3 §3.9「XML conformance」）。
 ///
 /// 规范只禁「internal DTD subset 中的 external entity declaration」，因此：
 /// - `<!ENTITY name "value">` 内部一般实体：收集进 `p.entities`，供文本/属性值展开；
-/// - `<!ENTITY % name "value">` 内部参数实体：合法，收集进 `p.param_entities`，
-///   其值在内部子集内按 `%name;` 展开（用于构造后续声明）；不进入正文实体表；
+/// - `<!ENTITY % name "value">` 内部参数实体：声明本身合法，收集进
+///   `p.param_entities`；
 /// - 带 `SYSTEM` / `PUBLIC` 外部标识符的（一般或参数）实体：规范 MUST NOT，拒绝。
 ///
-/// 一律拒绝参数实体是过度收窄，与「符合 XML Namespaces 1.0 + XML 1.0 文档」
-/// 的兼容终点冲突；合法内部参数实体声明必须按语义接受。
+/// XML 1.0 §2.8 良构约束「PEs in Internal Subset」：内部 DTD 子集中，参数实体
+/// 引用不得出现在标记声明**内部**，只能出现在标记声明可以出现的位置（DeclSep）。
+/// - 声明之间的 `%d;`：良构；按 §4.4.8「Included as PE」把替换文本前后各补一个
+///   空格后**包含**进来继续扫描，其中的 `<!ENTITY …>` 进入实体表。这样
+///   `< !ENTITY % defs "<!ENTITY title 'Moon'>">%defs;` 里的 `&title;` 才能解析成
+///   Moon（Expat / EPUBCheck 的参考结果），而不是留下字面 `&title;`；
+/// - 任何标记声明内部的 `%d;`——包括 `<!ENTITY t "…%d;">` 的实体值、
+///   `<!ELEMENT a %m;>`、`<!ATTLIST>`、`<!NOTATION>`：非良构输入。
+///   strict 报错；lenient 作为脏输入恢复（实体值内按 `%name;` 展开，其他声明跳过）。
+///
+/// 条件段（`<![INCLUDE[…]]>`）只属于外部子集 / 外部参数实体（intSubset 产生式
+/// 不含 conditionalSect），出现在内部子集即非良构，两种模式都报错。
+///
+/// XML 1.0 §5.1：非验证处理器如果**没有包含**某个参数实体引用，就 MUST NOT
+/// 处理该引用之后的声明。本内核包含所有已声明的参数实体，所以「未包含」只剩
+/// 一种情形——引用了当前尚未声明的参数实体：strict 报未声明，lenient 保留字面
+/// 并且不再登记其后的实体声明（§5.1 的 MUST NOT）。
+///
+/// `<!ATTLIST elem attr TYPE default>` 会被读入 `p.attdecls`：非验证处理器不要求
+/// 读取，但读了就按 §3.3.3 应用默认值与类型归一化（X6）。
 fn parse_internal_subset(
   p : XP,
   from : Int32,
   to : Int32,
 ) -> Result[Unit, String] {
+  let buf = @util.slice_chars(p.src, from, to)
+  scan_subset(p, buf, 0, from)
+}
+
+///|
+/// 内部子集扫描主体。`cs` 是当前正在扫描的标记文本：顶层为整个内部子集，
+/// 包含参数实体时是它的替换文本（`base` 只用于错误位置展示）。
+fn scan_subset(
+  p : XP,
+  cs : Array[Char],
+  depth : Int32,
+  base : Int32,
+) -> Result[Unit, String] {
+  // 参数实体自引用 / 互相引用只会在包含时出现，深度上限把它变成可报告的
+  // 错误而不是死循环。
+  if depth > 16 {
+    return Err(
+      "内部子集参数实体嵌套超过 16 层，疑似循环引用",
+    )
+  }
   let marker = @util.to_chars("<!ENTITY")
+  let decl_open = @util.to_chars("<!")
+  let cond_open = @util.to_chars("<![")
   let comment_start = @util.to_chars("<!--")
   let comment_end = @util.to_chars("-->")
-  let mut i = from
-  while i < to {
+  let pi_start = @util.to_chars("<?")
+  let pi_end = @util.to_chars("?>")
+  let n = cs.length()
+  // 位置前缀：顶层用文档字符位置，参数实体替换文本用相对位置。
+  let where_ = if depth == 0 {
+    "第 " + base.to_string() + " 个字符起的内部子集内"
+  } else {
+    "参数实体替换文本内"
+  }
+  let mut i = 0
+  let mut after_unread_pe = false
+  while i < n {
     // 注释是词法单位：其中的 `<!ENTITY … SYSTEM …>` 只是文字，不是声明。
-    if @util.matches_at(p.src, i, comment_start) {
+    if @util.matches_at(cs, i, comment_start) {
       i = i + comment_start.length()
-      while i + comment_end.length() <= to &&
-            !@util.matches_at(p.src, i, comment_end) {
+      while i + comment_end.length() <= n &&
+            !@util.matches_at(cs, i, comment_end) {
         i = i + 1
       }
       i = i + comment_end.length()
       continue
     }
-    // 引号内文本同理（例如 NOTATION 声明的引号参数）。
-    if p.src[i] == '"' || p.src[i] == '\'' {
-      let q = p.src[i]
-      i = i + 1
-      while i < to && p.src[i] != q {
+    // 处理指令同理：参数实体引用在 PI 内不被识别，PI 文本也不是声明。
+    // 整个 PI 必须跳过——否则 `<?pi <!ENTITY t "WRONG"> ?>` 里的字面内容
+    // 会冒充声明，把正常实体值从 RIGHT 改成 WRONG（X5）。
+    if @util.matches_at(cs, i, pi_start) {
+      i = i + pi_start.length()
+      while i + pi_end.length() <= n && !@util.matches_at(cs, i, pi_end) {
         i = i + 1
       }
-      if i < to {
+      i = i + pi_end.length()
+      continue
+    }
+    // intSubset ::= (markupdecl | DeclSep)*，不含 conditionalSect。
+    if @util.matches_at(cs, i, cond_open) {
+      return Err(
+        where_ +
+        "不允许条件段（仅外部子集 / 外部参数实体可用）",
+      )
+    }
+    // 元素 / 属性表 / 记法声明。
+    if @util.matches_at(cs, i, decl_open) {
+      let mut k = i + 2
+      while k < n && is_name_char(cs[k]) {
+        k = k + 1
+      }
+      let kw = @util.from_chars(@util.slice_chars(cs, i + 2, k))
+      if kw == "ELEMENT" || kw == "ATTLIST" || kw == "NOTATION" {
+        let decl_end = decl_end_index(cs, i, n)
+        if decl_end >= n {
+          return Err(
+            where_ +
+            "标记声明 <!" +
+            kw +
+            "> 在内部子集结束前没有闭合（缺少 '>'）",
+          )
+        }
+        if !p.opts.lenient && has_param_ref(cs, i, decl_end) {
+          return Err(
+            where_ +
+            "的 <!" +
+            kw +
+            "> 声明内不得出现参数实体引用（XML 1.0 §2.8 WFC: PEs in Internal Subset）",
+          )
+        }
+        if kw == "ATTLIST" && !after_unread_pe {
+          // 属性表只服务默认值与类型归一化，读不懂就算了：lenient 忽略，
+          // strict 也不因为它报错（它不是良构性的一部分）。
+          match parse_attlist(p, cs, i + 9, decl_end) {
+            Ok(_) => ()
+            Err(_) => ()
+          }
+        }
+        i = decl_end + 1
+        continue
+      }
+    }
+    // 声明之间的参数实体引用（DeclSep ::= PEReference）。
+    if cs[i] == '%' && i + 1 < n && is_name_char(cs[i + 1]) {
+      let mut j = i + 1
+      while j < n && is_name_char(cs[j]) {
+        j = j + 1
+      }
+      if j < n && cs[j] == ';' {
+        let name = @util.from_chars(@util.slice_chars(cs, i + 1, j))
+        match find_param_entity(p, name) {
+          Some(text) =>
+            if !after_unread_pe {
+              // §4.4.8：替换文本按前后各补一个空格的方式包含。
+              let snippet = @util.to_chars(" " + text + " ")
+              match scan_subset(p, snippet, depth + 1, 0) {
+                Ok(_) => ()
+                Err(e) => return Err(e)
+              }
+            }
+          None =>
+            if p.opts.lenient {
+              // 脏输入：保留字面，且按 §5.1 不再登记其后的声明。
+              after_unread_pe = true
+            } else {
+              return Err(
+                where_ + "引用了未声明的参数实体 '%" + name + ";'",
+              )
+            }
+        }
+        i = j + 1
+        continue
+      }
+    }
+    // 引号内文本同理（例如 NOTATION 声明的引号参数）。
+    if cs[i] == '"' || cs[i] == '\'' {
+      let q = cs[i]
+      i = i + 1
+      while i < n && cs[i] != q {
+        i = i + 1
+      }
+      if i < n {
         i = i + 1
       }
       continue
     }
-    if @util.matches_at(p.src, i, marker) {
-      let decl_start = i
+    if @util.matches_at(cs, i, marker) {
       i = i + marker.length()
-      while i < to && @util.is_xml_space(p.src[i]) {
+      while i < n && @util.is_xml_space(cs[i]) {
         i = i + 1
       }
       // 参数实体声明以 `%` 开头；它本身合法，只有带外部标识符才被禁。
-      let is_param = i < to && p.src[i] == '%'
+      let is_param = i < n && cs[i] == '%'
       if is_param {
         i = i + 1
-        while i < to && @util.is_xml_space(p.src[i]) {
+        while i < n && @util.is_xml_space(cs[i]) {
           i = i + 1
         }
       }
       let name_start = i
-      while i < to &&
-            !@util.is_xml_space(p.src[i]) &&
-            p.src[i] != '"' &&
-            p.src[i] != '\'' &&
-            p.src[i] != '>' {
+      while i < n &&
+            !@util.is_xml_space(cs[i]) &&
+            cs[i] != '"' &&
+            cs[i] != '\'' &&
+            cs[i] != '>' {
         i = i + 1
       }
-      let name = @util.from_chars(@util.slice_chars(p.src, name_start, i))
+      let name = @util.from_chars(@util.slice_chars(cs, name_start, i))
       if name.length() == 0 {
-        return Err(
-          "第 " +
-          decl_start.to_string() +
-          " 个字符处：实体声明缺少名称",
-        )
+        return Err(where_ + "实体声明缺少名称")
       }
-      while i < to && @util.is_xml_space(p.src[i]) {
+      while i < n && @util.is_xml_space(cs[i]) {
         i = i + 1
       }
-      if i >= to {
-        return Err(
-          "第 " +
-          decl_start.to_string() +
-          " 个字符处：实体声明未闭合",
-        )
+      if i >= n {
+        return Err(where_ + "实体声明未闭合")
       }
-      let c = p.src[i]
+      let c = cs[i]
       if c == '"' || c == '\'' {
-        let saved = p.pos
-        p.pos = i + 1
-        let raw = match read_entity_value(p, c) {
+        let (raw, next) = match read_entity_value(cs, i + 1, c, n) {
           Ok(v) => v
-          Err(e) => return Err(e)
+          Err(e) => return Err(where_ + e)
         }
-        i = p.pos
-        p.pos = saved
+        i = next
+        // 实体声明必须以 '>' 结束；缺少结束符说明声明未闭合。
+        while i < n && @util.is_xml_space(cs[i]) {
+          i = i + 1
+        }
+        if i >= n || cs[i] != '>' {
+          return Err(
+            where_ +
+            "实体声明 '" +
+            name +
+            "' 在内部子集结束前没有闭合（缺少 '>'）",
+          )
+        }
         // 保留原始替换文本：XML 规定实体在文本中被引用时，替换文本要
         // 作为标记重新解析；提前展开会把 `&lt;b&gt;` 误变成真正的 <b> 元素。
-        if is_param {
+        //
+        // 实体声明也是标记声明：实体值内的 `%name;` 违反 WFC「PEs in
+        // Internal Subset」（非良构输入）。strict 报错；lenient 作为脏输入
+        // 恢复，在实体值内按已声明的参数实体展开。规范 §2.8 另有「参数实体
+        // 引用在实体值字面量中也被识别」一句，处理器实现并不一致，本内核
+        // 不把这种写法当作合法输入。
+        if has_param_ref_text(raw) && !p.opts.lenient {
+          return Err(
+            where_ +
+            "的实体声明内不得出现参数实体引用" +
+            "（XML 1.0 §2.8 WFC: PEs in Internal Subset；引用只能出现在标记声明之间）",
+          )
+        }
+        if after_unread_pe {
+          // 前面有未包含的参数实体引用：§5.1 规定其后的声明不得处理。
+          // 声明本身已通过上面的 EPUB 外部实体检查，这里只是不入实体表。
+          ()
+        } else if is_param {
           // 参数实体值可引用先前声明的参数实体，在内部子集作用域内展开。
           let resolved = match expand_param_value(p, raw, 0) {
             Ok(v) => v
@@ -427,25 +765,234 @@ fn parse_internal_subset(
         // SYSTEM / PUBLIC 或其他非引号形式：外部实体声明，规范禁止
         // （对参数实体同样适用：<!ENTITY % x SYSTEM "…"> 属 external entity declaration）
         return Err(
-          "第 " +
-          decl_start.to_string() +
-          " 个字符处：EPUB 禁止外部实体声明" +
+          where_ +
+          "：EPUB 禁止外部实体声明" +
           (if is_param { "（参数实体）" } else { "" }) +
           " '" +
           name +
           "'（internal DTD subset 不得含 external entity declaration）",
         )
       }
-    } else {
-      i = i + 1
+      continue
     }
+    i = i + 1
   }
   Ok(())
 }
 
 ///|
+fn find_param_entity(p : XP, name : String) -> String? {
+  for ent in p.param_entities {
+    if ent.0 == name {
+      return Some(ent.1)
+    }
+  }
+  None
+}
+
+///|
+/// `<!ATTLIST elem attr TYPE default …>`：登记每条属性的类型与默认值。
+/// 解析失败由调用方忽略——非验证处理器不要求读属性表，读了只是让默认属性
+/// 和 NMTOKENS 归一化符合 §3.3.3。
+fn parse_attlist(
+  p : XP,
+  cs : Array[Char],
+  from : Int32,
+  to : Int32,
+) -> Result[Unit, String] {
+  let mut i = skip_ws_cs(cs, from, to)
+  let elem_start = i
+  while i < to && is_name_char(cs[i]) {
+    i = i + 1
+  }
+  let elem = @util.from_chars(@util.slice_chars(cs, elem_start, i))
+  if elem.length() == 0 {
+    return Err("属性表声明缺少元素名")
+  }
+  while i < to {
+    i = skip_ws_cs(cs, i, to)
+    if i >= to {
+      break
+    }
+    let name_start = i
+    while i < to && is_name_char(cs[i]) {
+      i = i + 1
+    }
+    let name = @util.from_chars(@util.slice_chars(cs, name_start, i))
+    if name.length() == 0 {
+      return Err("属性表声明缺少属性名")
+    }
+    let (ty, next) = match read_att_type(cs, skip_ws_cs(cs, i, to), to) {
+      Ok(v) => v
+      Err(e) => return Err(e)
+    }
+    i = skip_ws_cs(cs, next, to)
+    let (default, after) = match read_att_default(cs, i, to) {
+      Ok(v) => v
+      Err(e) => return Err(e)
+    }
+    i = after
+    p.attdecls.push(AttDecl::{ elem, name, ty, default, })
+  }
+  Ok(())
+}
+
+///|
+fn read_att_type(
+  cs : Array[Char],
+  from : Int32,
+  to : Int32,
+) -> Result[(AttType, Int32), String] {
+  let mut i = from
+  if i < to && cs[i] == '(' {
+    // 枚举值：枚举类型同样按 token 归一化。
+    while i < to && cs[i] != ')' {
+      i = i + 1
+    }
+    if i >= to {
+      return Err("枚举类型缺少 ')'")
+    }
+    return Ok((ATokenized, i + 1))
+  }
+  let start = i
+  while i < to && is_name_char(cs[i]) {
+    i = i + 1
+  }
+  let kw = @util.from_chars(@util.slice_chars(cs, start, i))
+  if kw == "NOTATION" {
+    let mut k = skip_ws_cs(cs, i, to)
+    while k < to && cs[k] != ')' {
+      k = k + 1
+    }
+    if k >= to {
+      return Err("NOTATION 类型缺少 ')'")
+    }
+    return Ok((ATokenized, k + 1))
+  }
+  match kw {
+    "CDATA" => Ok((ACData, i))
+    "ID" | "IDREF" | "IDREFS" => Ok((ATokenized, i))
+    "ENTITY" | "ENTITIES" => Ok((ATokenized, i))
+    "NMTOKEN" | "NMTOKENS" => Ok((ATokenized, i))
+    _ => Err("未知的属性类型 '" + kw + "'")
+  }
+}
+
+///|
+fn read_att_default(
+  cs : Array[Char],
+  from : Int32,
+  to : Int32,
+) -> Result[(String?, Int32), String] {
+  let mut i = from
+  if i >= to {
+    return Err("属性声明缺少默认值")
+  }
+  if cs[i] == '#' {
+    let start = i
+    // '#' 不是 Name 字符：先吃掉它再读关键字，否则 #REQUIRED 读成空串。
+    i = i + 1
+    while i < to && is_name_char(cs[i]) {
+      i = i + 1
+    }
+    let kw = "#" + @util.from_chars(@util.slice_chars(cs, start + 1, i))
+    if kw == "#REQUIRED" || kw == "#IMPLIED" {
+      return Ok((None, i))
+    }
+    if kw != "#FIXED" {
+      return Err("未知的默认值关键字 '" + kw + "'")
+    }
+    i = skip_ws_cs(cs, i, to)
+  }
+  if i >= to || (cs[i] != '"' && cs[i] != '\'') {
+    return Err("默认值必须用引号包裹")
+  }
+  let q = cs[i]
+  let (raw, next) = match read_entity_value(cs, i + 1, q, to) {
+    Ok(v) => v
+    Err(e) => return Err(e)
+  }
+  Ok((Some(raw), next))
+}
+
+///|
+fn skip_ws_cs(cs : Array[Char], from : Int32, to : Int32) -> Int32 {
+  let mut i = from
+  while i < to && @util.is_xml_space(cs[i]) {
+    i = i + 1
+  }
+  i
+}
+
+///|
+/// 找到声明结尾 `>`（跳过引号字面量）；未找到返回 `to`。
+fn decl_end_index(cs : Array[Char], from : Int32, to : Int32) -> Int32 {
+  let mut i = from
+  let mut quote : Char? = None
+  while i < to {
+    let c = cs[i]
+    match quote {
+      Some(q) => if c == q { quote = None }
+      None =>
+        if c == '"' || c == '\'' {
+          quote = Some(c)
+        } else if c == '>' {
+          return i
+        }
+    }
+    i = i + 1
+  }
+  to
+}
+
+///|
+/// `[from, to)` 内、引号之外是否出现参数实体引用 `%name;`。
+/// 引号里的 `%` 不是引用（XML 1.0 §2.8：字面量中不识别参数实体引用）。
+fn has_param_ref(cs : Array[Char], from : Int32, to : Int32) -> Bool {
+  let mut i = from
+  let mut quote : Char? = None
+  while i < to {
+    let c = cs[i]
+    match quote {
+      Some(q) => if c == q { quote = None }
+      None =>
+        if c == '"' || c == '\'' {
+          quote = Some(c)
+        } else if c == '%' && i + 1 < to && is_name_char(cs[i + 1]) {
+          return true
+        }
+    }
+    i = i + 1
+  }
+  false
+}
+
+///|
+/// 实体值文本中是否含参数实体引用 `%name;`（PEReference 产生式）。
+/// 没有 `;` 收尾的 `%`（如 "100%"）不是引用。
+fn has_param_ref_text(raw : String) -> Bool {
+  let cs = @util.to_chars(raw)
+  let n = cs.length()
+  let mut i = 0
+  while i < n {
+    if cs[i] == '%' && i + 1 < n && is_name_char(cs[i + 1]) {
+      let mut j = i + 1
+      while j < n && is_name_char(cs[j]) {
+        j = j + 1
+      }
+      if j < n && cs[j] == ';' {
+        return true
+      }
+    }
+    i = i + 1
+  }
+  false
+}
+
+///|
 /// 展开实体声明值中的参数实体引用 `%name;`，深度上限 8。
-/// 只作用于 DTD 内部子集；正文与属性值不经过这里（那里 `%` 是普通字符）。
+/// 只在 lenient 恢复非良构输入时使用（实体值内的参数实体引用违反
+/// XML 1.0 §2.8 WFC「PEs in Internal Subset」）；正文与属性值不经过这里。
 fn expand_param_value(
   p : XP,
   raw : String,
@@ -467,7 +1014,8 @@ fn expand_param_value(
     let mut j = i + 1
     let name_buf : Array[Char] = []
     let mut closed = false
-    while j < n && name_buf.length() < 32 {
+    // Name 产生式没有长度上限，不能在固定字符数处截断。
+    while j < n {
       if cs[j] == ';' {
         closed = true
         break
@@ -519,8 +1067,10 @@ fn expand_param_value(
 }
 
 ///|
+/// 读取一个 Name。**不跳过前导空白**：`< a>`、`</ a>` 不是良构标记，
+/// 名称必须紧跟在 `<` / `</` 之后（XML 1.0 §3.1 STag / ETag 产生式）。
+/// 需要先跳空白的调用方自己 skip_ws。
 fn read_name(p : XP) -> Result[String, String] {
-  skip_ws(p)
   let n = p.src.length()
   let start = p.pos
   if p.pos < n &&
@@ -529,6 +1079,19 @@ fn read_name(p : XP) -> Result[String, String] {
       "第 " +
       start.to_string() +
       " 个字符处：期望名称，实际是标记字符",
+    )
+  }
+  // Name 产生式的首字符有单独约束：数字、'-'、'.' 不能开头。
+  if !p.opts.lenient &&
+    p.pos < n &&
+    is_name_char(p.src[p.pos]) &&
+    !is_name_start_char(p.src[p.pos]) {
+    return Err(
+      "第 " +
+      start.to_string() +
+      " 个字符处：名称不能以 '" +
+      @util.char_to_string(p.src[p.pos]) +
+      "' 开头（XML 1.0 Name 产生式）",
     )
   }
   while p.pos < n && is_name_char(p.src[p.pos]) {
@@ -557,6 +1120,28 @@ fn has_attr_name(attrs : Array[(String, String)], name : String) -> Bool {
     }
   }
   false
+}
+
+///|
+/// XML 1.0 §2.3 NameStartChar：冒号、字母、下划线，以及各非 ASCII 区段；
+/// 数字、`-`、`.`、组合符不能作为首字符。
+fn is_name_start_char(c : Char) -> Bool {
+  if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c == ':' {
+    return true
+  }
+  let cp = @util.char_to_int(c)
+  (cp >= 0xc0 && cp <= 0xd6) ||
+  (cp >= 0xd8 && cp <= 0xf6) ||
+  (cp >= 0xf8 && cp <= 0x2ff) ||
+  (cp >= 0x370 && cp <= 0x37d) ||
+  (cp >= 0x37f && cp <= 0x1fff) ||
+  (cp >= 0x200c && cp <= 0x200d) ||
+  (cp >= 0x2070 && cp <= 0x218f) ||
+  (cp >= 0x2c00 && cp <= 0x2fef) ||
+  (cp >= 0x3001 && cp <= 0xd7ff) ||
+  (cp >= 0xf900 && cp <= 0xfdcf) ||
+  (cp >= 0xfdf0 && cp <= 0xfffd) ||
+  (cp >= 0x10000 && cp <= 0xeffff)
 }
 
 ///|
@@ -597,7 +1182,9 @@ fn parse_element(
   let mut self_closed = false
   let mut done = false
   while !done {
+    let ws_from = p.pos
     skip_ws(p)
+    let had_ws = p.pos > ws_from
     match cur(p) {
       None => return err_at(p, "标签 '" + tag + "' 未闭合")
       Some('/') => {
@@ -614,6 +1201,12 @@ fn parse_element(
         done = true
       }
       _ => {
+        // XML STag 产生式：属性之间必须有空白。`<a b="1"c="2">` 非良构。
+        if !had_ws && !p.opts.lenient {
+          return err_at(
+            p, "属性之间必须有空白（XML STag 产生式）",
+          )
+        }
         let name = match read_name(p) {
           Ok(__try_v_3) => __try_v_3
           Err(__try_e_3) => return Err(__try_e_3)
@@ -637,37 +1230,58 @@ fn parse_element(
             Ok(__try_v_4) => __try_v_4
             Err(__try_e_4) => return Err(__try_e_4)
           }
-          let decoded = match decode_entities_in(raw, p.opts, p.entities, 0) {
+          let decoded = match
+            decode_entities_in(raw, p.opts, p.entities, 0, true) {
             Ok(__try_v_5) => __try_v_5
             Err(__try_e_5) => return Err(__try_e_5)
           }
-          if @util.contains(decoded, "<") {
-            return err_at(
-              p,
-              "属性 '" +
-              name +
-              "' 的值经实体展开后不得出现裸 '<'",
-            )
-          }
+          // 裸 '<' 已在词法阶段（read_quoted_with）按源码字符检查。
+          // 这里不能再对**解码后**的文本判断：`title="1 &lt; 2"` 与
+          // `&#60;` 都是合法属性值，解码后必然含 '<'，旧检查会把它们整章拒掉。
           attrs.push((name, decoded))
         }
       }
     }
   }
+  // 内部 ATTLIST 声明的默认属性与按类型归一化（XML 1.0 §3.3.3）。
+  apply_attdecls(p, tag, attrs)
   // XML Namespaces 1.0：本元素声明的 xmlns 覆盖祖先同名前缀。
   // `xmlns="URI"` 写默认命名空间（键 ""），`xmlns:p="URI"` 写前缀 p。
   let scope = merge_ns_scope(ns, attrs)
+  // 命名空间一致性：未绑定前缀、重绑保留前缀、同一展开名重复属性都是
+  // 非良构（XML Namespaces 1.0 §3、§6.3）。只在 strict 报告，宽松模式
+  // 保留给真实脏语料——它按局部名兼容匹配，不能因为脏前缀整章打不开。
+  if !p.opts.lenient {
+    match check_namespaces(p, tag, attrs, scope) {
+      Ok(_) => ()
+      Err(e) => return Err(e)
+    }
+  }
   if self_closed {
     return Ok(Element::{ tag, attrs, children: [], ns: scope, })
   }
   if is_void_tag(tag, p.opts) {
     // XHTML 允许 `<meta/>`，但 EPUB 里也常见 `<meta>...</meta>`；
     // 宽松模式遇到显式结束标签时要吃掉它，不能留给父元素当成错配。
+    // 结束标签内部允许空白：`<br></br >` 是合法 XML。
     let saved = p.pos
     skip_ws(p)
-    let closing = "</" + tag + ">"
-    if starts_here(p, closing) {
-      p.pos = p.pos + closing.length()
+    if starts_here(p, "</") {
+      p.pos = p.pos + 2
+      let close_name = match read_name(p) {
+        Ok(v) => v
+        Err(_) => ""
+      }
+      if @util.ascii_lower(close_name) == @util.ascii_lower(tag) {
+        skip_ws(p)
+        if cur(p) == Some('>') {
+          p.pos = p.pos + 1
+        } else {
+          p.pos = saved
+        }
+      } else {
+        p.pos = saved
+      }
     } else {
       p.pos = saved
     }
@@ -711,6 +1325,191 @@ fn merge_ns_scope(
 }
 
 ///|
+/// XML 1.0 §3.3.3 对非 CDATA 类型的属性值归一化：去掉首尾空白，把连续空白
+/// 折成一个空格。CDATA 属性只经过词法阶段（换行 / 制表 → 空格），不折叠。
+fn collapse_ws(s : String) -> String {
+  let cs = @util.to_chars(s)
+  let out : Array[Char] = []
+  let n = cs.length()
+  let mut i = 0
+  let mut pending_space = false
+  while i < n {
+    if @util.is_xml_space(cs[i]) {
+      pending_space = out.length() > 0
+    } else {
+      if pending_space {
+        out.push(' ')
+        pending_space = false
+      }
+      out.push(cs[i])
+    }
+    i = i + 1
+  }
+  @util.from_chars(out)
+}
+
+///|
+/// 应用内部 ATTLIST 声明：显式属性按声明类型归一化，缺省属性补默认值。
+/// 只有验证处理器「必须」这么做，但声明既然读了，就按 §3.3.3 用上——
+/// 否则 `<!ATTLIST a k CDATA "dv">` 的默认值在 DOM 里查不到。
+fn apply_attdecls(
+  p : XP,
+  tag : String,
+  attrs : Array[(String, String)],
+) -> Unit {
+  if p.attdecls.length() == 0 {
+    return
+  }
+  for d in p.attdecls {
+    if d.elem != tag {
+      continue
+    }
+    let mut idx = 0
+    let mut found = false
+    while idx < attrs.length() {
+      if attrs[idx].0 == d.name {
+        found = true
+        if d.ty == ATokenized {
+          attrs[idx] = (d.name, collapse_ws(attrs[idx].1))
+        }
+        break
+      }
+      idx = idx + 1
+    }
+    if found {
+      continue
+    }
+    match d.default {
+      None => ()
+      Some(raw) =>
+        match decode_entities_in(raw, p.opts, p.entities, 0, true) {
+          Err(_) => ()
+          Ok(v) => {
+            let value = if d.ty == ATokenized { collapse_ws(v) } else { v }
+            attrs.push((d.name, value))
+          }
+        }
+    }
+  }
+}
+
+///|
+/// XML Namespaces 1.0 §3 / §6.3 的良构要求，strict 入口逐条检查：
+/// - 前缀必须在作用域内绑定（`xml` 隐式绑定，`xmlns` 不能作元素前缀）；
+/// - `xmlns:xml` 只能绑定 XML 命名空间，其他前缀不能占用该 URI；
+/// - 前缀不能用空串「取消绑定」（那是 Namespaces 1.1 的写法）；
+/// - 同一 `{URI}local` 展开名不得出现两次（`p:k` 与 `q:k` 绑同一 URI 即冲突）。
+fn check_namespaces(
+  p : XP,
+  tag : String,
+  attrs : Array[(String, String)],
+  scope : Array[(String, String)],
+) -> Result[Unit, String] {
+  for kv in attrs {
+    let prefix = prefix_of(kv.0)
+    let lname = local_name(kv.0)
+    if kv.0 == "xmlns" {
+      if kv.1 == XML_NS_URI || kv.1 == XMLNS_NS_URI {
+        return err_at_unit(
+          p, "默认命名空间不能绑定到 XML / xmlns 保留 URI",
+        )
+      }
+      continue
+    }
+    if prefix == "xmlns" {
+      if lname == "xmlns" {
+        return err_at_unit(p, "不能声明 xmlns 前缀本身")
+      }
+      if lname == "xml" && kv.1 != XML_NS_URI {
+        return err_at_unit(
+          p,
+          "xml 前缀只能绑定到 " +
+          XML_NS_URI +
+          "（XML Namespaces 1.0 §3）",
+        )
+      }
+      if lname != "xml" && kv.1 == XML_NS_URI {
+        return err_at_unit(
+          p,
+          "XML 命名空间 URI 是保留的，不能绑定给前缀 '" +
+          lname +
+          "'",
+        )
+      }
+      if kv.1 == "" {
+        return err_at_unit(
+          p,
+          "前缀 '" +
+          lname +
+          "' 不能用空串取消绑定（XML Namespaces 1.0）",
+        )
+      }
+      if kv.1 == XMLNS_NS_URI {
+        return err_at_unit(p, "xmlns 命名空间 URI 是保留的")
+      }
+    }
+  }
+  let tag_prefix = prefix_of(tag)
+  if tag_prefix != "" {
+    if tag_prefix == "xmlns" {
+      return err_at_unit(p, "元素名不能使用 xmlns 前缀")
+    }
+    if ns_lookup(scope, tag_prefix) == None {
+      return err_at_unit(
+        p,
+        "元素 '" +
+        tag +
+        "' 使用了未绑定的命名空间前缀 '" +
+        tag_prefix +
+        "'",
+      )
+    }
+  }
+  // 属性：前缀必须绑定；展开名不得重复。
+  let expanded : Array[(String, String)] = []
+  for kv in attrs {
+    let key = @util.ascii_lower(kv.0)
+    if key == "xmlns" || @util.starts_with(key, "xmlns:") {
+      continue
+    }
+    let prefix = prefix_of(kv.0)
+    let lname = local_name(kv.0)
+    let uri = if prefix == "" {
+      ""
+    } else {
+      match ns_lookup(scope, prefix) {
+        None =>
+          return err_at_unit(
+            p,
+            "属性 '" +
+            kv.0 +
+            "' 使用了未绑定的命名空间前缀 '" +
+            prefix +
+            "'",
+          )
+        Some(u) => u
+      }
+    }
+    for prev in expanded {
+      if prev.0 == uri && prev.1 == lname {
+        return err_at_unit(
+          p,
+          "属性 '" +
+          kv.0 +
+          "' 与另一属性展开成同一个 {" +
+          uri +
+          "}" +
+          lname +
+          "（XML Namespaces 1.0 §6.3）",
+        )
+      }
+    }
+    expanded.push((uri, lname))
+  }
+  Ok(())
+}
+
+///|
 /// 作用域内按前缀覆盖式写入绑定。
 fn set_ns(
   scope : Array[(String, String)],
@@ -748,6 +1547,23 @@ fn is_void_tag(tag : String, opts : ParseOptions) -> Bool {
   t == "source" ||
   t == "track" ||
   t == "wbr"
+}
+
+///|
+/// 把 `<?target data?>` 的内部拆成（target，data）。target 到第一个空白为止，
+/// data 去掉前导空白（XML 1.0 §2.6 PITarget / S）。
+fn split_pi(body : String) -> (String, String) {
+  let cs = @util.to_chars(body)
+  let n = cs.length()
+  let mut i = 0
+  while i < n && !@util.is_xml_space(cs[i]) {
+    i = i + 1
+  }
+  let target = @util.from_chars(@util.slice_chars(cs, 0, i))
+  while i < n && @util.is_xml_space(cs[i]) {
+    i = i + 1
+  }
+  (target, @util.from_chars(@util.slice_chars(cs, i, n)))
 }
 
 ///|
@@ -804,7 +1620,7 @@ fn parse_children(
         )
       } else if starts_here(p, "<!--") {
         // 注释不进入树：真实语料里注释常包裹被弃用的排版片段
-        match skip_until(p, "-->") {
+        match skip_comment(p) {
           Err(e) => return Err(e)
           Ok(_) => ()
         }
@@ -828,10 +1644,24 @@ fn parse_children(
         }
         out.push(EText(@util.from_chars(buf)))
       } else if starts_here(p, "<?") {
+        // PITarget "xml" 是保留名，元素内容里不能出现（XML 1.0 §2.6）。
+        if pi_target(p) == "xml" {
+          return err_at_unit(
+            p, "元素内容内不允许保留的 PITarget 'xml'",
+          )
+        }
+        let body_start = p.pos + 2
         match skip_until(p, "?>") {
           Err(e) => return Err(e)
           Ok(_) => ()
         }
+        // 保留 PI 节点本身：宿主（分页、书签、规则）可能按 `<?pagebreak?>`
+        // 一类指令定位，丢弃就再也查不到。
+        let body = @util.from_chars(
+          @util.slice_chars(p.src, body_start, p.pos - 2),
+        )
+        let pi = split_pi(body)
+        out.push(EPi(pi.0, pi.1))
       } else {
         let child = match parse_element(p, ns) {
           Ok(__try_v_7) => __try_v_7
@@ -845,6 +1675,13 @@ fn parse_children(
         p.pos = p.pos + 1
       }
       let raw = @util.from_chars(@util.slice_chars(p.src, start, p.pos))
+      // XML 1.0 §2.4 CharData 产生式：字符数据不得包含 "]]>"（它是 CDATA 的
+      // 结束标记）。strict 报告；lenient 保留给真实语料。
+      if !p.opts.lenient && @util.contains(raw, "]]>") {
+        return err_at_unit(
+          p, "字符数据中不得出现 ']]>'（XML 1.0 CharData）",
+        )
+      }
       let nodes = match decode_text_nodes(p, raw, ns) {
         Ok(__try_v_8) => __try_v_8
         Err(__try_e_8) => return Err(__try_e_8)
@@ -879,9 +1716,26 @@ fn read_quoted(p : XP, quote : Char) -> Result[String, String] {
 }
 
 ///|
-/// 内部实体声明值：允许 '<'（在正文中引用时作为标记重新解析是合法的）。
-fn read_entity_value(p : XP, quote : Char) -> Result[String, String] {
-  read_quoted_with(p, quote, true, true)
+/// 内部实体声明值 / 属性默认值：允许 '<'（在正文中引用时作为标记重新解析是
+/// 合法的）。空白不做属性值归一化：替换文本里的 TAB / 换行原样保留——行尾
+/// 已在入口按 §2.11 归一，这里只按原样收集。返回（值，结束引号之后的下标）。
+fn read_entity_value(
+  cs : Array[Char],
+  from : Int32,
+  quote : Char,
+  to : Int32,
+) -> Result[(String, Int32), String] {
+  let buf : Array[Char] = []
+  let mut i = from
+  while i < to {
+    let c = cs[i]
+    if c == quote {
+      return Ok((@util.from_chars(buf), i + 1))
+    }
+    buf.push(c)
+    i = i + 1
+  }
+  Err("实体值引号未闭合")
 }
 
 ///|
@@ -907,6 +1761,11 @@ fn read_quoted_with(
       )
     }
     if normalize_space && (c == '\n' || c == '\t' || c == '\r') {
+      // XML 1.0 §2.11：CRLF 先归一成单个 LF，再做 §3.3.3 属性值空白归一化，
+      // 所以 "a\r\nb" 得到 "a b" 而不是两个空格。
+      if c == '\r' && p.pos + 1 < n && p.src[p.pos + 1] == '\n' {
+        p.pos = p.pos + 1
+      }
       buf.push(' ')
     } else {
       buf.push(c)
@@ -924,7 +1783,7 @@ pub fn decode_entities(
   text : String,
   opts : ParseOptions,
 ) -> Result[String, String] {
-  decode_entities_in(text, opts, [], 0)
+  decode_entities_in(text, opts, [], 0, false)
 }
 
 ///|
@@ -968,7 +1827,8 @@ fn decode_text_nodes(
       let mut j = i + 1
       let name_buf : Array[Char] = []
       let mut closed = false
-      while j < n && name_buf.length() < 32 {
+      // Name 产生式没有长度上限，不能在固定字符数处截断。
+      while j < n {
         if cs[j] == ';' {
           closed = true
           break
@@ -1007,6 +1867,7 @@ fn decode_text_nodes(
               opts: p.opts,
               entities: p.entities,
               param_entities: p.param_entities,
+              attdecls: p.attdecls,
               entity_depth: p.entity_depth + 1,
             }
             let el = match parse_element(sub, ns) {
@@ -1070,6 +1931,7 @@ fn decode_entities_in(
   opts : ParseOptions,
   entities : Array[(String, String)],
   depth : Int32,
+  in_attr : Bool,
 ) -> Result[String, String] {
   if depth > 8 {
     return Err("实体引用嵌套超过 8 层，疑似循环引用")
@@ -1086,7 +1948,8 @@ fn decode_entities_in(
       let mut j = i + 1
       let buf : Array[Char] = []
       let mut closed = false
-      while j < n && buf.length() < 32 {
+      // Name 产生式没有长度上限，不能在固定字符数处截断。
+      while j < n {
         if cs[j] == ';' {
           closed = true
           break
@@ -1109,10 +1972,32 @@ fn decode_entities_in(
       } else {
         let name = @util.from_chars(buf)
         match resolve_entity(name, opts, entities, depth) {
-          Ok(Some(s)) =>
+          Ok(Some(s)) => {
+            // WFC「No < in Attribute Values」：属性值里通过**实体**间接引入
+            // '<' 是非法的；但字面 `&lt;` / `&#60;` 字符引用是合法的，
+            // 它们的替换文本本来就是一个 '<' 字符。二者必须区分。
+            let is_char_ref = @util.starts_with(name, "#")
+            let is_predefined = name == "lt" ||
+              name == "gt" ||
+              name == "amp" ||
+              name == "quot" ||
+              name == "apos"
+            if in_attr &&
+              !is_char_ref &&
+              !is_predefined &&
+              @util.contains(s, "<") {
+              return Err(
+                "第 " +
+                i.to_string() +
+                " 个字符处：属性值经实体 '&" +
+                name +
+                ";' 间接引入 '<'（XML 1.0 WFC: No < in Attribute Values）",
+              )
+            }
             for ch in @util.to_chars(s) {
               out.push(ch)
             }
+          }
           Ok(None) =>
             if opts.lenient {
               out.push('&')
@@ -1154,7 +2039,7 @@ fn resolve_entity(
     if ent.0 == name {
       return Ok(
         Some(
-          match decode_entities_in(ent.1, opts, entities, depth + 1) {
+          match decode_entities_in(ent.1, opts, entities, depth + 1, false) {
             Ok(v) => v
             Err(e) => return Err(e)
           },
@@ -1205,19 +2090,23 @@ fn decode_numeric(name : String) -> Result[String, String] {
     return Err("数字实体缺少数字：&" + name + ";")
   }
   let mut cp = 0
-  if is_hex {
-    for c in digits {
+  let base = if is_hex { 16 } else { 10 }
+  for c in digits {
+    let v = if is_hex {
       match @util.hex_digit_value(c) {
-        Some(v) => cp = cp * 16 + v
+        Some(v) => v
+        None => return Err("数字实体含非法字符：&" + name + ";")
+      }
+    } else {
+      match @util.digit_value(c) {
+        Some(v) => v
         None => return Err("数字实体含非法字符：&" + name + ";")
       }
     }
-  } else {
-    for c in digits {
-      match @util.digit_value(c) {
-        Some(v) => cp = cp * 10 + v
-        None => return Err("数字实体含非法字符：&" + name + ";")
-      }
+    cp = cp * base + v
+    // 累积过程中就挡住溢出：Int32 回绕会把越界码位变成「合法」字母。
+    if cp > 0x10ffff {
+      return Err("数字实体码位超出 Unicode 范围：&" + name + ";")
     }
   }
   if !is_xml_char(cp) {
@@ -1284,6 +2173,19 @@ pub fn prefix_of(tag : String) -> String {
 }
 
 ///|
+/// 按前缀取当前作用域里的命名空间 URI（未绑定返回空串）。
+///
+/// `scheme` 这类「前缀 + 词表名」的属性值要靠它判断词表身份：
+/// `xmlns:m="http://id.loc.gov/vocabulary/"` 下的 `m:relators` 与
+/// 字面的 `marc:relators` 是同一个词表（B9）。
+pub fn ns_uri(el : Element, prefix : String) -> String {
+  match ns_lookup(el.ns, prefix) {
+    Some(uri) => uri
+    None => ""
+  }
+}
+
+///|
 /// 元素按其前缀在作用域内解析出的命名空间 URI；无前缀元素用默认命名空间。
 /// 未声明的前缀返回空串（调用方据此判定为外来/未知命名空间）。
 pub fn namespace_uri(el : Element) -> String {
@@ -1296,6 +2198,10 @@ pub fn namespace_uri(el : Element) -> String {
 
 ///|
 fn ns_lookup(scope : Array[(String, String)], prefix : String) -> String? {
+  // `xml` 前缀按定义始终绑定到 XML 命名空间，不需声明（XML Namespaces §3）。
+  if prefix == "xml" {
+    return Some(XML_NS_URI)
+  }
   for kv in scope {
     if kv.0 == prefix {
       return Some(kv.1)
@@ -1364,16 +2270,45 @@ pub fn attr_or_empty(el : Element, name : String) -> String {
 }
 
 ///|
+/// 大小写无关 + **命名空间感知**的属性查找。
+///
+/// XML Namespaces 1.0：无前缀属性不带命名空间，与同名带前缀属性是**两个**
+/// 不同属性。旧实现去掉所有前缀再比较，导致
+/// `<rootfile xmlns:full-path="urn:x" full-path="pkg.opf">` 先命中
+/// `xmlns:full-path` 的 URI，或用 `z:href` 冒充 `href`——属性声明顺序
+/// 会改变实际打开的书。
+///
+/// 规则：
+/// - 无前缀名只匹配无前缀属性；
+/// - `xml:lang` 按 XML 命名空间回退（`lang` 查询可命中 `xml:lang`）；
+/// - 显式带前缀查询（如 `xml:lang`）按完整 QName 比较；
+/// - `xmlns` / `xmlns:*` 只存在于命名空间表，不参与普通属性查询。
 pub fn attr_ci(el : Element, name : String) -> String? {
   let want = @util.ascii_lower(name)
-  let mut found : String? = None
+  let want_has_prefix = @util.contains(name, ":")
+  // 1) 无前缀精确匹配。
   for kv in el.attrs {
-    if @util.ascii_lower(local_name(kv.0)) == want {
-      found = Some(kv.1)
-      break
+    if !@util.contains(kv.0, ":") && @util.ascii_lower(kv.0) == want {
+      return Some(kv.1)
     }
   }
-  found
+  if !want_has_prefix && want == "lang" {
+    // 2) xml:lang 是 XML 预定义语言属性，标准 OPF/XHTML 都用它。
+    for kv in el.attrs {
+      if @util.ascii_lower(kv.0) == "xml:lang" {
+        return Some(kv.1)
+      }
+    }
+  }
+  if want_has_prefix {
+    // 3) 调用方明确要求带前缀的属性（xml:lang、xml:space…）。
+    for kv in el.attrs {
+      if @util.ascii_lower(kv.0) == want {
+        return Some(kv.1)
+      }
+    }
+  }
+  None
 }
 
 ///|
@@ -1383,6 +2318,7 @@ pub fn child_elements(el : Element) -> Array[Element] {
     match c {
       EElement(e) => out.push(e)
       EText(_) => ()
+      EPi(_, _) => ()
     }
   }
   out
@@ -1395,6 +2331,7 @@ pub fn child_text(el : Element) -> String {
     match c {
       EText(t) => acc = acc + t
       EElement(_) => ()
+      EPi(_, _) => ()
     }
   }
   acc
@@ -1408,6 +2345,7 @@ pub fn text_content(el : Element) -> String {
     match c {
       EText(t) => acc = acc + t
       EElement(e) => acc = acc + text_content(e)
+      EPi(_, _) => ()
     }
   }
   acc
@@ -1434,6 +2372,37 @@ pub fn find_all_child(el : Element, tag : String) -> Array[Element] {
     }
   }
   out
+}
+
+///|
+/// 元素作为**标签/标题**呈现时的文字（nav 项、NCX navLabel、目录项）。
+///
+/// 内容模型允许把可见内容做成嵌入资源：`<a href="…"><img alt="插图"/></a>`
+/// 没有任何字符数据，只按 `text_content` 取就会得到空标签（B2）。按
+/// HTML-AAM 的顺序退到 `alt` → 后代 `<title>` → `aria-label`。
+pub fn label_text(el : Element) -> String {
+  let direct = @util.trim(text_content(el))
+  if direct.length() > 0 {
+    return direct
+  }
+  for d in descendants(el) {
+    if tag_is(d, "img") || tag_is(d, "image") {
+      match attr_ci(d, "alt") {
+        Some(v) => if @util.trim(v).length() > 0 { return @util.trim(v) }
+        None => ()
+      }
+    }
+    if tag_is(d, "title") {
+      let t = @util.trim(text_content(d))
+      if t.length() > 0 {
+        return t
+      }
+    }
+  }
+  match attr_ci(el, "aria-label") {
+    Some(v) => @util.trim(v)
+    None => ""
+  }
 }
 
 ///|

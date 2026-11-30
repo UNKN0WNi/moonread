@@ -15,7 +15,7 @@ L4  paginate / paginator / toc / bookmark / rules / config / core
 | 层 | 包 | 职责 |
 |---|---|---|
 | L1 | `util` | 字符串、字符、数值、路径、JSON 辅助 |
-| L1 | `jsonio` | 严格 JSON：有序对象、严格转义、未知字段拒绝、错误位置 |
+| L1 | `jsonio` | 严格 JSON：有序对象、严格转义、**重复键拒绝**、未知字段拒绝、**整数超出 `Int32` 直接报错不回绕**、错误位置 |
 | L1 | `xml` | XML 子集 tokenizer + tree builder，EPUB OPF / nav / NCX 的基础 |
 | L2 | `container` | `Archive` 抽象，统一 ZIP / CBZ 暴露方式 |
 | L2 | `resource` | 相对路径、URL 编码、base64 内嵌、远程资源策略 |

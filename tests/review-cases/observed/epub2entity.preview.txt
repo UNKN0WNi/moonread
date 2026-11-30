@@ -1,0 +1,21 @@
+{
+  "title": "Title",
+  "author": "",
+  "chapters": [
+    {
+      "title": "Figures",
+      "paras": [
+        "Café © 2008"
+      ]
+    }
+  ],
+  "toc": [
+    {
+      "level": 0,
+      "title": "Wrong",
+      "href": "OPS/ch.xhtml",
+      "idx": 0
+    }
+  ],
+  "body_char_count": 11
+}

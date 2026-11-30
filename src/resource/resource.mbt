@@ -57,16 +57,74 @@ pub fn allow_all_policy() -> RemotePolicy {
 
 ///|
 /// 主入口。`base` 是引用所在文件路径，`href` 是原始引用文本。
+
+///|
+/// 与 `resolve` 相同，但把 `base` 当作**目录**（`<base href="Text/"/>` 的效果）。
+/// `#frag` 这类纯锚点引用没有归档目标，返回 `Invalid` 而不是把目录当文件。
+pub fn resolve_dir(base_dir : String, href : String) -> ResourceRef {
+  let trimmed = @util.trim(href)
+  if trimmed.length() > 0 && @util.starts_with(trimmed, "#") {
+    return Invalid("纯锚点引用没有归档目标：'" + trimmed + "'")
+  }
+  resolve_at(base_dir, href, default_remote_policy())
+}
+
+///|
 pub fn resolve_with(
   base : String,
   href : String,
   policy : RemotePolicy,
 ) -> ResourceRef {
   let trimmed = @util.trim(href)
+  if trimmed.length() > 0 && @util.starts_with(trimmed, "#") {
+    // 纯锚点引用指向所在文档自身（`resolve_dir` 没有文档路径，故在此处理）
+    return InArchive(base)
+  }
+  resolve_at(@util.path_dirname(base), href, policy)
+}
+
+///|
+/// 与 `resolve_with` 相同，但**同时返回诊断**。
+///
+/// 解析可以「恢复出可用路径」同时又违反规范（例如相对引用里带查询串），
+/// 这类情况必须既给出可读路径、又留下可诊断的记录；只返回
+/// `ResourceRef` 的旧入口无法把诊断带出去（B12）。
+pub fn resolve_reported(
+  base : String,
+  href : String,
+  policy : RemotePolicy,
+) -> (ResourceRef, Array[String]) {
+  let notes : Array[String] = []
+  let trimmed = @util.trim(href)
+  if trimmed.length() > 0 && @util.starts_with(trimmed, "#") {
+    return (InArchive(base), notes)
+  }
+  (resolve_at_reported(@util.path_dirname(base), href, policy, notes), notes)
+}
+
+///|
+fn resolve_at(
+  base_dir : String,
+  href : String,
+  policy : RemotePolicy,
+) -> ResourceRef {
+  let notes : Array[String] = []
+  resolve_at_reported(base_dir, href, policy, notes)
+}
+
+///|
+fn resolve_at_reported(
+  base_dir : String,
+  href : String,
+  policy : RemotePolicy,
+  notes : Array[String],
+) -> ResourceRef {
+  let trimmed = @util.trim(href)
   if trimmed.length() == 0 {
     return Invalid("引用为空")
   }
-  if @util.starts_with(trimmed, "data:") {
+  // 方案名大小写无关（RFC 3986 §3.1）：`DATA:...` 与 `data:...` 都是内嵌资源。
+  if @util.starts_with(@util.ascii_lower(trimmed), "data:") {
     return decode_data_uri(trimmed, policy)
   }
   if @util.has_scheme(trimmed) {
@@ -79,10 +137,25 @@ pub fn resolve_with(
   }
   let without_fragment = @util.strip_fragment(trimmed)
   if without_fragment.length() == 0 {
-    // 纯锚点引用：指向所在文件自身
-    return InArchive(base)
+    return Invalid("引用只有片段：'" + trimmed + "'")
   }
-  match @util.percent_decode(without_fragment) {
+  // 相对引用的查询串不是文件名的一部分：`ch1.xhtml?v=2` 的文件名是
+  // `ch1.xhtml`。按原样算进路径会查不到条目，而这不是「脏数据拒绝」的场合，
+  // 应当恢复出正确路径并留下诊断（B12）。
+  let mut path_part = without_fragment
+  match @util.index_of(without_fragment, "?") {
+    Some(q) => {
+      path_part = @util.slice_string(without_fragment, 0, q)
+      notes.push(
+        "相对引用含查询串，已忽略：'" + without_fragment + "'",
+      )
+    }
+    None => ()
+  }
+  if path_part.length() == 0 {
+    return Invalid("引用只有查询串：'" + trimmed + "'")
+  }
+  match @util.percent_decode(path_part) {
     Err(reason) => Invalid("百分号解码失败：" + reason)
     Ok(decoded) =>
       if decoded.length() == 0 {
@@ -94,7 +167,7 @@ pub fn resolve_with(
         let norm = if @util.starts_with(decoded, "/") {
           strip_root(@util.path_normalize("", decoded))
         } else {
-          @util.path_normalize(@util.path_dirname(base), decoded)
+          @util.path_normalize(base_dir, decoded)
         }
         if norm.length() == 0 {
           Invalid("规范化后为空路径：" + href)
@@ -151,6 +224,13 @@ pub fn fragment(href : String) -> String {
 }
 
 ///|
+/// `data:` 内嵌资源。
+///
+/// 三条旧实现的错误（B12）：
+/// 1. `allow_inline=false` 时仍然返回 `Inline`——策略形同虚设；
+/// 2. 非 base64 的二进制载荷被 `percent_decode` 的 UTF-8 校验判成失败，
+///    合法的 `data:image/png,...` 直接变成 `Invalid`；
+/// 3. base64 预算按**编码后字符数**比较，实际允许的字节数虚高 4/3。
 fn decode_data_uri(href : String, policy : RemotePolicy) -> ResourceRef {
   let rest = @util.slice_string(href, 5, @util.to_chars(href).length())
   match @util.index_of(rest, ",") {
@@ -169,21 +249,42 @@ fn decode_data_uri(href : String, policy : RemotePolicy) -> ResourceRef {
       } else {
         ""
       }
-      let is_b64 = @util.ascii_lower(last) == "base64"
-      let real_mt = if first.length() == 0 { "text/plain" } else { first }
+      let is_b64 = @util.ascii_lower(@util.trim(last)) == "base64"
+      let real_mt = @util.ascii_lower(@util.trim(first))
+      let mt = if real_mt.length() == 0 { "text/plain" } else { real_mt }
+      if !policy.allow_inline {
+        return Invalid("策略不允许 data: 内嵌资源（" + mt + "）")
+      }
       if is_b64 {
-        // base64 载荷在内核里不解码成二进制：只登记预算，交由渲染层取用
-        if @util.to_chars(payload).length() > policy.inline_budget_bytes {
-          Invalid(
-            "data: 内嵌超出字节预算 " +
-            policy.inline_budget_bytes.to_string(),
-          )
-        } else {
-          Inline(real_mt, payload, true)
+        // base64 载荷在内核里不解码成二进制：只登记**解码后**的字节预算，
+        // 交由渲染层取用。4 个编码字符 → 3 字节，尾部 `=` 各减一字节。
+        let chars = @util.to_chars(payload).length()
+        let mut pad = 0
+        let mut k = chars
+        while k > 0 && pad < 2 {
+          if @util.char_at(payload, k - 1) == Some('=') {
+            pad = pad + 1
+            k = k - 1
+          } else {
+            break
+          }
         }
+        let bytes = chars / 4 * 3 + chars % 4 * 3 / 4 - pad
+        if bytes > policy.inline_budget_bytes {
+          return Invalid(
+            "data: 内嵌超出字节预算 " +
+            policy.inline_budget_bytes.to_string() +
+            "（解码后 " +
+            bytes.to_string() +
+            " 字节）",
+          )
+        }
+        Inline(mt, payload, true)
       } else {
+        // 非 base64 载荷是百分号编码的字节序列，未必是 UTF-8（图片很常见）。
+        // 解码失败时保留原文而不是判为非法：文本调用方本来就会自己校验编码。
         match @util.percent_decode(payload) {
-          Err(reason) => Invalid("data: 百分号解码失败：" + reason)
+          Err(_) => Inline(mt, payload, false)
           Ok(text) =>
             if @util.utf8_len(text) > policy.inline_budget_bytes {
               Invalid(
@@ -191,7 +292,7 @@ fn decode_data_uri(href : String, policy : RemotePolicy) -> ResourceRef {
                 policy.inline_budget_bytes.to_string(),
               )
             } else {
-              Inline(real_mt, text, false)
+              Inline(mt, text, false)
             }
         }
       }
@@ -263,15 +364,22 @@ pub fn media_type_of(path : String) -> String {
 }
 
 ///|
-/// EPUB 3.3 的「核心媒体类型内容文档」：XHTML 与 SVG。
-/// `image/svg+xml` 可以不经 fallback 直接进 spine（§3.1.3），
-/// 因此它属于阅读顺序可枚举的标记内容，而不是普通封面插图。
+/// 「可作为阅读顺序内容文档」的媒体类型：EPUB 3 的 XHTML / HTML / SVG，
+/// 加上 OPF 2 时代仍合法的 DTBook 与 OEB 1.2 文档。
+///
+/// `application/x-dtbook+xml` 与 `text/x-oeb1-document` 都是标准内容文档类型
+/// （OPF 2.0.1 §2.4 的 OEB PS 文档清单）。旧实现只认 XHTML/HTML/SVG，
+/// 把 DTBook 从书里登记的正文当「非内容文档」，整本变成 0 章（B7）。
+/// 本内核不渲染 DTBook 的 DAISY 语义，但**必须**把它算进阅读顺序，
+/// 否则读者看到的是一本空书。
 pub fn is_markup_media(mt : String) -> Bool {
   let s = @util.ascii_lower(mt)
   s == "application/xhtml+xml" ||
   s == "text/html" ||
   s == "text/xhtml" ||
-  s == "image/svg+xml"
+  s == "image/svg+xml" ||
+  s == "application/x-dtbook+xml" ||
+  s == "text/x-oeb1-document"
 }
 
 ///|
@@ -302,12 +410,7 @@ pub fn is_page_image(path : String) -> Bool {
 ///|
 /// EPUB 的 `properties` 字段（空格分隔多值）判定。
 pub fn has_property(properties : String, want : String) -> Bool {
-  for p in @util.split_char(properties, ' ') {
-    if p == want {
-      return true
-    }
-  }
-  for p in @util.split_char(properties, '\t') {
+  for p in @util.split_xml_ws(properties) {
     if p == want {
       return true
     }

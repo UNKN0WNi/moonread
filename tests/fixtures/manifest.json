@@ -15,6 +15,9 @@
         "chapters": 2,
         "toc_items": 2,
         "resources": 4
+      },
+      "check": {
+        "expect": "valid"
       }
     },
     {
@@ -27,6 +30,9 @@
         "chapters": 2,
         "toc_items": 2,
         "resources": 4
+      },
+      "check": {
+        "expect": "valid"
       }
     },
     {
@@ -39,6 +45,11 @@
         "chapters": 0,
         "toc_items": 0,
         "resources": 2
+      },
+      "check": {
+        "expect": "invalid",
+        "reason": "spine 为空：验证 0 章仍可打开",
+        "codes": []
       }
     },
     {
@@ -51,6 +62,9 @@
         "chapters": 30,
         "toc_items": 30,
         "resources": 32
+      },
+      "check": {
+        "expect": "valid"
       }
     },
     {
@@ -63,6 +77,11 @@
         "chapters": 2,
         "toc_items": 0,
         "resources": 3
+      },
+      "check": {
+        "expect": "invalid",
+        "reason": "EPUB 3 缺 nav 文档：验证回退到 spine 顺序",
+        "codes": []
       }
     },
     {
@@ -75,6 +94,11 @@
         "chapters": 2,
         "toc_items": 2,
         "resources": 4
+      },
+      "check": {
+        "expect": "invalid",
+        "reason": "mimetype 不在首位，违反 OCF 要求：验证读取侧容忍",
+        "codes": []
       }
     },
     {
@@ -87,6 +111,11 @@
         "chapters": 2,
         "toc_items": 2,
         "resources": 4
+      },
+      "check": {
+        "expect": "invalid",
+        "reason": "spine 指向不存在的 manifest 项：验证不崩溃",
+        "codes": []
       }
     },
     {
@@ -99,6 +128,11 @@
         "chapters": 2,
         "toc_items": 2,
         "resources": 4
+      },
+      "check": {
+        "expect": "invalid",
+        "reason": "自造的 encryption.xml（非标准 xenc 元素）：只验证 DRM 检测路径",
+        "codes": []
       }
     },
     {
@@ -111,6 +145,9 @@
         "chapters": 2,
         "toc_items": 2,
         "resources": 5
+      },
+      "check": {
+        "expect": "valid"
       }
     },
     {
@@ -123,6 +160,9 @@
         "chapters": 2,
         "toc_items": 2,
         "resources": 3
+      },
+      "check": {
+        "expect": "valid"
       }
     },
     {
@@ -135,6 +175,11 @@
         "chapters": 2,
         "toc_items": 2,
         "resources": 4
+      },
+      "check": {
+        "expect": "invalid",
+        "reason": "OPF 带 DOCTYPE，EPUB 3 禁止：验证内部实体解码",
+        "codes": []
       }
     },
     {
@@ -147,6 +192,9 @@
         "chapters": 5,
         "toc_items": 5,
         "resources": 8
+      },
+      "check": {
+        "expect": "valid"
       }
     },
     {
@@ -159,6 +207,11 @@
         "chapters": 2,
         "toc_items": 2,
         "resources": 4
+      },
+      "check": {
+        "expect": "invalid",
+        "reason": "缺 dc:creator / dc:language：验证元数据缺失不 panic",
+        "codes": []
       }
     },
     {
@@ -171,6 +224,11 @@
         "chapters": 2,
         "toc_items": 2,
         "resources": 4
+      },
+      "check": {
+        "expect": "invalid",
+        "reason": "缺 META-INF/container.xml：验证清晰报错而不是 panic",
+        "codes": []
       }
     },
     {
@@ -183,6 +241,11 @@
         "chapters": 0,
         "toc_items": 0,
         "resources": 0
+      },
+      "check": {
+        "expect": "invalid",
+        "reason": "OPF 不是良构 XML：验证降级后仍能读到章节",
+        "codes": []
       }
     },
     {
@@ -195,6 +258,9 @@
         "chapters": 2,
         "toc_items": 4,
         "resources": 4
+      },
+      "check": {
+        "expect": "valid"
       }
     },
     {
@@ -207,6 +273,11 @@
         "chapters": 2,
         "toc_items": 2,
         "resources": 4
+      },
+      "check": {
+        "expect": "invalid",
+        "reason": "OPF 带 DOCTYPE（EPUB 3 禁止）：验证合法 XML 1.0 的内部实体解析",
+        "codes": []
       }
     },
     {
@@ -219,6 +290,9 @@
         "chapters": 3,
         "toc_items": 2,
         "resources": 5
+      },
+      "check": {
+        "expect": "valid"
       }
     },
     {
@@ -231,6 +305,9 @@
         "chapters": 3,
         "toc_items": 2,
         "resources": 5
+      },
+      "check": {
+        "expect": "valid"
       }
     },
     {
@@ -243,6 +320,9 @@
         "chapters": 2,
         "toc_items": 2,
         "resources": 4
+      },
+      "check": {
+        "expect": "valid"
       }
     },
     {
@@ -255,6 +335,9 @@
         "chapters": 2,
         "toc_items": 2,
         "resources": 4
+      },
+      "check": {
+        "expect": "valid"
       }
     },
     {
@@ -268,6 +351,9 @@
         "toc_items": 2,
         "resources": 6,
         "cover": "OEBPS/cover.png"
+      },
+      "check": {
+        "expect": "valid"
       }
     },
     {
@@ -281,6 +367,9 @@
         "toc_items": 2,
         "resources": 4,
         "title_lang": "zh-Hant"
+      },
+      "check": {
+        "expect": "valid"
       }
     },
     {
@@ -297,6 +386,9 @@
           "P1",
           "P2"
         ]
+      },
+      "check": {
+        "expect": "valid"
       }
     },
     {
@@ -310,6 +402,9 @@
         "toc_items": 2,
         "resources": 4,
         "creator_role": "aut"
+      },
+      "check": {
+        "expect": "valid"
       }
     },
     {
@@ -322,6 +417,9 @@
         "chapters": 2,
         "toc_items": 2,
         "resources": 4
+      },
+      "check": {
+        "expect": "valid"
       }
     },
     {
@@ -334,6 +432,11 @@
         "chapters": 2,
         "toc_items": 2,
         "resources": 4
+      },
+      "check": {
+        "expect": "invalid",
+        "reason": "实体声明内引用参数实体，违反 XML 1.0 §2.8 的 WFC：验证 lenient 恢复",
+        "codes": []
       }
     }
   ]

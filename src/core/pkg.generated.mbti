@@ -21,11 +21,15 @@ pub fn book_key(Book) -> String
 
 pub fn chapter_count(Book) -> Int32
 
+pub fn chapter_index_of_path(Book, String) -> Int32
+
 pub fn chapter_title(Book, Int32) -> String
 
 pub fn chapters(Book) -> Array[String]
 
 pub fn current_page(Reader, ChapterPages) -> Result[@paginate.Page, String]
+
+pub fn current_section(Book, ChapterPages, Int32) -> @toc.TocItem?
 
 pub fn goto_chapter(Reader, Int32) -> Result[Reader, String]
 
@@ -37,7 +41,15 @@ pub fn next_page(Reader) -> Result[Reader, String]
 
 pub fn open_book(@container.Archive, @config.Config, @rules.RuleSet, @render.Backend) -> Result[Book, String]
 
+pub fn open_target(Book, String, String) -> Result[(ChapterPages, Int32), String]
+
+pub fn page_of_anchor(ChapterPages, String) -> Int32
+
+pub fn page_of_block(ChapterPages, String) -> Int32
+
 pub fn pages_in_chapter(Reader, Int32) -> Result[Int32, String]
+
+pub fn pagination_stats(Book) -> (Int32, Int32)
 
 pub fn prev_page(Reader) -> Result[Reader, String]
 
@@ -46,6 +58,8 @@ pub fn progress_of(Reader, ChapterPages, String) -> @paginator.Progress
 pub fn reader_chapter_count(Reader) -> Int32
 
 pub fn render_chapter(Book, Int32) -> Result[ChapterPages, String]
+
+pub fn render_path(Book, String) -> Result[ChapterPages, String]
 
 pub fn restore_reader(Reader, @paginator.Progress) -> @paginator.Restore
 
@@ -61,6 +75,7 @@ pub(all) struct Book {
   config : @config.Config
   rules : @rules.RuleSet
   backend : @render.Backend
+  pages_hint : PageHint
 }
 
 #derive(Eq, @debug.Debug)
@@ -75,6 +90,15 @@ pub(all) struct ChapterPages {
   footers : Array[String]
   effects : @rules.RuleEffects
   warnings : Array[String]
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct PageHint {
+  mut chapter : Int32
+  mut count : Int32
+  mut valid : Bool
+  mut renders : Int32
+  mut hits : Int32
 }
 
 #derive(Eq, @debug.Debug)

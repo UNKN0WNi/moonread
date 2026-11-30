@@ -1,0 +1,25 @@
+== ZIP ==
+条目：6
+mimetype 首位：true
+解压总量：1726 字节
+
+== EPUB ==
+标题 = Title
+作者 = <未提供>
+语言 = en
+OPF = OPS/pkg.opf（package version 3.0）
+manifest 条目 = 4
+spine 条目 = 2
+章节数 = 1
+nav 目录项 = 1
+ncx 目录项 = 0
+加密 = 未声明加密
+告警 = 0
+
+== 目录（来源 nav，共 1 项）==
+ -> OPS/Text/appendix.xhtml#%E6%B3%A8
+
+== 逐章分页（共 1 章）==
+1. ：块 1 -> 页 1
+
+验证通过：attdefault.epub

@@ -1,7 +1,8 @@
 ///|
 /// 书签与阅读位置持久化。
 ///
-/// 存储格式是严格 JSON（）：一个对象数组，顺序即用户添加顺序。
+/// 存储格式是严格 JSON：一个对象，`items` 数组的顺序即用户添加顺序，
+/// `next_id` 是单调编号计数器（删除不复用编号，宿主可据此做增量同步）。
 /// 内核**不读写文件系统**——`Store` 只做序列化与增删改查，落盘由宿主完成。
 /// 这样内核在浏览器（localStorage）、桌面（文件）、服务端（数据库）里
 /// 用的是同一套逻辑，满足 「一次源码，四端分发」。
@@ -22,17 +23,23 @@ pub(all) struct Bookmark {
 pub(all) struct Store {
   book_key : String
   items : Array[Bookmark]
+  /// 下一个可用编号。**持久化的单调计数器**：删掉编号最大的书签再新增，
+  /// 也不会把旧编号发出去（否则宿主的增量同步会张冠李戴）。
+  /// 旧存档没有这个字段时按「现有最大编号 + 1」补齐，见 `from_json_text`。
+  mut next_serial : Int32
 }
 
 ///|
 pub fn new_store(book_key : String) -> Store {
-  Store::{ book_key, items: [], }
+  Store::{ book_key, items: [], next_serial: 1, }
 }
 
-///| 自增 id 由当前最大 id 推出，不额外保存计数器——
-
 ///|
-/// 少一个可变字段就少一处状态不同步的可能。
+/// 下一条书签编号。
+///
+/// 取「计数器」与「现有最大编号 + 1」的较大值：计数器是权威来源，
+/// 但 `Store` 字段是公开的，宿主可能自己拼一个 `Store` 或改过 `items`，
+/// 这里再兜一次底，保证发出的编号一定大于现存所有编号。
 pub fn next_id(s : Store) -> Int32 {
   let mut m = 0
   for b in s.items {
@@ -40,10 +47,17 @@ pub fn next_id(s : Store) -> Int32 {
       m = b.id
     }
   }
-  m + 1
+  // 最大编号已经是 Int32 上限时不再 +1，避免回绕成负数。
+  let min_next = if m >= 2147483647 { m } else { m + 1 }
+  if s.next_serial > min_next {
+    s.next_serial
+  } else {
+    min_next
+  }
 }
 
 ///|
+/// 新增一条书签，返回它的编号。编号单调递增，删除过的编号不再复用。
 pub fn add(
   s : Store,
   label : String,
@@ -52,6 +66,9 @@ pub fn add(
   created : String,
 ) -> Int32 {
   let id = next_id(s)
+  if id < 2147483647 {
+    s.next_serial = id + 1
+  }
   s.items.push(Bookmark::{ id, label, note, locator: loc, created, })
   id
 }
@@ -91,7 +108,10 @@ pub fn remove(s : Store, id : Int32) -> (Store, Bool) {
     }
     j = j + 1
   }
-  (Store::{ book_key: s.book_key, items: rest, }, true)
+  (
+    Store::{ book_key: s.book_key, items: rest, next_serial: s.next_serial, },
+    true,
+  )
 }
 
 ///|
@@ -162,6 +182,9 @@ pub fn to_json_text(s : Store) -> String {
   let parts : Array[String] = []
   parts.push("\"book_key\":" + @jsonio.encode_string_literal(s.book_key))
   parts.push("\"version\":1")
+  // `next_id`：单调计数器随存档一起落盘，否则重开进程后「删除最大编号再新增」
+  // 会复用旧编号（U5）。旧版本存档没有该字段，读取时按现有最大编号补齐。
+  parts.push("\"next_id\":" + next_id(s).to_string())
   let items : Array[String] = []
   for b in s.items {
     items.push(bookmark_to_json(b))
@@ -197,7 +220,7 @@ pub fn from_json_text(text : String) -> Result[Store, String] {
       match
         @jsonio.reject_unknown_fields(
           root,
-          ["book_key", "version", "items"],
+          ["book_key", "version", "next_id", "items"],
           "$",
         ) {
         Err(e) => return Err(e)
@@ -217,6 +240,22 @@ pub fn from_json_text(text : String) -> Result[Store, String] {
               }
           }
           let _ = version
+          // `next_id` 是可选字段：旧存档没有它，按现有最大编号补齐。
+          let declared_next = match @jsonio.obj_get(root, "next_id") {
+            None => 0
+            Some(v) =>
+              match @jsonio.as_int(v) {
+                Some(n) =>
+                  if n <= 0 {
+                    return Err(
+                      "$.next_id 必须是正整数，实际 " + n.to_string(),
+                    )
+                  } else {
+                    n
+                  }
+                None => return Err("$.next_id 必须是整数")
+              }
+          }
           let arr = match @jsonio.require_arr(root, "items", "$") {
             Ok(__try_v_2) => __try_v_2
             Err(__try_e_2) => return Err(__try_e_2)
@@ -244,6 +283,18 @@ pub fn from_json_text(text : String) -> Result[Store, String] {
             }
             if id <= 0 {
               return Err("$.items[" + i.to_string() + "].id 必须为正整数")
+            }
+            // 编号必须唯一：重复时 `find`/`update_label`/`remove` 只会命中第一条，
+            // 静默载入等于把第二条变成不可达数据（U5）。
+            match find(s, id) {
+              Some(_) =>
+                return Err(
+                  "$.items[" +
+                  i.to_string() +
+                  "].id 与前面的书签重复：" +
+                  id.to_string(),
+                )
+              None => ()
             }
             let label = match
               @jsonio.require_str(
@@ -320,6 +371,10 @@ pub fn from_json_text(text : String) -> Result[Store, String] {
             })
             i = i + 1
           }
+          // 计数器取「存档里的值」与「最大编号 + 1」的较大者：
+          // 旧档没有计数器、或宿主手写了一个偏小的值，都不会发重号。
+          s.next_serial = declared_next
+          s.next_serial = next_id(s)
           Ok(s)
         }
       }

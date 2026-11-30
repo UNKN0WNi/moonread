@@ -44,11 +44,15 @@ pub fn find_descendant(Element, String) -> Element?
 
 pub fn get_attr(Element, String) -> String?
 
+pub fn label_text(Element) -> String
+
 pub fn lenient_options() -> ParseOptions
 
 pub fn local_name(String) -> String
 
 pub fn namespace_uri(Element) -> String
+
+pub fn ns_uri(Element, String) -> String
 
 pub fn parse_document(String) -> Result[Element, String]
 
@@ -85,6 +89,7 @@ pub(all) struct Element {
 pub(all) enum Node {
   EElement(Element)
   EText(String)
+  EPi(String, String)
 }
 
 #derive(Eq, @debug.Debug)

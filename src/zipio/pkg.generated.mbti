@@ -13,7 +13,7 @@ pub const FZIP_VERSION : String = "0.8.8"
 
 pub fn adapter_error(String, String) -> String
 
-pub fn binary_entry(String, Int32) -> DecodedEntry
+pub fn binary_entry(String, Array[Int32]) -> DecodedEntry
 
 pub fn entries_to_archive(String, Array[DecodedEntry], Int32) -> Result[ZipReport, String]
 
@@ -31,6 +31,7 @@ pub(all) struct DecodedEntry {
   name : String
   byte_len : Int32
   text : String?
+  bytes : Array[Int32]
 }
 
 #derive(Eq, @debug.Debug)

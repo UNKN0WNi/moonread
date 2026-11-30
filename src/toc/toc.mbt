@@ -110,6 +110,10 @@ pub fn from_spine(b : @epub.EpubBook) -> Array[TocItem] {
 
 ///|
 /// 目录项指向的章节序号（在 `chapter_paths` 里的下标）；找不到返回 -1。
+///
+/// 注意「找不到」有两种常见且**合法**的情形：目标是 `linear="no"` 的附录，
+/// 或者目标根本不是 spine 项。前者要能按路径打开（`core.render_path`），
+/// 不能把「查无目标」当成「第二章」——旧实现返回固定的 `1`（B1）。
 pub fn chapter_index_of(t : Toc, b : @epub.EpubBook, ordinal : Int32) -> Int32 {
   let flat = depth_first(t.items)
   let mut target = ""
@@ -131,7 +135,7 @@ pub fn chapter_index_of(t : Toc, b : @epub.EpubBook, ordinal : Int32) -> Int32 {
     }
     idx = idx + 1
   }
-  1
+  -1
 }
 
 ///|

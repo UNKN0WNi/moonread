@@ -1,0 +1,14 @@
+{
+  "title": "Counterexample",
+  "author": "",
+  "chapters": [
+    {
+      "title": "第 1 章",
+      "paras": [
+        "Chapter text."
+      ]
+    }
+  ],
+  "toc": [],
+  "body_char_count": 13
+}

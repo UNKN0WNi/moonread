@@ -153,6 +153,23 @@ def main() -> int:
                 if got.get(k) != v:
                     print(f"  FAIL {tag}.{k}: 期望 {v}，实际 {got.get(k)}")
                     bad += 1
+            # 逐章门禁：只数 spine 会让「打开后 0 页」蒙混过关。
+            # 负例（expect 的 chapters 为 0）不要求逐章结果。
+            if b["expect"].get("chapters", 0) > 0:
+                if got.get("chapters_failed", 0):
+                    print(
+                        f"  FAIL {tag}: {got.get('chapters_failed')} 章读取/解析失败"
+                    )
+                    for ch in got.get("chapter_pages", []):
+                        if "error" in ch:
+                            print(f"        章 {ch['i']}: {ch['error']}")
+                    bad += 1
+                if got.get("chapters_empty", 0):
+                    print(f"  FAIL {tag}: {got.get('chapters_empty')} 章零页")
+                    bad += 1
+                if got.get("pages_total", 0) == 0:
+                    print(f"  FAIL {tag}: 整本 0 页")
+                    bad += 1
         print(f"  已对账 {len(entries) - bad}/{len(entries)} 本")
         if bad:
             return 1

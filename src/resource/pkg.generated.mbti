@@ -28,7 +28,11 @@ pub fn media_type_of(String) -> String
 
 pub fn resolve(String, String) -> ResourceRef
 
+pub fn resolve_dir(String, String) -> ResourceRef
+
 pub fn resolve_path(String, String) -> Result[String, String]
+
+pub fn resolve_reported(String, String, RemotePolicy) -> (ResourceRef, Array[String])
 
 pub fn resolve_with(String, String, RemotePolicy) -> ResourceRef
 

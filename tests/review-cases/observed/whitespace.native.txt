@@ -1,0 +1,27 @@
+== ZIP ==
+条目：6
+mimetype 首位：true
+解压总量：1800 字节
+
+== EPUB ==
+标题 = Title
+作者 = <未提供>
+语言 = en
+OPF = OPS/pkg.opf（package version 3.0）
+manifest 条目 = 4
+spine 条目 = 2
+章节数 = 1
+nav 目录项 = 0
+ncx 目录项 = 0
+加密 = 未声明加密
+告警 = 2
+告警：EPUB3 文档缺少 properties=nav 的 item
+告警：既无 nav 也无 NCX，目录树为空（正文仍可阅读）
+
+== 目录（来源 spine-fallback，共 1 项）==
+ch.xhtml -> OPS/Text/ch.xhtml
+
+== 逐章分页（共 1 章）==
+1. ：块 1 -> 页 1
+
+验证通过：whitespace.epub

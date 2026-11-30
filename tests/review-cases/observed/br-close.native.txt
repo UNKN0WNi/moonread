@@ -1,0 +1,25 @@
+== ZIP ==
+条目：6
+mimetype 首位：true
+解压总量：1680 字节
+
+== EPUB ==
+标题 = Title
+作者 = <未提供>
+语言 = en
+OPF = OPS/pkg.opf（package version 3.0）
+manifest 条目 = 4
+spine 条目 = 2
+章节数 = 1
+nav 目录项 = 1
+ncx 目录项 = 0
+加密 = 未声明加密
+告警 = 0
+
+== 目录（来源 nav，共 1 项）==
+ -> OPS/Text/appendix.xhtml#%E6%B3%A8
+
+== 逐章分页（共 1 章）==
+1. 失败：章节无法解析：第 177 个字符处：结束标签 'br' 与当前元素 'p' 不匹配
+
+验证通过：br-close.epub

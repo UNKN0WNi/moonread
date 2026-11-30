@@ -128,6 +128,29 @@ pub fn make_progress(
   }
 }
 
+///|
+/// 带**内容锚点**的进度：`anchor` 是该页首个块的路径（`render` 的结构路径）。
+///
+/// 调字号会让一章从 5 页变成 10 页，此时「第 2 页」已经不是同一段文字。
+/// 只有把「页首是哪个块」也存下来，重排后才能回到同一处内容（R9）。
+pub fn make_progress_at(
+  book_key : String,
+  chapter : Int32,
+  page : Int32,
+  anchor : String,
+  pages_in_chapter : Int32,
+  total_chapters : Int32,
+  updated : String,
+) -> Progress {
+  Progress::{
+    book_key,
+    locator: locator_at(chapter, page, pages_in_chapter, anchor),
+    ratio_permille: permille(chapter, page, pages_in_chapter, total_chapters),
+    total_chapters,
+    updated,
+  }
+}
+
 // ---------------- JSON 持久化 ----------------
 
 ///|
@@ -224,7 +247,7 @@ pub fn progress_from_json(text : String) -> Result[Progress, String] {
 }
 
 ///|
-/// 恢复校验：章数或该章页数变了，说明内容/策略已变，位置需要重新夹取。
+/// 恢复校验：章数、该章页数或**内容**变了，说明位置需要重新定位。
 #derive(Debug, Eq)
 pub(all) enum Restore {
   Exact(Locator)
@@ -233,10 +256,28 @@ pub(all) enum Restore {
 }
 
 ///|
+/// 恢复（只按页序夹取，不利用内容锚点）。
 pub fn restore(
   p : Progress,
   total_chapters : Int32,
   pages_of : (Int32) -> Int32,
+) -> Restore {
+  restore_anchored(p, total_chapters, pages_of, fn(_ch : Int32, _a : String) {
+    -1
+  })
+}
+
+///|
+/// 恢复：优先按**内容锚点**重新定位，其次退回页序夹取。
+///
+/// `pages_of` 返回负数表示「该章读取/渲染失败」，返回 0 表示「该章没有页」，
+/// 两种情形都必须如实报告，不能假装「存在第 1 页」（R9）。
+/// `page_of_anchor(chapter, anchor)` 返回该锚点当前所在页，找不到返回 -1。
+pub fn restore_anchored(
+  p : Progress,
+  total_chapters : Int32,
+  pages_of : (Int32) -> Int32,
+  page_of_anchor : (Int32, String) -> Int32,
 ) -> Restore {
   let loc = p.locator
   if total_chapters <= 0 {
@@ -254,8 +295,38 @@ pub fn restore(
     )
   }
   let pages = pages_of(loc.chapter)
-  if pages <= 0 {
-    return Clamped(locator(loc.chapter, 0, 1), "该章当前没有页面")
+  if pages < 0 {
+    return Rejected(
+      "第 " +
+      (loc.chapter + 1).to_string() +
+      " 章当前无法读取或渲染，进度不可恢复",
+    )
+  }
+  if pages == 0 {
+    return Rejected(
+      "第 " +
+      (loc.chapter + 1).to_string() +
+      " 章当前没有页面，进度不可恢复",
+    )
+  }
+  // 1) 内容锚点：重排后回到同一段文字所在页。
+  if loc.anchor.length() > 0 {
+    let at = page_of_anchor(loc.chapter, loc.anchor)
+    if at >= 0 && at < pages {
+      if at == loc.page {
+        return Exact(locator_at(loc.chapter, at, pages, loc.anchor))
+      }
+      return Clamped(
+        locator_at(loc.chapter, at, pages, loc.anchor),
+        "按内容锚点重新定位：第 " +
+        (loc.page + 1).to_string() +
+        " 页 → 第 " +
+        (at + 1).to_string() +
+        " 页（本章现有 " +
+        pages.to_string() +
+        " 页）",
+      )
+    }
   }
   if loc.page >= pages {
     return Clamped(
@@ -272,11 +343,16 @@ pub fn restore(
 
 ///|
 /// 人类可读位置：`第 3 章 第 12 页 · 3.5%`。
+///
+/// 内部索引是零基的，展示必须加一：旧实现直接把 `0` 打进文案，用户看到
+/// 「第 0 章 第 0 页」（R10）。
 pub fn describe(p : Progress) -> String {
+  let ch = p.locator.chapter + 1
+  let pg = p.locator.page + 1
   "第 " +
-  p.locator.chapter.to_string() +
+  ch.to_string() +
   " 章 第 " +
-  p.locator.page.to_string() +
+  pg.to_string() +
   " 页 · " +
   permille_text(p.ratio_permille)
 }

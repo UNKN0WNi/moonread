@@ -1,0 +1,25 @@
+== ZIP ==
+条目：5
+mimetype 首位：true
+解压总量：1438 字节
+
+== EPUB ==
+标题 = Sample
+作者 = <未提供>
+语言 = en
+OPF = EPUB/book.opf（package version 3.0）
+manifest 条目 = 2
+spine 条目 = 1
+章节数 = 1
+nav 目录项 = 1
+ncx 目录项 = 0
+加密 = 未声明加密
+告警 = 0
+
+== 目录（来源 nav，共 1 项）==
+Chapter one -> EPUB/chapter.xhtml
+
+== 逐章分页（共 1 章）==
+1. First heading：块 5 -> 页 2
+
+验证通过：mixed.epub

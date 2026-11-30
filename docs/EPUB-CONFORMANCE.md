@@ -24,7 +24,7 @@
 这里有三个必须同时满足的事实，构成本项目**符合标准的 XML/容器处理终点**：
 
 1. **命名空间是元素身份的一部分**：EPUB 3.3 规范性引用 XML Namespaces 1.0，元素身份 = `{命名空间 URI}local name`，不是裸 local name。标准词汇（`dc:title`、`opf:item`/`itemref`、OPF 容器元素与 `meta`、`epub:type`）必须按前缀绑定的 URI 识别，外来命名空间的同名入口不得冒充。XML 前缀区分大小写：`xmlns:X` 绑定的是 `X`，绑定键与元素/属性前缀都按原样比较，不得小写化绕过守卫。
-2. **禁令只针对外部实体声明**：条款「MUST NOT」的宾语是 *external entity declarations in the internal DTD subset*，不覆盖内部一般实体，也不覆盖合法内部参数实体。
+2. **EPUB 的禁令只针对外部实体声明**：条款「MUST NOT」的宾语是 *external entity declarations in the internal DTD subset*，不覆盖内部一般实体，也不覆盖内部参数实体的**声明**。参数实体**引用**能否出现则由 XML 1.0 §2.8 的产生式与良构约束决定，见下表与 §2.10。
 3. **外部标识符可出现但不加载**：DOCTYPE 可引用允许的外部标识符或不带标识符，内核不解析外部 DTD。
 
 据此，实体与命名空间的终点精确划分为：
@@ -33,14 +33,37 @@
 |---|---|---|
 | 五个预定义实体（`lt/gt/amp/quot/apos`）+ 数字引用（十进制/十六进制） | ✅ 全部展开 | XML 1.0 预定义 |
 | **DOCTYPE 内部子集声明的内部实体** `<!ENTITY name "value">` | ✅ 文本中替换值按标记重新解析（可产生元素），属性值按字符串展开；值可再含实体引用（递归，深度上限 8） | 规范未禁止，属合法 EPUB 输入；XML 1.0 §4.4.5 |
-| **合法内部参数实体** `<!ENTITY % name "value">` | ✅ 接受声明；**仅在实体值内**按 `%name;` 展开（用已声明的参数实体构造后续实体值）；单独一条声明 `%d;` 形式的参数实体引用**不展开**、不产生声明；不进入正文实体表 | EPUB 3.3 未禁止内部参数实体声明；XML 1.0 §4.4.8 |
+| **内部参数实体的声明** `<!ENTITY % name "value">` | ✅ 接受并记入参数实体表。**前提：值中不含 `%name;`**——参数实体的值同样是标记声明内部，含引用即落入下一行 | 实体声明是标记声明，`intSubset` 允许；XML 1.0 §2.9 |
+| **声明之间的参数实体引用** `%d;` | ✅ 良构，按 XML 1.0 §4.4.8「Included as PE」**包含**：替换文本前后各补一个空格后继续扫描，其中的 `<!ENTITY …>` 进入实体表，正文里的 `&title;` 因此能展开（与 Expat / EPUBCheck 一致）。引用**当前未声明**的参数实体时 strict 报错，lenient 保留字面并按 §5.1 不再登记其后的声明 | `intSubset ::= (markupdecl \| DeclSep)*`，`DeclSep ::= PEReference \| S`；WFC「PEs in Internal Subset」允许其出现在标记声明可以出现的位置 |
+| **标记声明内部的参数实体引用**，包括 `<!ENTITY t "…%d;">` 的实体值、`<!ELEMENT a %m;>`、`<!ATTLIST>`、`<!NOTATION>` | ❌ 非良构输入。strict 返回 `Err`（点名 WFC）；lenient 按脏输入恢复：实体值内展开，其他声明跳过 | XML 1.0 §2.8 WFC「PEs in Internal Subset」：*parameter-entity references MUST NOT occur within markup declarations*；实体声明属于 markupdecl |
+| **内部子集里的条件段** `<![INCLUDE[…]]>` | ❌ 两种模式都返回 `Err` | `intSubset` 产生式不含 `conditionalSect`；条件段只属于外部子集 / 外部参数实体 |
 | `DOCTYPE` 外部标识符（`PUBLIC`/`SYSTEM` 的 DTD 引用） | ✅ 允许出现在前言；不加载外部 DTD | 规范条款明确 MAY |
 | **外部实体声明**（一般或参数）`<!ENTITY x SYSTEM "…">` / `PUBLIC "…" "…"`、`<!ENTITY % x SYSTEM "…">` | ❌ 拒绝并给清晰错误 | 规范 MUST NOT（XXE 防线） |
+| **其余 XML 1.0 良构检查（strict）** | `]]>` 字符数据、注释内 `--`、重复或位于根元素之后的 `DOCTYPE`、重复属性、`&#x0;`、**Name 首字符（数字 / `-` / `.` 不能开头）**、**`<` 与 `</` 之后不得有空白**、**属性之间必须有空白**、**XML Char 产生式外的控制字符**、**越界数字引用**（累积时即拦截，不在 Int32 里回绕）均返回 `Err`；`U+FEFF` 签名按编码标记跳过；输入先按 §2.11 做行尾归一（CRLF / CR → LF） | XML 1.0 §2.4、§2.5、§2.8 prolog、§2.3 Name、§3.1 STag/ETag、§2.2 Char、§4.1、§2.11、§4.3.3 |
+| **命名空间良构性（strict）** | ✅ 未绑定前缀、重绑 `xml` 前缀、`xmlns:p=""` 取消绑定、同一 `{URI}local` 展开名重复属性均返回 `Err`；lenient 保留给真实脏语料（按 local name 兼容匹配） | XML Namespaces 1.0 §3、§6.3 |
 | **命名空间识别** | ✅ 按 `{URI}local name`：前缀从作用域 `xmlns` 绑定解析（前缀大小写原样保留）；DC 词汇、OPF 容器/`item`/`itemref`/`meta`/`guide` 与 `epub:type` 都按 URI 守卫；URI 为空的历史语料按 local name 兼容；URI 非空且不匹配标准词汇时判为外来入口并忽略且告警 | XML Namespaces 1.0 + EPUB 3.3 §1.6 / §3.9 |
 
-`lenient` 模式覆盖真实书的常见脏写法（未闭合的 HTML 空元素、大小写不一致的结束标签、**未声明实体按字面保留**）——但**不放宽**外部实体禁令，安全约束在两种模式下一致。
+`lenient` 模式覆盖真实书的常见脏写法（未闭合的 HTML 空元素、大小写不一致的结束标签、**未声明实体按字面保留**、标记声明内部的参数实体引用、`]]>` 字符数据、注释内 `--`）——但**不放宽**外部实体禁令与「内部子集不允许条件段」，这两条在两种模式下都返回 `Err`。
 
-本划分回应了「合法文档语义不丢失」：内部实体与内部参数实体都是合法输入，之前把「参数实体」整体排除、把命名空间降格为「按 local name 比较」都是过度收窄，与所声明的 EPUB 3.3 终点冲突。现改为精确支持合法内部实体/参数实体与按 URI 的命名空间识别，只拒绝规范明令禁止的外部实体声明和外来命名空间同名入口。两类边界的合法输入与预期结果见 §2.9。
+本划分回应「合法文档语义不丢失」：合法输入（内部一般实体、参数实体的声明与声明之间的引用）按规范语义解析，一个不少；非良构输入不再被称作合法，而是明确分为「strict 报错」与「lenient 恢复」两种结果。两类边界的输入输出对照见 §2.10。
+
+### 1.2 非验证处理边界
+
+moonread 的 XML 解析器是 XML 1.0 §5.1 意义上的**非验证处理器**。它的义务与豁免决定了上表的处理终点：
+
+| 事项 | 规范对非验证处理器的要求 | moonread 的行为 |
+|---|---|---|
+| 文档实体（含整个内部 DTD 子集）的良构性 | 必须检查，违反良构约束须报告 | strict 逐项检查并返回 `Err`；lenient 仅对 §1.1 列出的脏写法恢复 |
+| 内部子集里的**内部一般实体**声明 | 正文中引用时必须能展开（WFC「Entity Declared」） | 收集并在文本 / 属性值中展开 |
+| **参数实体**（声明与其中的标记声明） | **不要求读取**（§2.9：*non-validating processors are not required to read them*）；§5.1 只规定「没包含就不能处理其后的声明」 | 读入声明；声明之间的 `%d;` 按 §4.4.8 包含进来继续扫描（超集行为，与 Expat 一致）；引用未声明参数实体时才按 §5.1 停用其后的声明 |
+| 外部子集、外部参数实体 | 不要求读取 | 从不加载；DOCTYPE 的外部标识符只被识别，不被解析 |
+| 外部子集里声明的实体（如 XHTML DTD 的 `&nbsp;` 一类命名实体） | 不读取外部子集时无法展开，不构成良构错误 | strict 返回 `Err`（不冒充展开）；lenient 按字面保留，`&nbsp;` 兜底为 U+00A0 |
+| 属性默认值、元素内容模型、记法校验 | 仅验证处理器有义务 | 读入 `<!ATTLIST>` 的属性类型与默认值并**应用**（补默认属性、按 §3.3.3 归一化）；`<!ELEMENT>` / `<!NOTATION>` 只做良构检查后跳过 |
+| 未读取的参数实体引用**之后**的声明 | §5.1：不包含某个参数实体引用的处理器，MUST NOT 处理该引用之后的声明（参数实体的替换文本里可能有更早、因而优先绑定的声明） | 其后的实体声明不进入实体表；外部实体声明仍拒绝 |
+| 标记声明的内部文法（内容模型、默认值类型等） | 良构性检查的一部分，但完整 DTD 文法解析超出阅读内核范围 | **已知限制**：只检查声明是否闭合、其中的参数实体引用与条件段，不校验内容模型等内部语法 |
+| 未声明前缀的命名空间（如没写 `xmlns:dc` 的 `<dc:title>`） | XML Namespaces 1.0 的前缀约束 | 两种模式都按 local name 兼容——这是为 EPUB 2 历史语料保留的**有意偏离**，URI 记为空串；声明了 URI 的前缀一律按 URI 判定 |
+
+由此，「合法文档语义不丢失」的承诺范围是：**非验证处理器按规范应当处理的部分**（文档实体、内部子集、内部一般实体），其语义在内核结果中不丢失；规范不要求非验证处理器处理的部分，内核明确声明不处理，而不是用近似实现冒充。
 
 ## 2. 规范条款 → 实现 → 断言
 
@@ -160,19 +183,21 @@
 
 对应 XML 层断言：`命名空间：外来同名入口不命中标准词汇`、`命名空间：前缀绑定沿作用域继承`、`命名空间：未声明前缀保持 local name 兼容`、`DOCTYPE 内部实体：标题与属性按语义展开`。
 
-**案例 C：外部实体被拒绝、合法内部参数实体被接受（安全终点）**
+**案例 C：外部实体被拒绝；参数实体按出现位置区分（安全终点与良构边界）**
 
-| 合法输入？ | 输入片段 | 预期结果 |
+| 输入类别 | 输入片段 | 预期结果 |
 |---|---|---|
-| ❌ 违规 | `<!ENTITY xxe SYSTEM "file:///etc/passwd">` | `Err("…EPUB 禁止外部实体声明…")`，strict 与 lenient 一致 |
-| ❌ 违规 | `<!ENTITY xxe PUBLIC "-//EVIL//DTD" "http://evil/x.dtd">` | 同上 |
-| ❌ 违规 | `<!ENTITY % ext SYSTEM "http://evil/x.dtd">` | `Err("…EPUB 禁止外部实体声明（参数实体）…")`（外部标识符才是禁令对象） |
-| ✅ 合法 | `<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.1//EN" "…/xhtml11.dtd">` | 正常解析，不加载外部 DTD |
-| ✅ 合法 | `<!ENTITY % book.name "月亮与六便士"><!ENTITY title "书名：%book.name;">` | 参数实体值在内部子集展开，`&title;` 得到 `书名：月亮与六便士`（见 §2.9） |
+| ❌ 违反 EPUB MUST NOT | `<!ENTITY xxe SYSTEM "file:///etc/passwd">` | `Err("…EPUB 禁止外部实体声明…")`，strict 与 lenient 一致 |
+| ❌ 违反 EPUB MUST NOT | `<!ENTITY xxe PUBLIC "-//EVIL//DTD" "http://evil/x.dtd">` | 同上 |
+| ❌ 违反 EPUB MUST NOT | `<!ENTITY % ext SYSTEM "http://evil/x.dtd">` | `Err("…EPUB 禁止外部实体声明（参数实体）…")` |
+| ✅ 良构 | `<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.1//EN" "…/xhtml11.dtd">` | 正常解析，不加载外部 DTD |
+| ✅ 良构 | `<!ENTITY % unused "片段">`（只有声明） | 正常解析，不影响正文 |
+| ✅ 良构 | `<!ENTITY % d "<!ELEMENT a EMPTY>"> %d;`（引用在声明之间） | 正常解析；不展开、不产生声明 |
+| ❌ 违反 XML 1.0 WFC | `<!ENTITY % book.name "月亮与六便士"><!ENTITY title "书名：%book.name;">` | 实体声明内部的参数实体引用。strict `Err("…PEs in Internal Subset…")`；lenient 展开后 `&title;` 得到 `书名：月亮与六便士`（见 §2.10） |
 
-断言：`DOCTYPE 外部参数实体与循环引用被拒绝`、`合法内部参数实体声明按语义展开`、`合法内部参数实体独立声明不影响文档解析`、`DOCTYPE 外部标识符仍可解析`。
+断言：`DOCTYPE 外部参数实体与循环引用被拒绝`、`实体声明内的参数实体引用：strict 报错，lenient 展开`、`仅声明的内部参数实体合法且不影响文档解析`、`声明之间的参数实体引用合法且不展开，其后的声明不处理`、`DOCTYPE 外部标识符仍可解析`。
 
-实现位置：`src/xml/xml.mbt` 的 `skip_doctype` / `parse_internal_subset` / `decode_text_nodes` / `decode_entities_in` / `resolve_entity`；端到端断言在 `src/epub/epub_test.mbt`。磁盘夹具 `internal-entities.epub` 与内存 fixture 成对生成，直接进入 27 本内核对账。
+实现位置：`src/xml/xml.mbt` 的 `skip_doctype` / `parse_internal_subset` / `decode_text_nodes` / `decode_entities_in` / `resolve_entity`；端到端断言在 `src/epub/epub_test.mbt`。磁盘夹具 `internal-entities.epub` 与内存 fixture 成对生成，直接进入 29 本内核对账。
 
 ## 2.7 语义保真复审后的修正（2026-11-25）
 
@@ -209,14 +234,14 @@
 
 ## 2.9 本轮驳回收口：命名空间终点与内部参数实体（2026-11-26）
 
-审核指出：附件声明的「按 local name 比较、不做 URI 归一化」与「参数实体一律拒绝」和所声明的 EPUB 3.3 兼容终点冲突，不能支撑「合法文档语义不丢失」。本轮按规范原文修正终点，并用两组合法输入说明预期解析结果。
+审核指出：附件声明的「按 local name 比较、不做 URI 归一化」与「参数实体一律拒绝」和所声明的 EPUB 3.3 兼容终点冲突，不能支撑「合法文档语义不丢失」。本轮按规范原文修正终点：命名空间用一组合法输入说明预期解析结果（案例 D）；参数实体的终点在后续二审中再次被驳回，最终划分见 §2.10。
 
 **终点修正（对照 §1.1）**：
 
 | 旧声明（冲突） | 新终点（符合标准） | 规范依据 |
 |---|---|---|
 | 命名空间不归一化，只按 local name 比较 | 元素身份 = `{URI}local name`；标准词汇按前缀绑定的 URI 识别；外来命名空间同名入口忽略 | EPUB 3.3 §3.9 规范性引用 XML Namespaces 1.0；§1.6 保留前缀 |
-| 参数实体 `<!ENTITY % …>` 一律拒绝 | 合法**内部**参数实体接受并在内部子集展开；带 SYSTEM/PUBLIC **外部标识符**的参数实体才拒绝 | EPUB 3.3 §3.9 的 MUST NOT 宾语是「external entity declarations in the internal DTD subset」，不含内部参数实体 |
+| 参数实体 `<!ENTITY % …>` 一律拒绝 | 参数实体按**出现位置**区分：声明本身与声明之间的引用是良构的，接受；标记声明内部的引用违反 XML 1.0 WFC，strict 报错、lenient 恢复；带 SYSTEM/PUBLIC 外部标识符的声明才是 EPUB 的拒绝对象 | EPUB 3.3 §3.9 的 MUST NOT 宾语是「external entity declarations in the internal DTD subset」；引用位置由 XML 1.0 §2.8 决定（见 §2.10） |
 
 **案例 D：外来命名空间同名入口（合法输入 → 预期解析结果）**
 
@@ -241,9 +266,65 @@
 
 未声明命名空间的旧语料 `<metadata><title>兼容</title></metadata>` 仍按 local name 命中（`namespace_uri` 为空即兼容），不破坏既有书库。断言：`外来命名空间同名 title 不污染 dc 元数据`、`命名空间：大小写前缀按原样绑定，不能绕过外来识别`、`OPF 标准词汇守卫覆盖 meta/manifest/spine/rights/subject`、`OPF 容器元素外来命名空间被忽略`、`nav 前缀按大小写原样匹配，外来大写前缀不冒充 OPS`。夹具：`semantic-namespace-foreign.epub`。
 
-**案例 E：合法内部参数实体声明（合法输入 → 预期解析结果）**
+**案例 E：参数实体（输入 → 预期解析结果）**
 
-合法输入（DOCTYPE 内部子集；XML 1.0 §4.4.8 允许）：
+本节首版把「实体声明值内的 `%book.name;`」称为合法输入，二审驳回：它与 XML 1.0 §2.8 的良构约束「PEs in Internal Subset」矛盾。完整的合法位置说明、非验证处理边界与输入输出对照已移到 §2.10，本节不再单独给出案例，避免两处口径不一致。相关断言与夹具见 §2.10 末尾。
+
+内部子集扫描按 XML 词法跳过引号、注释与 PI：实体值中的 `]` / `>` 不提前结束子集，注释中出现的 `<!ENTITY … SYSTEM …>` 不触发禁令。断言：`DOCTYPE 实体值内的 ] 与 > 不提前结束内部子集`、`DOCTYPE 注释中的外部实体样例不触发禁令`。
+
+实现位置：`src/xml/xml.mbt` 的 `XP.param_entities` / `skip_doctype` / `parse_internal_subset` / `expand_param_value` / `merge_ns_scope` / `Element.ns` / `element_is` / `namespace_uri`；EPUB 层守卫在 `src/epub/parse.mbt` 的 `foreign_ns` / `find_opf_child` / `dc_vocabulary` / `with_ops_prefixes`。
+
+## 2.10 二审收口：参数实体的合法位置与非验证处理边界（2026-11-30）
+
+审核指出：附件把「内部 DTD 子集实体声明内的参数实体引用」称为合法输入，与标准良构约束矛盾，不能建立承诺的完整兼容目标。本节按 XML 1.0 原文澄清两件事：参数实体引用**在哪里合法**，以及作为**非验证处理器**处理到哪里为止。
+
+**规范依据（XML 1.0 第五版 §2.8，原文）**
+
+> `[28b] intSubset ::= (markupdecl | DeclSep)*`　`[28a] DeclSep ::= PEReference | S`
+>
+> **[WFC: PEs in Internal Subset]** In the internal DTD subset, parameter-entity references MUST NOT occur within markup declarations; they may occur where markup declarations can occur. (This does not apply to references that occur in external parameter entities or to the external subset.)
+>
+> The external subset and external parameter entities also differ from the internal subset in that in them, parameter-entity references are permitted within markup declarations, not only between markup declarations.
+
+同节定义：标记声明 = 元素类型声明、属性表声明、**实体声明**或记法声明。§2.9 又把参数实体中的标记声明归为「外部标记声明」，理由是「并不强制非验证处理器读取它们」。
+
+**参数实体的合法位置与内核行为**
+
+| 出现位置 | 良构？ | 依据 | strict | lenient |
+|---|---|---|---|---|
+| `<!ENTITY % n "v">`，只有声明，且值中不含 `%x;` | ✅ | 实体声明是 `markupdecl` | 接受，不影响正文 | 同左 |
+| 声明之间的 `%d;`（标记声明可以出现的位置） | ✅ | `intSubset → DeclSep`；WFC「PE Between Declarations」要求引用处两侧是标记边界 | 接受并按 **§4.4.8「Included as PE」包含**：替换文本前后各补一个空格后继续扫描，其中的 `<!ENTITY …>` 登记入表 | 同左 |
+| 声明之间的 `%d;`，但 `%d` 尚未声明 | ❌ | WFC「Entity Declared」；§5.1「没包含就不能处理其后的声明」 | `Err("…引用了未声明的参数实体…")` | 保留字面，且其后的声明不再登记 |
+| 实体声明值内 `<!ENTITY t "…%d;">` | ❌ | 引用出现在标记声明内部 | `Err`，点名 WFC | 实体值内展开，按脏输入恢复 |
+| `<!ELEMENT a %m;>` / `<!ATTLIST … %m;>` / `<!NOTATION … %m;>` | ❌ | 同上 | `Err`，点名 WFC | 跳过该声明 |
+| 外部子集、外部参数实体内 | ✅ | §2.8：其中允许出现在标记声明内部 | 内核从不读取外部 DTD，无此路径 | 同左 |
+| 带 `SYSTEM` / `PUBLIC` 的参数实体声明 | ❌ 违反 EPUB MUST NOT | EPUB 3.3 §3.9 | `Err` | `Err` |
+
+规范另有一句「参数实体引用在实体值字面量中也被识别」，主流处理器对「内部子集 + 实体值内」这一组合的实现并不一致；本内核不把它当作合法输入来承诺，而是按良构约束的字面取严格读法，并在 lenient 里保留恢复能力。
+
+**输入输出对照**
+
+E1（良构，strict 与 lenient 结果相同）：参数实体在**声明之间**被包含，其中的实体声明生效。
+
+```xml
+<!DOCTYPE package [
+  <!ENTITY % defs "<!ENTITY title 'Moon'>">
+  %defs;
+]>
+<package …><metadata …><dc:title>&title;</dc:title></metadata>…</package>
+```
+
+| 字段 | 期望值 | 断言 |
+|---|---|---|
+| 解析结果 | `Ok`；`%defs;` 的替换文本被包含，`<!ENTITY title 'Moon'>` 登记入表 | `声明之间的参数实体引用被包含，其中的声明可用` |
+| `metadata.title` | `Moon`（与 Expat / EPUBCheck 的参考结果一致） | 同上 |
+| 仅声明、无引用 | `Ok`，正文不受影响 | `仅声明的内部参数实体合法且不影响文档解析` |
+| 引用**未声明**的参数实体 `%missing;` | strict 报 `未声明的参数实体`；其后的声明按 §5.1 不再登记 | `声明之间的参数实体引用被包含，其中的声明可用` |
+| 夹具 | `internal-entities.epub` 的 OPF 用这一形态声明标题实体（EPUBCheck 可零错误） | `tests/fixtures/manifest.json` 中该书的 `expect.title` |
+
+E2（良构，DOCTYPE 带外部标识符）：`<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.1//EN" "…/xhtml11.dtd">` → `Ok`，不加载外部 DTD。断言：`DOCTYPE 外部标识符仍可解析`。
+
+E3（非良构：实体声明值内的参数实体引用）：
 
 ```xml
 <!DOCTYPE package [
@@ -253,17 +334,82 @@
 <package …><metadata …><dc:title>&book.title;</dc:title></metadata>…</package>
 ```
 
-预期解析结果：
-
-| 字段 | 期望值 | 说明 |
+| 模式 | 期望值 | 断言 |
 |---|---|---|
-| `%book.name;` | 在实体值内展开为 `月亮与六便士` | 参数实体只在 DTD **实体值内**生效，不进入正文实体表；声明层出现 `%d;` 单独代表一条声明时不展开（见 §1.1 表） |
-| `metadata.title` | `内部实体书名：月亮与六便士` | 一般实体 `book.title` 的值中 `%book.name;` 先展开，正文 `&book.title;` 得到完整标题 |
-| 非法 `<!ENTITY % ext SYSTEM "…">` | `Err("…禁止外部实体声明（参数实体）…")` | 外部标识符才是 EPUB 禁令对象，strict/lenient 一致 |
+| strict | `Err("…内部 DTD 子集的实体声明内不得出现参数实体引用（XML 1.0 §2.8 WFC: PEs in Internal Subset…）")` | `实体声明内的参数实体引用：strict 报错，lenient 展开`、`实体声明内的参数实体引用：OPF strict 报错、lenient 恢复` |
+| lenient | `Ok`，`metadata.title == "内部实体书名：月亮与六便士"` | 同上 |
+| `open()` 整本打开 | strict 失败后 lenient 重试；书可读、标题不丢，并带一条含 `PEs in Internal Subset` 的降级告警 | `案例 E3 夹具：实体声明内的参数实体引用被 strict 拒绝后 lenient 恢复`；夹具 `semantic-param-entity.epub` |
 
-内部子集扫描按 XML 词法跳过引号、注释与 PI：实体值中的 `]` / `>` 不提前结束子集，注释中出现的 `<!ENTITY … SYSTEM …>` 不触发禁令。断言：`DOCTYPE 实体值内的 ] 与 > 不提前结束内部子集`、`DOCTYPE 注释中的外部实体样例不触发禁令`。夹具：`semantic-param-entity.epub`。
+E4（非良构：元素声明内的参数实体引用）：`<!DOCTYPE doc [<!ENTITY % m "EMPTY"><!ELEMENT a %m;>]><doc/>` → strict `Err("…<!ELEMENT> 声明内不得出现参数实体引用…")`，lenient `Ok`。断言：`内部子集 ELEMENT 声明内的参数实体引用 strict 报错`。
 
-实现位置：`src/xml/xml.mbt` 的 `XP.param_entities` / `skip_doctype` / `parse_internal_subset` / `expand_param_value` / `merge_ns_scope` / `Element.ns` / `element_is` / `namespace_uri`；EPUB 层守卫在 `src/epub/parse.mbt` 的 `foreign_ns` / `find_opf_child` / `dc_vocabulary` / `with_ops_prefixes`。
+E5（非良构：内部子集的条件段）：`<!DOCTYPE doc [<![INCLUDE[ <!ELEMENT a EMPTY> ]]>]><doc/>` → 两种模式都 `Err("…内部 DTD 子集不允许条件段…")`。断言：`内部子集不允许条件段`。
+
+E6（违反 EPUB MUST NOT）：`<!ENTITY % ext SYSTEM "http://evil/x.dtd">` → 两种模式都 `Err("…EPUB 禁止外部实体声明（参数实体）…")`。断言：`DOCTYPE 外部参数实体与循环引用被拒绝`。
+
+**非验证处理边界**
+
+见 §1.2 的对照表。要点：内核检查文档实体（含整个内部子集）的良构性，处理正文引用的内部一般实体，并在 DeclSep 位置**包含**已声明的参数实体（这是 §2.9「不要求读取」允许的超集行为，与 Expat 一致，也让 `%defs;` 里声明的实体在正文可用）；不读外部子集、不做元素内容模型验证。合法文档不丢失语义的承诺范围，就是规范要求非验证处理器处理的这部分，加上「读了就按规范用上」的属性表默认值与类型归一化。
+
+**同一轮补齐的其余良构检查**
+
+审查时发现下列输入同样属于「规范说非良构、内核却静默接受」或「规范说合法、内核却拒绝」，一并修正：
+
+| 输入 | 旧结果 | 新结果 | 断言 |
+|---|---|---|---|
+| 根元素之后出现 `DOCTYPE`，或两个 `DOCTYPE` | 静默跳过 | `Err`（prolog 至多一个 doctypedecl） | `根元素之后或重复出现的 DOCTYPE 被拒绝` |
+| 字符数据含 `]]>` | 接受 | strict `Err`；lenient 保留 | `字符数据中的 ]]> strict 报错` |
+| 注释体内含 `--` | 接受 | strict `Err`；lenient 保留 | `注释内的双连字符 strict 报错` |
+| 文件以 `U+FEFF` 签名开头 | `Err`（「期望 '<' 开始标签」） | 接受，签名不进入文本 | `带 UTF-8 BOM 的文档可解析` |
+| 实体名长于 32 字符 | strict `Err`（名称被截断） | 接受 | `长实体名可解析` |
+| 实体值里的 TAB / 换行 | 被归一化成空格 | 原样保留，仅 CRLF → LF | `实体值中的换行与制表符保留` |
+| 内部子集里的处理指令含 `<!ENTITY … SYSTEM …>` 字样 | 误判为外部实体声明 | 跳过 PI | `内部子集处理指令内的外部实体样例不触发禁令` |
+| `<?xml version="1.0"?>` 出现在根元素之后、前言中段或元素内容内（含 `<?xMl` 等大小写变体） | 当作普通 PI 接受 | `Err`（PITarget `xml` 为保留名，XMLDecl 只能是文档第一个构成） | `根元素之后或内容内的 XML 声明被拒绝` |
+| 标记声明在内部子集结束前没有闭合，如 `<!ELEMENT a (]` | 静默接受 | `Err`（两种模式） | `内部子集未闭合的标记声明 strict 报错` |
+| 未读取的 `%d;` 之后再出现实体声明 | 照常进入实体表 | 不处理（§5.1） | `声明之间的参数实体引用合法且不展开，其后的声明不处理` |
+
+实现位置：`src/xml/xml.mbt` 的 `parse_internal_subset` / `has_param_ref` / `has_param_ref_text` / `decl_end_index` / `skip_prolog` / `pi_target` / `skip_comment` / `read_entity_value`；EPUB 层：`src/epub/open.mbt` 的 `open`（strict 失败后 lenient 重试并记录告警）。
+
+## 2.11 测试语料的合法性边界（2026-12-01）
+
+「我们的解析器能读」不等于「这本书合法」。此前 27 本自建样书里有一批自称标准正例，
+却含 EPUBCheck 会直接判错的写法；这类漂移只有规范检查器能兜住，所以现在把边界写死：
+
+**（1）每本样书在 `tests/fixtures/manifest.json` 里声明检查期望**
+
+| `check.expect` | 含义 | 谁用 |
+|---|---|---|
+| `valid` | 必须 **0 错误**，任何一条 ERROR 都算回归 | `tools/epubcheck.py` |
+| `invalid` | 故意非法，必须**至少 1 个 ERROR**，`reason` 写明它服务于哪条容错测试 | 同上 |
+
+27 本里 16 本声明为 `valid`，11 本声明为 `invalid`（`malformed-opf`、`semantic-param-entity`、
+`mimetype-last`、`no-container`、`broken-idref`、`encrypted`、`zero-chapters`、`no-nav`、
+`missing-creator-lang`、`entity-title`、`internal-entities`）。这份名单就是「哪些书我们只保证
+读取不崩、不保证合法」的公开边界，不再靠口头约定。
+
+**（2）本轮修掉的非法写法**
+
+| 样书 | 原写法 | 违反 | 现在 |
+|---|---|---|---|
+| `epub2-ncx`、`five-both-toc` | `spine` 缺 `toc`，且把 NCX 本身放进 `spine` | EPUB 2 §2.4（`spine@toc` 必填）、spine 只收内容文档 | `spine toc="ncx"`，NCX 移出 spine |
+| `semantic-nav-multivalue`、`semantic-nav-prefix` | 两个 nav 都声明 `landmarks` | EPUB 3.3 §3.4.4：landmarks nav 至多一个 | 只留一个 nav，用 `epub:type="toc landmarks"` 同时担两职 |
+| `semantic-fallback` | `image/jpeg` 条目内容是占位文字 | 容器内资源必须与其 media-type 相符 | 换成真实 1×1 PNG（内存与磁盘同一份字节） |
+| `semantic-multivalue-dc` | 两个 `dc:date` | EPUB 3.3：`dc:date` 是 0..1（可重复的是 publisher/description/source） | 只留一个 |
+| `no-css` | 章节仍 `<link href="style.css">` | 引用不存在的资源 | 无 CSS 的书不再输出该 link |
+
+**（3）两个生成器不再各写一句**
+
+`tools/gen_fixtures.py`（磁盘）与 `src/epub/fixture.mbt`（内存）必须产出同一本书。
+占位图片的字节现在统一由 `png_1px_bytes()`（MoonBit）与 `PNG_1PX`（Python）给出同一串
+70 字节，内存侧也走 `archive_with_binaries` 的二进制通道；磁盘侧 ZIP 用固定时间戳，
+同一份输入重跑逐字节一致，git 里只会在内容真变时显示改动。
+
+**（4）怎么跑**
+
+```bash
+# 需要 Java 11+ 与 epubcheck 5.3.0；找不到时脚本打印 SKIP 而非假装通过
+python3 tools/epubcheck.py --jar /path/to/epubcheck.jar
+python3 tools/epubcheck.py --jar /path/to/epubcheck.jar --update-codes   # 回填实际错误码
+```
 
 ## 3. 可复现的验证命令
 
@@ -275,9 +421,9 @@ bash scripts/ci.sh
 python3 tools/corpus_check.py --require-manifest --require-probe
 ```
 
-当前结果：四端各 166 项测试通过；跨端输出一致；29 本 EPUB（27 自建 + 2 第三方公版）内核对账全部通过；`moon prove` 在 CI 的 Linux 任务中由 SMT 求解器验证。
+当前结果：四端各 246 项测试通过；跨端输出一致；29 本 EPUB（27 自建 + 2 第三方公版）内核对账全部通过；`moon prove` 在 CI 的 Linux 任务中由 SMT 求解器验证。
 
 ## 4. 语料来源
 
-- 27 本自建最小 EPUB：由 `tools/gen_fixtures.py` 与 `src/epub/fixture.mbt` 成对生成，Apache-2.0，见 `tests/fixtures/manifest.json`。其中 `rich-metadata.epub` 承载本文 §2.2–2.4 的合法语义样例，`internal-entities.epub` 承载 §2.6 的内部实体标题与命名空间案例，`semantic-*` 承载 §2.7–2.8 的逐条款回归；`semantic-namespace-foreign.epub` 与 `semantic-param-entity.epub` 分别承载 §2.9 的案例 D / E。
+- 27 本自建最小 EPUB：由 `tools/gen_fixtures.py` 与 `src/epub/fixture.mbt` 成对生成，Apache-2.0，见 `tests/fixtures/manifest.json`；每本的 EPUBCheck 期望（`valid` / `invalid` + 理由）也在同一份 manifest 里，由 `tools/epubcheck.py` 执行（见 §2.11）。其中 `rich-metadata.epub` 承载本文 §2.2–2.4 的合法语义样例，`internal-entities.epub` 承载 §2.6 的内部实体标题与命名空间案例，`semantic-*` 承载 §2.7–2.8 的逐条款回归；`semantic-namespace-foreign.epub` 承载 §2.9 的案例 D；`semantic-param-entity.epub` 是 §2.10 案例 E3 的非良构恢复样例（实体声明内引用参数实体）。
 - 2 本第三方公版 EPUB：来源 URL 与 SHA-256 钉在 `tests/corpus/manifest.json`，避免上游静默变更。

@@ -66,7 +66,7 @@ bash scripts/ci.sh              # 全部本地检查
 
 本仓库交付的是**阅读内核 + 最小 CLI**，不是完整阅读器应用；桌面壳见 [MoonRead Desktop](https://github.com/UNKN0WNi/moonread-desktop)，Web 壳由宿主提供。DRM / 加密 EPUB 只检测不解密，`Backend::Crater` 尚未接入真实渲染器。
 
-当前验证：四端 `moon check --deny-warn` 零警告、四端各 166 项测试通过、native / js / wasm-gc 输出一致，JSON 校验、`moon prove` 形式化证明，以及 29 本 EPUB（27 本自建 + 2 本真实公版书）的内核对账全部通过。
+当前验证：四端 `moon check --deny-warn` 零警告、四端各 252 项测试通过、native / js / wasm-gc 输出一致，JSON 校验、`moon prove` 形式化证明，以及 29 本 EPUB（27 本自建 + 2 本真实公版书）的内核对账全部通过。27 本自建样书在 `tests/fixtures/manifest.json` 里逐本声明了 EPUBCheck 期望（16 本 `valid` 必须 0 错误、11 本 `invalid` 声明理由），由 `tools/epubcheck.py` 执行。
 
 ## License
 

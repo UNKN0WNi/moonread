@@ -87,9 +87,13 @@ fn main {
     "== 逐章分页（共 " + chapters.length().to_string() + " 章）==",
   )
   let mut i = 0
+  let mut failed = 0
+  let mut empty_pages = 0
+  let mut warn_total = 0
   while i < chapters.length() {
     match @core.render_chapter(book, i) {
-      Ok(cp) =>
+      Ok(cp) => {
+        let pages = @paginate.page_count(cp.paginated)
         println(
           (i + 1).to_string() +
           ". " +
@@ -97,14 +101,57 @@ fn main {
           "：块 " +
           cp.blocks.length().to_string() +
           " -> 页 " +
-          @paginate.page_count(cp.paginated).to_string(),
+          pages.to_string(),
         )
-      Err(e) => println((i + 1).to_string() + ". 失败：" + e)
+        // 章节告警必须可见：此前成功章节的 warnings 被静默丢弃。
+        for w in cp.warnings {
+          println("   告警：" + w)
+          warn_total = warn_total + 1
+        }
+        // 有阅读顺序却排不出页，属于「打开了但读不到」，同样不能算通过。
+        if pages == 0 {
+          empty_pages = empty_pages + 1
+          println("   问题：该章没有可显示页面")
+        }
+      }
+      Err(e) => {
+        failed = failed + 1
+        println((i + 1).to_string() + ". 失败：" + e)
+      }
     }
     i = i + 1
   }
   println("")
-  println("验证通过：" + path)
+  // 聚合逐章结果：任一章读取/解析/分页失败都返回非零，避免「打印失败却退出 0」。
+  if failed > 0 {
+    eprintln(
+      "失败：" +
+      failed.to_string() +
+      " 章无法读取或解析（共 " +
+      chapters.length().to_string() +
+      " 章）",
+    )
+    @env.exit(1)
+  }
+  if empty_pages > 0 {
+    eprintln(
+      "失败：" +
+      empty_pages.to_string() +
+      " 章没有可显示页面（共 " +
+      chapters.length().to_string() +
+      " 章）",
+    )
+    @env.exit(1)
+  }
+  println(
+    "验证通过：" +
+    path +
+    "（" +
+    chapters.length().to_string() +
+    " 章全部读取并分页，" +
+    warn_total.to_string() +
+    " 条告警）",
+  )
 }
 
 ///|

@@ -64,19 +64,30 @@ pub fn simple_spec() -> FixtureSpec {
 
 ///|
 pub fn chapter_xhtml(title : String) -> String {
-  @util.join_nl([
+  chapter_xhtml_with_css(title, true)
+}
+
+///|
+/// 没有 CSS 的书不能引用不存在的样式表（EPUBCheck RSC-007，T1）。
+pub fn chapter_xhtml_with_css(title : String, with_css : Bool) -> String {
+  let lines : Array[String] = [
     "<?xml version=\"1.0\" encoding=\"utf-8\"?>",
     "<html xmlns=\"http://www.w3.org/1999/xhtml\" xml:lang=\"zh\">",
     "<head><title>" + title + "</title>",
-    "<link rel=\"stylesheet\" type=\"text/css\" href=\"style.css\"/>",
-    "</head>",
-    "<body>",
-    "<h1>" + title + "</h1>",
-    "<p>Hello from MoonBit.</p>",
-    "<p>第二段用于撑出分页所需的块高度。</p>",
-    "</body>",
-    "</html>",
-  ])
+  ]
+  if with_css {
+    lines.push(
+      "<link rel=\"stylesheet\" type=\"text/css\" href=\"style.css\"/>",
+    )
+  }
+  lines.push("</head>")
+  lines.push("<body>")
+  lines.push("<h1>" + title + "</h1>")
+  lines.push("<p>Hello from MoonBit.</p>")
+  lines.push("<p>第二段用于撑出分页所需的块高度。</p>")
+  lines.push("</body>")
+  lines.push("</html>")
+  @util.join_nl(lines)
 }
 
 ///|
@@ -90,14 +101,21 @@ fn opf_xml(spec : FixtureSpec) -> String {
   lines.push("<?xml version=\"1.0\" encoding=\"utf-8\"?>")
   if spec.internal_entities {
     // 合法 EPUB 3.3：DOCTYPE 内部子集声明内部实体（非外部实体）。
-    // 标题值由实体提供，验证「合法输入语义不丢失」。
+    // 标题实体由**声明之间**的参数实体声明——XML 1.0 §2.8 只禁止参数实体
+    // 引用出现在标记声明内部，DeclSep 位置合法；`%book.defs;` 按 §4.4.8
+    // 包含后 `&book.title;` 才能解析出书名（与 tools/gen_fixtures.py 一致）。
     lines.push("<!DOCTYPE package [")
-    lines.push("  <!ENTITY book.title \"" + spec.title + "\">")
     lines.push("  <!ENTITY book.lang \"" + spec.language + "\">")
+    lines.push(
+      "  <!ENTITY % book.defs \"<!ENTITY book.title '" + spec.title + "'>\">",
+    )
+    lines.push("  %book.defs;")
     lines.push("]>")
   }
   if spec.semantic_variant == "param-entity" {
-    // 案例 E：合法内部参数实体只在实体值内展开，构造后续实体声明。
+    // 案例 E3（非良构输入的恢复样例）：实体声明内引用参数实体违反
+    // XML 1.0 §2.8 WFC「PEs in Internal Subset」。strict 拒绝；这里由 open()
+    // 降级到 lenient 恢复，验证标题不丢且带降级告警。
     lines.push("<!DOCTYPE package [")
     lines.push("  <!ENTITY % book.name \"月亮与六便士\">")
     lines.push("  <!ENTITY book.title \"内部实体书名：%book.name;\">")
@@ -186,7 +204,8 @@ fn opf_xml(spec : FixtureSpec) -> String {
     lines.push(
       "    <dc:description>D1</dc:description><dc:description>D2</dc:description>",
     )
-    lines.push("    <dc:date>2026-01-01</dc:date><dc:date>2026-02-02</dc:date>")
+    // EPUB 3.3 的 dc:date 是 0..1；可重复的是 publisher/description/source（T1）。
+    lines.push("    <dc:date>2026-01-01</dc:date>")
     lines.push("    <dc:source>S1</dc:source><dc:source>S2</dc:source>")
     lines.push("    <dc:type>Text</dc:type><dc:coverage>World</dc:coverage>")
     lines.push(
@@ -243,7 +262,7 @@ fn opf_xml(spec : FixtureSpec) -> String {
   }
   if spec.semantic_variant == "fallback" {
     lines.push(
-      "    <item id=\"foreign\" href=\"foreign.jpg\" media-type=\"image/jpeg\" fallback=\"ch1\"/>",
+      "    <item id=\"foreign\" href=\"foreign.png\" media-type=\"image/png\" fallback=\"ch1\"/>",
     )
   }
   if spec.semantic_variant == "svg" {
@@ -262,10 +281,8 @@ fn opf_xml(spec : FixtureSpec) -> String {
     )
   }
   lines.push("  </manifest>")
-  lines.push("  <spine>")
-  if spec.with_ncx {
-    lines.push("    <itemref idref=\"ncx\" linear=\"no\"/>")
-  }
+  // spine@toc 指向 NCX 是 EPUB 2 的硬性要求；NCX 本身不能进 spine（T1）。
+  lines.push(if spec.with_ncx { "  <spine toc=\"ncx\">" } else { "  <spine>" })
   for kv in spec.chapters {
     lines.push("    <itemref idref=\"" + kv.0 + "\"/>")
   }
@@ -311,9 +328,8 @@ fn nav_xhtml(spec : FixtureSpec) -> String {
       "<?xml version=\"1.0\" encoding=\"utf-8\"?>",
       "<html xmlns=\"http://www.w3.org/1999/xhtml\"" + ns_decl + ">",
       "<head><title>目录</title></head><body>",
-      "<nav " +
-      prefix +
-      ":type=\"landmarks\"><ol><li><a href=\"ch1.xhtml\">地标项</a></li></ol></nav>",
+      // 只保留一个 nav，用两个 token 同时承担 toc 与 landmarks：
+      // 一个 nav 可以带多个 epub:type，但 landmarks 不许出现两份（T1）。
       "<nav " + prefix + ":type=\"toc landmarks\"><h1>目录</h1><ol>",
       items,
       "</ol></nav>",
@@ -399,6 +415,18 @@ fn encryption_xml() -> String {
 }
 
 ///|
+/// 真实的 1x1 PNG（70 字节）。内存夹具与磁盘夹具必须用同一份字节：
+/// 旧实现两边各写一句占位文字，既不是合法 PNG，也让两边悄悄分叉（T1）。
+pub fn png_1px_bytes() -> Array[Int32] {
+  [
+    137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0,
+    0, 0, 1, 8, 6, 0, 0, 0, 31, 21, 196, 137, 0, 0, 0, 13, 73, 68, 65, 84, 120, 218,
+    99, 252, 255, 255, 63, 3, 0, 7, 3, 1, 255, 157, 7, 222, 217, 0, 0, 0, 0, 73,
+    69, 78, 68, 174, 66, 96, 130,
+  ]
+}
+
+///|
 /// 按 spec 生成归档。条目顺序遵守 EPUB 规范（mimetype 第一，除非 spec 故意打乱）。
 pub fn build(spec : FixtureSpec) -> @container.Archive {
   let items : Array[(String, String)] = []
@@ -431,7 +459,9 @@ pub fn build(spec : FixtureSpec) -> @container.Archive {
     items.push(("OEBPS/toc.ncx", ncx_xml(spec)))
   }
   for kv in spec.chapters {
-    items.push(("OEBPS/" + kv.0 + ".xhtml", chapter_xhtml(kv.1)))
+    items.push(
+      ("OEBPS/" + kv.0 + ".xhtml", chapter_xhtml_with_css(kv.1, spec.with_css)),
+    )
   }
   if spec.with_css {
     items.push(
@@ -444,14 +474,17 @@ pub fn build(spec : FixtureSpec) -> @container.Archive {
       ),
     )
   }
+  // 图片走二进制通道：PNG 字节里有非 UTF-8 字节，塞进文本通道既会损坏
+  // 内容，也让 EPUBCheck 判为「声明的 media-type 与内容不符」（T1）。
+  let binaries : Array[(String, Array[Int32])] = []
   if spec.with_cover || spec.semantic_variant == "cover-legacy" {
-    items.push(("OEBPS/cover.png", "PNG-BYTES-PLACEHOLDER"))
+    binaries.push(("OEBPS/cover.png", png_1px_bytes()))
   }
   if spec.semantic_variant == "cover-legacy" {
-    items.push(("OEBPS/other.png", "PNG-BYTES-PLACEHOLDER"))
+    binaries.push(("OEBPS/other.png", png_1px_bytes()))
   }
   if spec.semantic_variant == "fallback" {
-    items.push(("OEBPS/foreign.jpg", "JPEG-BYTES-PLACEHOLDER"))
+    binaries.push(("OEBPS/foreign.png", png_1px_bytes()))
   }
   if spec.semantic_variant == "svg" {
     items.push(
@@ -463,7 +496,7 @@ pub fn build(spec : FixtureSpec) -> @container.Archive {
       items.push(kv)
     }
   }
-  @container.archive("fixture.epub", items)
+  @container.archive_with_binaries("fixture.epub", items, binaries)
 }
 
 ///| 语料集合：出口条件要求 ≥5 本且含 EPUB2/3；要求自建 ≥15。

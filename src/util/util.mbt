@@ -54,12 +54,16 @@ pub fn to_chars(s : String) -> Array[Char] {
 
 ///|
 /// 字符数组拼回字符串。
+///
+/// 用 `StringBuilder` 一次性构造：逐字符 `acc = acc + c` 是 O(n²) 的复制，
+/// 204 KiB 的 UTF-8 解码就要上亿次字节搬移（R11）。`utf8_decode` /
+/// `utf16_decode` / 所有 `slice_string` 都走这里，是解码热路径的公共瓶颈。
 pub fn from_chars(cs : Array[Char]) -> String {
-  let mut acc = ""
+  let b = StringBuilder()
   for c in cs {
-    acc = acc + char_to_string(c)
+    b.write_char(c)
   }
-  acc
+  b.to_string()
 }
 
 ///|
@@ -112,6 +116,59 @@ pub fn ascii_lower(s : String) -> String {
 /// 去掉首尾空白（XML/JSON 的空白定义：空格、制表、换行、回车）。
 pub fn is_xml_space(c : Char) -> Bool {
   c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\u{0c}'
+}
+
+///|
+
+///|
+/// 按 XML 空白（空格 / TAB / CR / LF）切成 token 列表，去掉空串。
+/// 属性值里的空白字符可以用字符引用写出（`properties="nav&#x9;svg"`），
+/// 解码后得到的是 TAB——只按空格切会把它当成一个 token（B3）。
+pub fn split_xml_ws(s : String) -> Array[String] {
+  let out : Array[String] = []
+  let cs = to_chars(s)
+  let n = cs.length()
+  let mut i = 0
+  while i < n {
+    while i < n && is_xml_space(cs[i]) {
+      i = i + 1
+    }
+    let start = i
+    while i < n && !is_xml_space(cs[i]) {
+      i = i + 1
+    }
+    if i > start {
+      out.push(from_chars(slice_chars(cs, start, i)))
+    }
+  }
+  out
+}
+
+///|
+/// 折叠空白：去首尾空白，内部连续 XML 空白折成单个空格。
+///
+/// EPUB 3.3 §5.5 对 Dublin Core 值（`dc:title` / `dc:creator` …）要求
+/// 「连续空白视为一个空格」；旧实现只 `trim`，把 `Part<TAB><TAB><TAB>One`
+/// 的三格原样保留进标题（B8）。
+pub fn collapse_ws(s : String) -> String {
+  let cs = to_chars(s)
+  let n = cs.length()
+  let out : Array[Char] = []
+  let mut pending_space = false
+  let mut i = 0
+  while i < n {
+    if is_xml_space(cs[i]) {
+      pending_space = true
+    } else {
+      if pending_space && out.length() > 0 {
+        out.push(' ')
+      }
+      pending_space = false
+      out.push(cs[i])
+    }
+    i = i + 1
+  }
+  from_chars(out)
 }
 
 ///|
@@ -358,6 +415,10 @@ pub fn double_as_int(d : Double) -> Int32? {
 
 ///|
 /// 严格整数解析：允许前导 `+`/`-` 与首尾空白，其余任何非法字符返回 None。
+///
+/// **超出 `Int32` 范围返回 None，绝不回绕**（U6）：原先逐位累乘会静默回绕，
+/// 于是 `4294967297` 变成 `1`——配置里的 `version` 就这样「合法」通过了校验。
+/// 取值范围是 `[-2147483647, 2147483647]`。
 pub fn parse_int(s : String) -> Int32? {
   let cs = to_chars(trim(s))
   let n = cs.length()
@@ -373,13 +434,54 @@ pub fn parse_int(s : String) -> Int32? {
   if i >= n {
     return None
   }
+  // 先整体验一遍字符，后面就能安全地按位取值。
+  let mut j = i
+  while j < n {
+    match digit_value(cs[j]) {
+      Some(_) => ()
+      None => return None
+    }
+    j = j + 1
+  }
+  // 跳过前导零：范围只取决于有效数字位数，与写法无关（`007` 仍是 7）。
+  let mut start = i
+  while start < n && cs[start] == '0' {
+    start = start + 1
+  }
+  let width = n - start
+  if width > 10 {
+    return None
+  }
+  if width == 10 {
+    // 10 位时先与上限逐位比较，比较通过后累乘才不会溢出。
+    let limit = to_chars("2147483647")
+    let mut k = 0
+    while k < 10 {
+      let a = match digit_value(cs[start + k]) {
+        Some(d) => d
+        None => return None
+      }
+      let b = match digit_value(limit[k]) {
+        Some(d) => d
+        None => return None
+      }
+      if a > b {
+        return None
+      }
+      if a < b {
+        break
+      }
+      k = k + 1
+    }
+  }
   let mut acc = 0
-  while i < n {
-    match digit_value(cs[i]) {
+  let mut t = start
+  while t < n {
+    match digit_value(cs[t]) {
       Some(d) => acc = acc * 10 + d
       None => return None
     }
-    i = i + 1
+    t = t + 1
   }
   Some(if neg { 0 - acc } else { acc })
 }
@@ -587,7 +689,14 @@ pub fn percent_decode(s : String) -> Result[String, String] {
 }
 
 ///|
-/// UTF-8 解码。严格校验：过长编码、代理区、越界码位一律拒绝。
+/// 是否为 UTF-8 续字节（10xxxxxx）。旧实现只取低 6 位、不校验高位，
+/// 会把非法字节序列当成合法文本接受。
+fn is_cont(b : Int32) -> Bool {
+  (b & 0xc0) == 0x80
+}
+
+///|
+/// UTF-8 解码。严格校验：过长编码、代理区、越界码位、续字节高位一律拒绝。
 pub fn utf8_decode(bytes : Array[Int32]) -> Result[String, String] {
   let out : Array[Char] = []
   let n = bytes.length()
@@ -607,6 +716,9 @@ pub fn utf8_decode(bytes : Array[Int32]) -> Result[String, String] {
       if i + 1 >= n {
         return Err("UTF-8 序列被截断")
       }
+      if !is_cont(bytes[i + 1]) {
+        return Err("UTF-8 续字节非法")
+      }
       let cp = ((b0 & 0x1f) << 6) | (bytes[i + 1] & 0x3f)
       match push_cp(out, cp) {
         Ok(_) => ()
@@ -616,6 +728,9 @@ pub fn utf8_decode(bytes : Array[Int32]) -> Result[String, String] {
     } else if b0 >= 0xe0 && b0 <= 0xef {
       if i + 2 >= n {
         return Err("UTF-8 序列被截断")
+      }
+      if !is_cont(bytes[i + 1]) || !is_cont(bytes[i + 2]) {
+        return Err("UTF-8 续字节非法")
       }
       let hi = (b0 & 0x0f) << 12
       let mid = (bytes[i + 1] & 0x3f) << 6
@@ -631,6 +746,11 @@ pub fn utf8_decode(bytes : Array[Int32]) -> Result[String, String] {
     } else if b0 >= 0xf0 && b0 <= 0xf4 {
       if i + 3 >= n {
         return Err("UTF-8 序列被截断")
+      }
+      if !is_cont(bytes[i + 1]) ||
+        !is_cont(bytes[i + 2]) ||
+        !is_cont(bytes[i + 3]) {
+        return Err("UTF-8 续字节非法")
       }
       let hi = (b0 & 0x07) << 18
       let m1 = (bytes[i + 1] & 0x3f) << 12
@@ -652,6 +772,84 @@ pub fn utf8_decode(bytes : Array[Int32]) -> Result[String, String] {
 }
 
 ///|
+/// UTF-16 解码（`little_endian` 指定字节序，调用方已剥掉 BOM）。
+/// 代理对按 UTF-16 规则合成，孤立代理项与非字符码位拒绝。
+pub fn utf16_decode(
+  bytes : Array[Int32],
+  little_endian : Bool,
+) -> Result[String, String] {
+  let n = bytes.length()
+  if n % 2 != 0 {
+    return Err("UTF-16 字节数为奇数（序列被截断）")
+  }
+  let out : Array[Char] = []
+  let mut i = 0
+  while i + 1 < n {
+    let u = if little_endian {
+      (bytes[i + 1] << 8) | bytes[i]
+    } else {
+      (bytes[i] << 8) | bytes[i + 1]
+    }
+    if u >= 0xd800 && u <= 0xdbff {
+      // 高代理：必须跟一个低代理。
+      if i + 3 >= n {
+        return Err("UTF-16 代理对不完整")
+      }
+      let u2 = if little_endian {
+        (bytes[i + 3] << 8) | bytes[i + 2]
+      } else {
+        (bytes[i + 2] << 8) | bytes[i + 3]
+      }
+      if u2 < 0xdc00 || u2 > 0xdfff {
+        return Err("UTF-16 高代理后缺少低代理")
+      }
+      let cp = 0x10000 + ((u - 0xd800) << 10) + (u2 - 0xdc00)
+      match codepoint_to_char(cp) {
+        Some(c) => out.push(c)
+        None => return Err("UTF-16 码位非法")
+      }
+      i = i + 4
+    } else if u >= 0xdc00 && u <= 0xdfff {
+      return Err("UTF-16 出现孤立低代理")
+    } else {
+      match codepoint_to_char(u) {
+        Some(c) => out.push(c)
+        None => return Err("UTF-16 码位非法")
+      }
+      i = i + 2
+    }
+  }
+  Ok(from_chars(out))
+}
+
+///|
+/// 把「按 Latin-1 解码得到的名字」还原成原始字节再按 UTF-8 解码。
+/// 用于修复 ZIP 通用标志位 11 未置位时的 UTF-8 文件名（fzip 会按 Latin-1 解）。
+/// 仅当所有码位都 < 0x100 且重解成功时采用；否则返回 None，保留原值。
+pub fn latin1_to_utf8_name(s : String) -> String? {
+  let bytes : Array[Int32] = []
+  let mut has_high = false
+  for c in s {
+    let cp = char_to_int(c)
+    if cp > 0xff {
+      // 已经含非 Latin-1 字符，说明不是 Latin-1 误解码。
+      return None
+    }
+    if cp >= 0x80 {
+      has_high = true
+    }
+    bytes.push(cp)
+  }
+  if !has_high {
+    return None
+  }
+  match utf8_decode(bytes) {
+    Ok(v) => Some(v)
+    Err(_) => None
+  }
+}
+
+///|
 fn push_cp(out : Array[Char], cp : Int32) -> Result[Unit, String] {
   if cp >= 0xd800 && cp <= 0xdfff {
     Err("UTF-8 不得编码代理区码位")
@@ -664,6 +862,32 @@ fn push_cp(out : Array[Char], cp : Int32) -> Result[Unit, String] {
       None => Err("UTF-8 码位非法")
     }
   }
+}
+
+///|
+/// UTF-8 编码：把字符串还原成字节（0..255）。与 `utf8_decode` 互逆，
+/// 用于 `Archive.read_bytes` 让文本条目也能按字节读取。
+pub fn utf8_encode(s : String) -> Array[Int32] {
+  let out : Array[Int32] = []
+  for c in s {
+    let cp = char_to_int(c)
+    if cp < 0x80 {
+      out.push(cp)
+    } else if cp < 0x800 {
+      out.push(0xc0 | (cp >> 6))
+      out.push(0x80 | (cp & 0x3f))
+    } else if cp < 0x10000 {
+      out.push(0xe0 | (cp >> 12))
+      out.push(0x80 | ((cp >> 6) & 0x3f))
+      out.push(0x80 | (cp & 0x3f))
+    } else {
+      out.push(0xf0 | (cp >> 18))
+      out.push(0x80 | ((cp >> 12) & 0x3f))
+      out.push(0x80 | ((cp >> 6) & 0x3f))
+      out.push(0x80 | (cp & 0x3f))
+    }
+  }
+  out
 }
 
 ///|

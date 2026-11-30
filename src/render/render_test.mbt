@@ -200,3 +200,44 @@ test "可见字符不丢失不变式" {
     }
   }
 }
+
+///|
+/// T3：把等高块 A、B 的输出换成 A、A，旧校验（字符计数下界）仍通过。
+/// 有序连续比对必须发现它，也要发现错序。
+test "T3 等高块被替换或错序时可见文字不变式失败" {
+  let src = "<html><body><p>Alpha</p><p>Bravo</p></body></html>"
+  let doc = match @xml.parse_document(src) {
+    Err(_) => panic()
+    Ok(d) => d
+  }
+  let good = measure_doc(src)
+  assert_true(
+    @render.invariant_visible_text_preserved(doc, good),
+    msg="正常度量应通过",
+  )
+  assert_true(
+    good.length() == 2,
+    msg="两个块，实际 " + good.length().to_string(),
+  )
+  // 伪造 1：第二块换成第一块的文字（等高、字符计数完全相同）。
+  let dup = [
+    good[0],
+    @render.MeasuredBlock::{
+      path: good[1].path,
+      block: @paginate.with_text(
+        @paginate.text_block(good[1].block.id, 1, 20.0),
+        "Alpha",
+      ),
+    },
+  ]
+  assert_true(
+    !@render.invariant_visible_text_preserved(doc, dup),
+    msg="换成 A、A 必须被发现",
+  )
+  // 伪造 2：两块顺序颠倒。
+  let swapped = [good[1], good[0]]
+  assert_true(
+    !@render.invariant_visible_text_preserved(doc, swapped),
+    msg="错序必须被发现",
+  )
+}

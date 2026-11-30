@@ -18,6 +18,8 @@ pub fn char_to_string(Char) -> String
 
 pub fn codepoint_to_char(Int32) -> Char?
 
+pub fn collapse_ws(String) -> String
+
 pub fn contains(String, String) -> Bool
 
 pub fn digit_value(Char) -> Int32?
@@ -45,6 +47,8 @@ pub fn is_digit(Char) -> Bool
 pub fn is_xml_space(Char) -> Bool
 
 pub fn join_nl(Array[String]) -> String
+
+pub fn latin1_to_utf8_name(String) -> String?
 
 pub fn matches_at(Array[Char], Int32, Array[Char]) -> Bool
 
@@ -74,6 +78,8 @@ pub fn split_char(String, Char) -> Array[String]
 
 pub fn split_str(String, String) -> Array[String]
 
+pub fn split_xml_ws(String) -> Array[String]
+
 pub fn starts_with(String, String) -> Bool
 
 pub fn strip_fragment(String) -> String
@@ -82,7 +88,11 @@ pub fn to_chars(String) -> Array[Char]
 
 pub fn trim(String) -> String
 
+pub fn utf16_decode(Array[Int32], Bool) -> Result[String, String]
+
 pub fn utf8_decode(Array[Int32]) -> Result[String, String]
+
+pub fn utf8_encode(String) -> Array[Int32]
 
 pub fn utf8_len(String) -> Int32
 

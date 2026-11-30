@@ -18,6 +18,7 @@
 | 章节 XHTML 读取 | ✅ | `src/epub/open.mbt` |
 | 资源相对路径 / URL 编码 / base64 | ✅ | `src/resource` |
 | DRM / 加密声明检测 | ✅ 仅检测并提示 | `src/epub/parse.mbt` |
+| 字体混淆（IDPF / Adobe）与内容加密分列 | ✅ `EncryptionInfo.entries`、`obfuscated_fonts()`、`encrypted_paths()`；字体混淆不算「整本加密」 | `src/epub/model.mbt`、`src/epub/parse.mbt` |
 | 缺 nav / 缺 spine / 重复 id / 非法 XML 降级 | ✅ 告警不 panic | `src/epub/parse.mbt` |
 | CBZ 页面顺序 / RTL / 跨页 | ✅ 接口与数据 | `src/comic` |
 | 真实 ZIP 解压（STORED / DEFLATE，含 mimetype 首位） | ✅ 已接入 | `src/zipio/fzip_adapter.mbt`（`hustcer/fzip`）；真实书经 `apps/epub-cli` 验证 |
@@ -33,11 +34,12 @@
 - 缺 nav：回退到 NCX，再回退到 spine 顺序；
 - 重复 manifest id：跳过重复项并记录告警；
 - `<meta>...</meta>` 按普通 XML 元素处理，不当 HTML void tag；
-- 加密声明：只提示，不尝试解密。
+- 加密声明：只提示，不尝试解密；**字体混淆与内容加密分开报告**——只混淆字体的开放 EPUB
+  正文照常可读，`encryption.encrypted` 为 `false`，受影响字体见 `obfuscated_fonts()`。
 
 ## 3. 测试语料
 
-`tools/gen_fixtures.py` 生成 25 本最小 EPUB，覆盖：
+`tools/gen_fixtures.py` 生成 27 本最小 EPUB，覆盖：
 
 - EPUB2 + NCX / EPUB3 + nav / 双目录 / 无目录；
 - 零章节 / 三十章节；

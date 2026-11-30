@@ -24,15 +24,29 @@ pub(all) struct EntryInfo {
 
 ///|
 /// 有序条目表。条目顺序**有语义**：EPUB 要求 `mimetype` 是第一个条目。
+///
+/// `items` 只装文本条目；`binaries` 装图片 / 字体 / 音频等原始字节
+/// （0..255 的 Int32 数组，四端一致）。两者分开是为了让内核的文本模型
+/// 保持 String，同时宿主仍能通过 `read_bytes` 拿到真正的资源字节。
 #derive(Debug, Eq)
 pub(all) struct Archive {
   name : String
   items : Array[(String, String)]
+  binaries : Array[(String, Array[Int32])]
 }
 
 ///|
 pub fn archive(name : String, items : Array[(String, String)]) -> Archive {
-  Archive::{ name, items, }
+  Archive::{ name, items, binaries: [], }
+}
+
+///|
+pub fn archive_with_binaries(
+  name : String,
+  items : Array[(String, String)],
+  binaries : Array[(String, Array[Int32])],
+) -> Archive {
+  Archive::{ name, items, binaries, }
 }
 
 ///|
@@ -76,6 +90,50 @@ pub fn names(a : Archive) -> Array[String] {
 }
 
 ///|
+/// 全部条目名：文本在前、二进制在后，各自保持归档顺序。
+/// 需要枚举「书里到底有哪些文件」（如漫画页图）时用它，而不是 `names`。
+pub fn all_names(a : Archive) -> Array[String] {
+  let out = names(a)
+  for kv in a.binaries {
+    out.push(kv.0)
+  }
+  out
+}
+
+///|
+/// 读取任意条目的原始字节。文本条目按 UTF-8 重新编码为字节，
+/// 二进制条目直接返回归档时保存的字节。找不到时返回带归档名的错误。
+pub fn read_bytes(a : Archive, name : String) -> Result[Array[Int32], String] {
+  match find_index(a, name) {
+    Some(i) => Ok(@util.utf8_encode(a.items[i].1))
+    None => {
+      let mut j = 0
+      let mut found : Array[Int32]? = None
+      while j < a.binaries.length() {
+        if a.binaries[j].0 == name {
+          found = Some(a.binaries[j].1)
+          break
+        }
+        j = j + 1
+      }
+      match found {
+        Some(b) => Ok(b)
+        None => Err("归档 '" + a.name + "' 中不存在条目 '" + name + "'")
+      }
+    }
+  }
+}
+
+///|
+/// `read_bytes` 的便捷判定：条目存在且能取到字节。
+pub fn has_bytes(a : Archive, name : String) -> Bool {
+  match read_bytes(a, name) {
+    Ok(_) => true
+    Err(_) => false
+  }
+}
+
+///|
 pub fn entry_count(a : Archive) -> Int32 {
   a.items.length()
 }
@@ -114,16 +172,33 @@ pub fn build_checked(
   name : String,
   items : Array[(String, String)],
   budget_bytes : Int32,
-) -> (Archive, Array[String]) {
+) -> (Archive, Array[String], Bool) {
+  build_checked_with_binaries(name, items, [], budget_bytes)
+}
+
+///|
+/// 同时收纳文本与二进制条目的构造入口。二进制条目同样做路径安全与重名检查，
+/// 并计入同一份输出预算——否则「只数文本」会让纯图片书绕过 zip-bomb 防线。
+///
+/// 第三个返回值是**是否因预算截断**（A7）：调用方不得把 `truncated = true`
+/// 的归档当成完整归档交给普通成功路径——缺章属于内容丢失，不是降级。
+pub fn build_checked_with_binaries(
+  name : String,
+  items : Array[(String, String)],
+  binaries : Array[(String, Array[Int32])],
+  budget_bytes : Int32,
+) -> (Archive, Array[String], Bool) {
   let warnings : Array[String] = []
   let kept : Array[(String, String)] = []
+  let kept_bin : Array[(String, Array[Int32])] = []
   let mut total = 0
+  let mut truncated = false
   for kv in items {
     if @util.zip_path_is_unsafe(kv.0) {
       warnings.push("拒绝不安全条目名 '" + kv.0 + "'")
       continue
     }
-    match find_index(archive(name, kept), kv.0) {
+    match find_index(archive_with_binaries(name, kept, kept_bin), kv.0) {
       Some(_) => warnings.push("重复条目名 '" + kv.0 + "'，保留首个")
       None => {
         let l = @util.utf8_len(kv.1)
@@ -133,8 +208,9 @@ pub fn build_checked(
             budget_bytes.to_string() +
             " 字节，在 '" +
             kv.0 +
-            "' 处截断",
+            "' 处截断，归档不完整",
           )
+          truncated = true
           break
         }
         total = total + l
@@ -142,7 +218,32 @@ pub fn build_checked(
       }
     }
   }
-  (Archive::{ name, items: kept, }, warnings)
+  for kv in binaries {
+    if @util.zip_path_is_unsafe(kv.0) {
+      warnings.push("拒绝不安全条目名 '" + kv.0 + "'")
+      continue
+    }
+    match find_index(archive_with_binaries(name, kept, kept_bin), kv.0) {
+      Some(_) => warnings.push("重复条目名 '" + kv.0 + "'，保留首个")
+      None => {
+        let l = kv.1.length()
+        if budget_bytes > 0 && total + l > budget_bytes {
+          warnings.push(
+            "输出总量超出预算 " +
+            budget_bytes.to_string() +
+            " 字节，在 '" +
+            kv.0 +
+            "' 处截断，归档不完整",
+          )
+          truncated = true
+          break
+        }
+        total = total + l
+        kept_bin.push((kv.0, kv.1))
+      }
+    }
+  }
+  (Archive::{ name, items: kept, binaries: kept_bin, }, warnings, truncated)
 }
 
 ///|

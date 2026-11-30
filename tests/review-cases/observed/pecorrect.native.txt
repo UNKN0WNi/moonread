@@ -1,0 +1,26 @@
+== ZIP ==
+条目：6
+mimetype 首位：true
+解压总量：1742 字节
+
+== EPUB ==
+标题 = &title;
+作者 = <未提供>
+语言 = en
+OPF = OPS/pkg.opf（package version 3.0）
+manifest 条目 = 4
+spine 条目 = 2
+章节数 = 1
+nav 目录项 = 1
+ncx 目录项 = 0
+加密 = 未声明加密
+告警 = 1
+告警：严格模式失败（OPF 解析失败：第 0 个字符处：未声明的实体 '&title;'），已按宽松模式重新解析
+
+== 目录（来源 nav，共 1 项）==
+ -> OPS/Text/appendix.xhtml#%E6%B3%A8
+
+== 逐章分页（共 1 章）==
+1. ：块 1 -> 页 1
+
+验证通过：pecorrect.epub

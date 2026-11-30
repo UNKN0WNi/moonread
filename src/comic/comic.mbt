@@ -97,7 +97,7 @@ pub fn open(a : @container.Archive) -> ComicBook {
   let warnings : Array[String] = []
   let picked : Array[String] = []
   let skipped : Array[String] = []
-  for n in @container.names(a) {
+  for n in @container.all_names(a) {
     if @util.ends_with(n, "/") {
       skipped.push(n)
     } else if @resource.is_page_image(n) {

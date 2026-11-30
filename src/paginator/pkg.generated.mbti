@@ -16,6 +16,8 @@ pub fn locator_at(Int32, Int32, Int32, String) -> Locator
 
 pub fn make_progress(String, Int32, Int32, Int32, Int32, String) -> Progress
 
+pub fn make_progress_at(String, Int32, Int32, String, Int32, Int32, String) -> Progress
+
 pub fn permille(Int32, Int32, Int32, Int32) -> Int32
 
 pub fn permille_text(Int32) -> String
@@ -25,6 +27,8 @@ pub fn progress_from_json(String) -> Result[Progress, String]
 pub fn progress_to_json(Progress) -> String
 
 pub fn restore(Progress, Int32, (Int32) -> Int32) -> Restore
+
+pub fn restore_anchored(Progress, Int32, (Int32) -> Int32, (Int32, String) -> Int32) -> Restore
 
 // Errors
 

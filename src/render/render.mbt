@@ -84,7 +84,58 @@ fn is_block_tag(tag : String) -> Bool {
   t == "section" ||
   t == "article" ||
   t == "ol" ||
-  t == "ul"
+  t == "ul" ||
+  // SVG：`svg` 是容器，视觉叶子各自成原子块，纯图形章节才不会零页。
+  t == "svg" ||
+  is_svg_visual(t)
+}
+
+///|
+/// SVG 里能画出可见内容的叶子元素。它们是「有画面但无文字」的内容，
+/// 必须进入块模型，否则整章会被算成 0 块 0 页。
+fn is_svg_visual(t : String) -> Bool {
+  t == "rect" ||
+  t == "circle" ||
+  t == "ellipse" ||
+  t == "line" ||
+  t == "polygon" ||
+  t == "polyline" ||
+  t == "path" ||
+  t == "image" ||
+  t == "use" ||
+  t == "text" ||
+  t == "foreignobject"
+}
+
+///|
+/// 元素是否不可见（应被排除出可见块）：
+/// - `hidden` 属性（HTML5 全局属性）；
+/// - `aria-hidden="true"`；
+/// - `template` / `script` / `style` / `head` / `title` 的内容不是正文。
+/// 这是 DOM 层的语义排除，不是 CSS 布局实现。
+fn is_hidden_element(el : @xml.Element) -> Bool {
+  let t = @util.ascii_lower(@xml.local_name(el.tag))
+  if t == "template" ||
+    t == "script" ||
+    t == "style" ||
+    t == "head" ||
+    t == "title" ||
+    t == "noscript" {
+    return true
+  }
+  match @xml.attr_ci(el, "hidden") {
+    Some(v) =>
+      // `hidden=""` / `hidden="hidden"` 都表示隐藏；`hidden="false"` 不是。
+      if @util.ascii_lower(@util.trim(v)) != "false" {
+        return true
+      }
+    None => ()
+  }
+  match @xml.attr_ci(el, "aria-hidden") {
+    Some(v) => if @util.ascii_lower(@util.trim(v)) == "true" { return true }
+    None => ()
+  }
+  false
 }
 
 ///|
@@ -185,6 +236,12 @@ fn collect_leaf_blocks(
   list_depth : Int32,
 ) -> Unit {
   let has_block_child = contains_block_child(el)
+  let tag_l = @util.ascii_lower(@xml.local_name(el.tag))
+  // figure 的图片与图注必须同页：整体作为不可拆块，不拆成两个块。
+  if tag_l == "figure" {
+    out.push(measure_one(el, my_path, chars_per_line, line_height))
+    return
+  }
   if is_block_tag(el.tag) && !has_block_child {
     out.push(measure_one(el, my_path, chars_per_line, line_height))
     return
@@ -194,6 +251,7 @@ fn collect_leaf_blocks(
   let mut pending = ""
   for c in el.children {
     match c {
+      @xml.EPi(_, _) => ()
       @xml.EText(t) =>
         // 块容器里「块子节点之前/之后」的裸文本同样可见（HTML5 混合内容）。
         // 旧实现要求 !is_block_tag(el.tag)，会让 div 中的裸文本彻底没有度量块。
@@ -201,6 +259,11 @@ fn collect_leaf_blocks(
           pending = pending + t
         }
       @xml.EElement(child) => {
+        if is_hidden_element(child) {
+          // 不可见元素不产生块：hidden / aria-hidden / template / script 的内容
+          // 不能计入可见文本，也不能为它留页。
+          continue
+        }
         flush_text(pending, my_path, text_idx, out, chars_per_line, line_height)
         if @util.trim(pending).length() > 0 {
           text_idx = text_idx + 1
@@ -250,6 +313,7 @@ fn contains_block_child(el : @xml.Element) -> Bool {
     match c {
       @xml.EElement(e) => if is_block_tag(e.tag) { found = true }
       @xml.EText(_) => ()
+      @xml.EPi(_, _) => ()
     }
   }
   found
@@ -262,19 +326,88 @@ fn is_list_tag(tag : String) -> Bool {
 }
 
 ///|
-/// 列表项自身文字，不含嵌套列表（嵌套项会各自成块）。
-fn list_item_text(li : @xml.Element) -> String {
-  let mut raw = ""
+/// 列表项按**真实子节点顺序**输出：A、嵌套列表 B、再写 C 时，
+/// 块序必须是 A、B、C，而不是把所有文本拼成 AC 再把 B 放到后面。
+/// 每条 `li` 的第一个片段带列表标记，嵌套列表之后的续文不再重复编号。
+fn emit_list_item(
+  li : @xml.Element,
+  cp : String,
+  out : Array[MeasuredBlock],
+  chars_per_line : Int32,
+  line_height : Double,
+  depth : Int32,
+  item : Int32,
+  ordered : Bool,
+) -> Unit {
+  let mut buf = ""
+  let mut seg = 0
   for c in li.children {
     match c {
-      @xml.EText(t) => raw = raw + t
+      @xml.EText(t) => buf = buf + t
+      @xml.EPi(_, _) => ()
       @xml.EElement(child) =>
-        if !is_list_tag(child.tag) {
-          raw = raw + text_of(child)
+        if is_list_tag(child.tag) {
+          flush_list_segment(
+            buf, cp, seg, out, chars_per_line, line_height, depth, item, ordered,
+          )
+          buf = ""
+          let nested_cp = @xml.child_path(cp, child.tag, seg)
+          seg = seg + 1
+          collect_list(
+            child,
+            nested_cp,
+            out,
+            chars_per_line,
+            line_height,
+            depth + 1,
+          )
+        } else {
+          buf = buf + text_of(child)
         }
     }
   }
-  normalize_ws(raw, false)
+  flush_list_segment(
+    buf, cp, seg, out, chars_per_line, line_height, depth, item, ordered,
+  )
+}
+
+///|
+fn flush_list_segment(
+  raw : String,
+  cp : String,
+  seg : Int32,
+  out : Array[MeasuredBlock],
+  chars_per_line : Int32,
+  line_height : Double,
+  depth : Int32,
+  item : Int32,
+  ordered : Bool,
+) -> Unit {
+  let text = normalize_ws(raw, false)
+  if @util.trim(text).length() == 0 {
+    return
+  }
+  let path = if seg == 0 { cp } else { cp + "/#cont" + seg.to_string() }
+  // 续文块不重复列表标记，否则一个 li 会被画成多个编号。
+  let show_marker = seg == 0
+  let lines = lines_of(text, chars_per_line)
+  let block = @paginate.with_text(
+    @paginate.list_block(
+      path,
+      text,
+      lines,
+      line_height,
+      ordered && show_marker,
+      depth,
+      if show_marker {
+        item
+      } else {
+        0
+      },
+    ),
+    text,
+  )
+  out.push(MeasuredBlock::{ path, block, })
 }
 
 ///|
@@ -288,32 +421,51 @@ fn collect_list(
   depth : Int32,
 ) -> Unit {
   let ordered = @util.ascii_lower(@xml.local_name(el.tag)) == "ol"
+  let reversed = ordered && @xml.attr_ci(el, "reversed") is Some(_)
+  // `ol start` 指定起点；`reversed` 未给 start 时默认从条目数倒序。
+  let li_count = {
+    let mut n = 0
+    for c in el.children {
+      match c {
+        @xml.EElement(e) =>
+          if @util.ascii_lower(@xml.local_name(e.tag)) == "li" {
+            n = n + 1
+          }
+        @xml.EText(_) => ()
+        @xml.EPi(_, _) => ()
+      }
+    }
+    n
+  }
+  let start = match @xml.attr_ci(el, "start") {
+    Some(v) =>
+      match @util.parse_int(@util.trim(v)) {
+        Some(n) => n
+        None => if reversed { li_count } else { 1 }
+      }
+    None => if reversed { li_count } else { 1 }
+  }
   let mut idx = 0
-  let mut item = 1
+  let mut item = start
   for c in el.children {
     match c {
       @xml.EElement(li) =>
         if @util.ascii_lower(@xml.local_name(li.tag)) == "li" {
           let cp = @xml.child_path(my_path, li.tag, idx)
           idx = idx + 1
-          let text = list_item_text(li)
-          let lines = lines_of(text, chars_per_line)
-          let block = @paginate.with_text(
-            @paginate.list_block(
-              cp, text, lines, line_height, ordered, depth, item,
-            ),
-            text,
+          // `li value` 覆盖当前序号。
+          let li_item = match @xml.attr_ci(li, "value") {
+            Some(v) =>
+              match @util.parse_int(@util.trim(v)) {
+                Some(n) => n
+                None => item
+              }
+            None => item
+          }
+          emit_list_item(
+            li, cp, out, chars_per_line, line_height, depth, li_item, ordered,
           )
-          out.push(MeasuredBlock::{ path: cp, block, })
-          collect_nested_lists(
-            li,
-            cp,
-            out,
-            chars_per_line,
-            line_height,
-            depth + 1,
-          )
-          item = item + 1
+          item = if reversed { li_item - 1 } else { li_item + 1 }
         } else {
           let cp = @xml.child_path(my_path, li.tag, idx)
           idx = idx + 1
@@ -327,30 +479,7 @@ fn collect_list(
           )
         }
       @xml.EText(_) => ()
-    }
-  }
-}
-
-///|
-fn collect_nested_lists(
-  li : @xml.Element,
-  my_path : String,
-  out : Array[MeasuredBlock],
-  chars_per_line : Int32,
-  line_height : Double,
-  depth : Int32,
-) -> Unit {
-  let mut idx = 0
-  for c in li.children {
-    match c {
-      @xml.EElement(child) => {
-        let cp = @xml.child_path(my_path, child.tag, idx)
-        idx = idx + 1
-        if is_list_tag(child.tag) {
-          collect_list(child, cp, out, chars_per_line, line_height, depth)
-        }
-      }
-      @xml.EText(_) => ()
+      @xml.EPi(_, _) => ()
     }
   }
 }
@@ -365,7 +494,24 @@ fn measure_one(
   let tag = @util.ascii_lower(@xml.local_name(el.tag))
   if tag == "img" {
     let h = attr_length(el, "height", line_height * 8.0)
-    MeasuredBlock::{ path, block: @paginate.image_block(path, h), }
+    // 图片的替代文字进入块文本：读屏 / 文本导出 / 内容不变式都依赖它。
+    let label = alt_text(el)
+    MeasuredBlock::{
+      path,
+      block: @paginate.with_text(@paginate.image_block(path, h), label),
+    }
+  } else if is_svg_visual(tag) || tag == "svg" {
+    // SVG 视觉元素没有文字，但确实有画面。给它一个不可拆原子块，
+    // 纯图形章节才会有页可显示，而不是 0 块 0 页。
+    let h = attr_length(el, "height", line_height * 6.0)
+    let label = alt_text(el)
+    MeasuredBlock::{
+      path,
+      block: @paginate.with_text(
+        @paginate.atomic_block(path, @paginate.BKOther, h),
+        label,
+      ),
+    }
   } else if tag == "hr" {
     MeasuredBlock::{
       path,
@@ -385,7 +531,17 @@ fn measure_one(
   } else if tag == "table" {
     // 表格由渲染后端整体绘制，但单元格文字必须进入块模型，
     // 否则内容层不变式无法发现表格文字丢失。
-    let rows = @xml.find_all_child(el, "tr")
+    // 行数必须覆盖 tbody / thead / tfoot 里的行：
+    // 只找直接子节点 tr 会把两行表当成一行。
+    let rows = {
+      let acc : Array[@xml.Element] = []
+      for d in @xml.descendants(el) {
+        if @util.ascii_lower(@xml.local_name(d.tag)) == "tr" {
+          acc.push(d)
+        }
+      }
+      acc
+    }
     let n = if rows.length() > 0 { rows.length() } else { 1 }
     let text = collapsed_text(el)
     MeasuredBlock::{
@@ -459,10 +615,12 @@ fn text_of(el : @xml.Element) -> String {
   for c in el.children {
     match c {
       @xml.EText(t) => out = out + t
+      @xml.EPi(_, _) => ()
       @xml.EElement(child) => {
         let tag = @util.ascii_lower(@xml.local_name(child.tag))
         if tag == "br" {
-          out = out + "\n"
+          // 用占位符区分「显式 <br>」与源码空白，交给 normalize_ws 处理。
+          out = out + BR_MARK.to_string()
         } else if tag == "pre" {
           out = out + raw_text(child)
         } else {
@@ -481,6 +639,7 @@ fn raw_text(el : @xml.Element) -> String {
   for c in el.children {
     match c {
       @xml.EText(t) => out = out + t
+      @xml.EPi(_, _) => ()
       @xml.EElement(child) =>
         if @util.ascii_lower(@xml.local_name(child.tag)) == "br" {
           out = out + "\n"
@@ -505,6 +664,11 @@ pub fn preserved_text(el : @xml.Element) -> String {
 }
 
 ///|
+/// `<br>` 在文本收集阶段的占位符。它是**显式换行**，必须在空白折叠后
+/// 仍保留；源码里的普通换行则应按 HTML 空白规则折成空格。
+const BR_MARK : Char = '\u{E000}'
+
+///|
 fn normalize_ws(raw : String, preserve : Bool) -> String {
   let cs = @util.to_chars(raw)
   let out : Array[Char] = []
@@ -513,11 +677,18 @@ fn normalize_ws(raw : String, preserve : Bool) -> String {
   let mut i = 0
   while i < cs.length() {
     let c = cs[i]
-    if c == '\n' {
+    if c == BR_MARK {
+      // `<br>`：硬换行，不受折叠影响。
+      out.push('\n')
+      pending_space = false
+      started = true
+    } else if preserve && c == '\n' {
       out.push('\n')
       pending_space = false
       started = true
     } else if !preserve && @util.is_xml_space(c) {
+      // 普通源码空白（含换行、制表）折叠成一个空格；
+      // 旧实现把源码换行当硬换行，英文段落会被拆行、数字被拆开。
       if started {
         pending_space = true
       }
@@ -595,6 +766,29 @@ pub fn lines_of(text : String, chars_per_line : Int32) -> Int32 {
 }
 
 ///|
+/// 视觉元素的替代文本：`alt` → `aria-label` → 子元素 `<title>` → 元素内文本。
+/// 图形章节和 `a > img` 的块文本都靠它，避免「有画面但零文字」。
+fn alt_text(el : @xml.Element) -> String {
+  match @xml.attr_ci(el, "alt") {
+    Some(v) => if @util.trim(v).length() > 0 { return @util.trim(v) }
+    None => ()
+  }
+  match @xml.attr_ci(el, "aria-label") {
+    Some(v) => if @util.trim(v).length() > 0 { return @util.trim(v) }
+    None => ()
+  }
+  for c in @xml.child_elements(el) {
+    if @util.ascii_lower(@xml.local_name(c.tag)) == "title" {
+      let t = @util.trim(@xml.text_content(c))
+      if t.length() > 0 {
+        return t
+      }
+    }
+  }
+  collapsed_text(el)
+}
+
+///|
 fn attr_length(el : @xml.Element, name : String, dflt : Double) -> Double {
   match @xml.attr_ci(el, name) {
     None => dflt
@@ -633,7 +827,15 @@ pub fn total_height(blocks : Array[MeasuredBlock]) -> Double {
 }
 
 ///|
-/// 按路径给块打上规则产生的断页标记（`src/rules` 的 `page_break_before/after`）。
+/// 把规则给出的断页意图落到**块**上。
+///
+/// 规则可以命中的是任意元素（`section`、`div`），而分页只认叶子块。
+/// 旧实现要求块路径与断页路径**完全相等**，给容器元素设断页时
+/// 「命中计数」增加了、页面上却毫无变化（U4）。
+///
+/// 现在的语义：
+/// - `break-before`：容器下第一个块之前断页；
+/// - `break-after`：容器下最后一个块之后断页。
 pub fn apply_break_marks(
   blocks : Array[MeasuredBlock],
   breaks_before : Array[String],
@@ -641,25 +843,53 @@ pub fn apply_break_marks(
 ) -> Array[@paginate.Block] {
   let out : Array[@paginate.Block] = []
   for m in blocks {
-    let mut b = m.block
-    if contains(breaks_before, m.path) {
-      b = @paginate.with_break_before(b)
+    out.push(m.block)
+  }
+  for p in breaks_before {
+    match first_block_under(blocks, p) {
+      Some(i) => out[i] = @paginate.with_break_before(out[i])
+      None => ()
     }
-    if contains(breaks_after, m.path) {
-      b = @paginate.with_break_after(b)
+  }
+  for p in breaks_after {
+    match last_block_under(blocks, p) {
+      Some(i) => out[i] = @paginate.with_break_after(out[i])
+      None => ()
     }
-    out.push(b)
   }
   out
 }
 
 ///|
-fn contains(arr : Array[String], v : String) -> Bool {
-  let mut found = false
-  for x in arr {
-    if x == v {
-      found = true
+/// 块是否被该路径覆盖：等于它本身，或位于它内部（块路径是它的后代）。
+fn block_under(block_path : String, target : String) -> Bool {
+  if block_path == target {
+    return true
+  }
+  target.length() > 0 && @util.starts_with(block_path, target + "/")
+}
+
+///|
+fn first_block_under(blocks : Array[MeasuredBlock], target : String) -> Int32? {
+  let mut i = 0
+  while i < blocks.length() {
+    if block_under(blocks[i].path, target) {
+      return Some(i)
     }
+    i = i + 1
+  }
+  None
+}
+
+///|
+fn last_block_under(blocks : Array[MeasuredBlock], target : String) -> Int32? {
+  let mut found : Int32? = None
+  let mut i = 0
+  while i < blocks.length() {
+    if block_under(blocks[i].path, target) {
+      found = Some(i)
+    }
+    i = i + 1
   }
   found
 }
@@ -679,35 +909,72 @@ pub fn void_tag_names() -> Array[String] {
 }
 
 ///|
-fn char_count(s : String, c : Char) -> Int32 {
-  let mut n = 0
-  for x in s {
-    if x == c {
-      n = n + 1
-    }
-  }
-  n
-}
-
-///|
-/// 内容层不变式：源文档可见字符必须都能在度量块的 text 中找到同数量副本。
-/// 这补足了旧 `invariant_no_content_loss` 只校验分页高度、看不见
-/// DOM→度量块阶段文本丢失的盲区。
+/// 内容层不变式：有序可见文字必须**按顺序连续**出现在度量块里。
+///
+/// 旧实现只比对「每个非空白字符在结果里至少出现同样多次」。这挡不住
+/// 错序（A 在 B 前变成 B 在 A 前）、重复（A、B 变成 A、A）和整块替换——
+/// 三种情况的字符计数完全相同（T3）。
+///
+/// 现在的判定：对每个**普通**块，它的规范化文本必须是源文档可见文字里
+/// 从当前位置起**连续出现**的一段；匹配成功后游标前移。于是
+/// - 错序：后一个块的文字在当前游标之后找不到 → 失败；
+/// - 重复：同一段文字第二次找时已经越过 → 失败；
+/// - 替换：等高的另一段文字在源里不存在 → 失败。
+///
+/// 列表块被排除在外：`ol`/`li` 的渲染文字带有生成的序号标记（`1. `），
+/// 不是源文档里的字符，按同样规则比对会误报。
 pub fn invariant_visible_text_preserved(
   doc : @xml.Element,
   blocks : Array[MeasuredBlock],
 ) -> Bool {
   let source = normalize_ws(text_of(find_body(doc)), false)
-  let mut measured = ""
+  let src = @util.to_chars(source)
+  let mut cursor = 0
   for b in blocks {
-    measured = measured + b.block.text
-  }
-  for c in source {
-    if !@util.is_xml_space(c) && c != '\n' {
-      if char_count(measured, c) < char_count(source, c) {
-        return false
-      }
+    if b.block.list_ordered || b.block.list_depth > 0 {
+      continue
+    }
+    let piece = @util.to_chars(normalize_ws(b.block.text, false))
+    if piece.length() == 0 {
+      continue
+    }
+    match find_chars_from(src, piece, cursor) {
+      None => return false
+      Some(at) => cursor = at + piece.length()
     }
   }
   true
+}
+
+///|
+/// 在 `hay` 的 `from` 位置起查找连续子序列 `needle`；找到返回起始下标。
+fn find_chars_from(
+  hay : Array[Char],
+  needle : Array[Char],
+  from : Int32,
+) -> Int32? {
+  let n = hay.length()
+  let m = needle.length()
+  if m == 0 {
+    return Some(from)
+  }
+  let mut i = from
+  while i + m <= n {
+    if hay[i] == needle[0] {
+      let mut j = 1
+      let mut ok = true
+      while j < m {
+        if hay[i + j] != needle[j] {
+          ok = false
+          break
+        }
+        j = j + 1
+      }
+      if ok {
+        return Some(i)
+      }
+    }
+    i = i + 1
+  }
+  None
 }

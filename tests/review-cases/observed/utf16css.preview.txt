@@ -1,0 +1,22 @@
+{
+  "title": "MoonRead 样例",
+  "author": "MOONBIT",
+  "chapters": [
+    {
+      "title": "第一章",
+      "paras": [
+        "Hello from MoonBit.",
+        "第二段用于撑出分页所需的块高度。"
+      ]
+    },
+    {
+      "title": "第二章",
+      "paras": [
+        "Hello from MoonBit.",
+        "第二段用于撑出分页所需的块高度。"
+      ]
+    }
+  ],
+  "toc": [],
+  "body_char_count": 70
+}

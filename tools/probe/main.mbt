@@ -38,8 +38,9 @@ fn probe_file(path : String, key : String) -> (String, @jsonio.Json) {
   )
   // 故意损坏的 fixture（如 malformed-opf）用全零结果表达「打开失败」，
   // 让它和 manifest 里的零期望值对账，而不是让整个探针退出。
-  let book : @core.Book? = match archive {
-    Err(_) => None
+  // 同时保留错误文本：失败原因不能再被压成同一个空对象。
+  let book : Result[@core.Book, String] = match archive {
+    Err(e) => Err(e)
     Ok(a) =>
       match
         @core.open_book(
@@ -48,12 +49,12 @@ fn probe_file(path : String, key : String) -> (String, @jsonio.Json) {
           empty_rules(),
           @render.Null,
         ) {
-        Err(_) => None
-        Ok(b) => Some(b)
+        Err(e) => Err(e)
+        Ok(b) => Ok(b)
       }
   }
   let fields = match book {
-    None =>
+    Err(open_error) =>
       [
         ("title", @jsonio.j_str("")),
         ("chapters", @jsonio.j_int(0)),
@@ -63,8 +64,13 @@ fn probe_file(path : String, key : String) -> (String, @jsonio.Json) {
         ("title_lang", @jsonio.j_str("")),
         ("publishers", @jsonio.j_arr([])),
         ("creator_role", @jsonio.j_str("")),
+        ("chapters_failed", @jsonio.j_int(0)),
+        ("chapters_empty", @jsonio.j_int(0)),
+        ("pages_total", @jsonio.j_int(0)),
+        ("chapter_pages", @jsonio.j_arr([])),
+        ("open_error", @jsonio.j_str(open_error)),
       ]
-    Some(b) => {
+    Ok(b) => {
       let publishers : Array[@jsonio.Json] = []
       for p in b.epub.metadata.publishers {
         publishers.push(@jsonio.j_str(p))
@@ -74,9 +80,44 @@ fn probe_file(path : String, key : String) -> (String, @jsonio.Json) {
       } else {
         ""
       }
+      // 逐章真实读取 + 分页：只数 spine 会让「打开后 0 页」蒙混过关。
+      let paths = @epub.chapter_paths(b.epub)
+      let chapter_pages : Array[@jsonio.Json] = []
+      let mut failed = 0
+      let mut empty = 0
+      let mut pages_total = 0
+      let mut i = 0
+      while i < paths.length() {
+        match @core.render_chapter(b, i) {
+          Ok(cp) => {
+            let pages = @paginate.page_count(cp.paginated)
+            pages_total = pages_total + pages
+            if pages == 0 {
+              empty = empty + 1
+            }
+            chapter_pages.push(
+              @jsonio.j_obj([
+                ("i", @jsonio.j_int(i)),
+                ("blocks", @jsonio.j_int(cp.blocks.length())),
+                ("pages", @jsonio.j_int(pages)),
+              ]),
+            )
+          }
+          Err(e) => {
+            failed = failed + 1
+            chapter_pages.push(
+              @jsonio.j_obj([
+                ("i", @jsonio.j_int(i)),
+                ("error", @jsonio.j_str(e)),
+              ]),
+            )
+          }
+        }
+        i = i + 1
+      }
       [
         ("title", @jsonio.j_str(b.epub.metadata.title)),
-        ("chapters", @jsonio.j_int(@epub.chapter_paths(b.epub).length())),
+        ("chapters", @jsonio.j_int(paths.length())),
         ("toc_items", @jsonio.j_int(toc_count(b.epub))),
         ("resources", @jsonio.j_int(b.epub.manifest.length())),
         ("cover", @jsonio.j_str(b.epub.metadata.cover_path)),
@@ -92,6 +133,11 @@ fn probe_file(path : String, key : String) -> (String, @jsonio.Json) {
             },
           ),
         ),
+        ("chapters_failed", @jsonio.j_int(failed)),
+        ("chapters_empty", @jsonio.j_int(empty)),
+        ("pages_total", @jsonio.j_int(pages_total)),
+        ("chapter_pages", @jsonio.j_arr(chapter_pages)),
+        ("open_error", @jsonio.j_str("")),
       ]
     }
   }
@@ -119,17 +165,28 @@ fn main {
   }
   let fields : Array[(String, @jsonio.Json)] = []
   let mut i = 1
+  let empty : ArrayView[String] = []
   while i < args.length() {
-    let dir = args[i] + "/epub"
-    let names = @fs.read_dir(dir) catch {
-      _ => {
-        die("无法列目录 " + dir)
-        panic()
+    // 语料目录里的 .epub 放在 `epub/`（自建夹具）或 `books/`（复核样本）下。
+    // 两种布局都要能跑，不能为了目录名去复制文件。
+    let epub_dir = args[i] + "/epub"
+    let books_dir = args[i] + "/books"
+    let epub_names = @fs.read_dir(epub_dir) catch { _ => empty }
+    if epub_names.length() > 0 {
+      for name in epub_names {
+        if @util.ends_with(name, ".epub") {
+          fields.push(probe_file(epub_dir + "/" + name, "epub/" + name))
+        }
       }
-    }
-    for name in names {
-      if @util.ends_with(name, ".epub") {
-        fields.push(probe_file(dir + "/" + name, "epub/" + name))
+    } else {
+      let book_names = @fs.read_dir(books_dir) catch { _ => empty }
+      if book_names.length() == 0 {
+        die("无法列目录 " + epub_dir + " 或 " + books_dir)
+      }
+      for name in book_names {
+        if @util.ends_with(name, ".epub") {
+          fields.push(probe_file(books_dir + "/" + name, "books/" + name))
+        }
       }
     }
     i = i + 1

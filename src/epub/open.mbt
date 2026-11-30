@@ -84,26 +84,27 @@ pub fn open_with(
   }
   // --- 3. nav（EPUB3） ---
   let nav_toc : Array[NavPoint] = []
+  let nav_sections : Array[NavSection] = []
+  let mut nav_source_path = ""
   let nav_href = find_nav_item(opf.manifest)
   match nav_href {
     None =>
-      if opf.package_version == "3.0" ||
-        opf.package_version == "3.1" ||
-        opf.package_version == "3.2" {
+      if is_epub3_package(opf.package_version) {
         push_warning(all_warnings, "EPUB3 文档缺少 properties=nav 的 item")
       }
     Some(item) =>
       match @container.read(a, item.path) {
         Err(e) => push_warning(all_warnings, "nav 文档读取失败：" + e)
         Ok(text) =>
-          match parse_nav(item.path, text) {
+          match parse_nav_sections(item.path, text) {
             Err(e) => push_warning(all_warnings, e)
-            Ok((points, ws)) => {
+            Ok((sections, ws)) => {
               for w in ws {
                 push_warning(all_warnings, w)
               }
-              for p in points {
-                nav_toc.push(p)
+              nav_source_path = item.path
+              for s in sections {
+                nav_sections.push(s)
               }
             }
           }
@@ -111,6 +112,8 @@ pub fn open_with(
   }
   // --- 4. NCX（EPUB2） ---
   let ncx_toc : Array[NavPoint] = []
+  let ncx_sections : Array[NavSection] = []
+  let mut ncx_source_path = ""
   let ncx_item = find_ncx_item(opf.manifest, opf.ncx_id, all_warnings)
   match ncx_item {
     None => ()
@@ -118,30 +121,66 @@ pub fn open_with(
       match @container.read(a, item.path) {
         Err(e) => push_warning(all_warnings, "NCX 文档读取失败：" + e)
         Ok(text) =>
-          match parse_ncx(item.path, text) {
+          match parse_ncx_sections(item.path, text) {
             Err(e) => push_warning(all_warnings, e)
-            Ok((points, ws)) => {
+            Ok((sections, ws)) => {
               for w in ws {
                 push_warning(all_warnings, w)
               }
-              for p in points {
-                ncx_toc.push(p)
+              ncx_source_path = item.path
+              for s in sections {
+                ncx_sections.push(s)
               }
             }
           }
       }
+  }
+  // --- 5. 选定目录来源 ---
+  // `epub:type=toc` 才是目录；没有它时**先看 NCX**，再退回「第一个 nav」。
+  // 旧实现无条件拿第一个 nav 顶替，会把一份坏 EPUB 3 里的 landmarks
+  // 当成目录，反而遮住可用的 NCX（B6）。
+  for p in nav_section_of(nav_sections, "toc") {
+    nav_toc.push(p)
+  }
+  for p in nav_section_of(ncx_sections, "navMap") {
+    ncx_toc.push(p)
+  }
+  let mut toc_source = "none"
+  if nav_toc.length() > 0 {
+    toc_source = "nav"
+  } else if ncx_toc.length() > 0 {
+    toc_source = "ncx"
+  } else {
+    // 两者都没有目录项：看有没有「无名 / 非 toc 的 nav」可以降级使用。
+    let mut fallback : Array[NavPoint] = []
+    for s in nav_sections {
+      if s.points.length() > 0 {
+        fallback = s.points
+        break
+      }
+    }
+    if fallback.length() > 0 {
+      push_warning(
+        all_warnings, "nav 文档没有 epub:type=toc 且无可用 NCX，退回第一个 nav 元素",
+      )
+      for p in fallback {
+        nav_toc.push(p)
+      }
+      toc_source = "nav"
+    }
   }
   if nav_toc.length() == 0 && ncx_toc.length() == 0 {
     push_warning(
       all_warnings, "既无 nav 也无 NCX，目录树为空（正文仍可阅读）",
     )
   }
-  // --- 5. 加密声明 ---
+  // --- 6. 加密声明 ---
   let enc = detect_encryption(a, container_info.opf_path)
-  if enc.encrypted {
+  // 字体混淆不是内容加密（A9）：正文可读，但字形可能错乱，同样要让用户知道。
+  if enc.encrypted || enc.entries.length() > 0 {
     push_warning(all_warnings, enc.message)
   }
-  // --- 6. mimetype 一致性（规范硬性要求，读取侧只告警） ---
+  // --- 7. mimetype 一致性（规范硬性要求，读取侧只告警） ---
   if !@container.has(a, "mimetype") {
     push_warning(all_warnings, "归档缺少 mimetype 条目")
   } else if !@container.mimetype_is_first(a) {
@@ -160,10 +199,22 @@ pub fn open_with(
     guide: opf.guide,
     nav_toc,
     ncx_toc,
+    nav_sections,
+    ncx_sections,
+    nav_source_path,
+    ncx_source_path,
+    toc_source,
     encryption: enc,
     warnings: all_warnings,
     archive: a,
   })
+}
+
+///|
+/// 包版本是否 EPUB 3（`3.0` / `3.1` …）。
+fn is_epub3_package(v : String) -> Bool {
+  let t = @util.trim(v)
+  t.length() > 0 && @util.starts_with(t, "3")
 }
 
 ///|

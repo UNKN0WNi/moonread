@@ -64,10 +64,9 @@ test "8 种动作类型被支持，未知类型报错带规则 id" {
 }
 
 ///|
-/// 注意：当前 load_rules **不校验重复 id**（id 可省略，缺省用 `$.rules[i]`）。
-/// examples/rules.json 的注释声称"重复 id 会被拒绝"与实现不符，属另一处待修；
-/// 这里只钉住已实现的行为：空 selector 被拒绝、id 可省略。
-test "非法 selector 被拒绝，id 可省略" {
+/// `id` 可省略（缺省用 `$.rules[i]`），但**显式重复必须拒绝**：
+/// id 是命中统计与调试输出的键，重复会让两条规则的计数合并（U6）。
+test "非法 selector 被拒绝，id 可省略但不可重复" {
   match
     @rules.load_rules(
       "{\"version\":1,\"rules\":[{\"id\":\"s\",\"match\":{\"selector\":\"\"},\"action\":{\"type\":\"hide\"}}]}",
@@ -81,6 +80,30 @@ test "非法 selector 被拒绝，id 可省略" {
     ) {
     Ok(_) => assert_true(true, msg="省略 id 可加载")
     Err(_) => panic()
+  }
+  match
+    @rules.load_rules(
+      "{\"version\":1,\"rules\":[" +
+      "{\"id\":\"dup\",\"match\":{\"selector\":\"p\"},\"action\":{\"type\":\"hide\"}}," +
+      "{\"id\":\"dup\",\"match\":{\"selector\":\"div\"},\"action\":{\"type\":\"hide\"}}]}",
+    ) {
+    Ok(set) =>
+      fail(
+        "重复 id 应被拒绝，实际加载了 " +
+        set.rules.length().to_string() +
+        " 条",
+      )
+    Err(e) =>
+      if !@util.contains(e, "重复") || !@util.contains(e, "dup") {
+        fail("错误信息应指出重复的 id，实际：" + e)
+      }
+  }
+  match
+    @rules.load_rules(
+      "{\"version\":1,\"rules\":[{\"id\":\"  \",\"match\":{\"selector\":\"p\"},\"action\":{\"type\":\"hide\"}}]}",
+    ) {
+    Ok(_) => fail("空字符串 id 应被拒绝")
+    Err(_) => ()
   }
 }
 
@@ -137,7 +160,10 @@ test "rule_matches 区分命中与 text_regex 过滤" {
   }
   let mut hit = 0
   for p in paras {
-    if @rules.rule_matches(set.rules[0], [d, p]) {
+    if @rules.rule_matches(set.rules[0], [
+        @rules.NodePos::{ el: d, index: 0, siblings: 1, },
+        @rules.NodePos::{ el: p, index: 0, siblings: 1, },
+      ]) {
       hit = hit + 1
     }
   }
@@ -272,4 +298,182 @@ test "fired_count / unfired_rules 反映命中情况" {
   let unfired = @rules.unfired_rules(set, ap.effects)
   assert_true(count(unfired) == 1, msg="1 条未命中")
   assert_true(unfired[0] == "no", msg="未命中的是 no")
+}
+
+// ---------- U1：选择器子集 ----------
+
+///|
+/// U1：`[role=note]`、`*`、含空格的引号属性值都必须能加载。
+test "U1 属性选择器、通配符与含空格的引号值都能解析" {
+  for
+    sel in [
+      "[role=note]", "*", "[role=\"a b\"]", "*[role=note]", "div > *", "p [role=note]",
+      "[data-x='a b'] > span",
+    ] {
+    match @rules.parse_selector(sel) {
+      Ok(_) => ()
+      Err(_) => panic()
+    }
+  }
+  // 通配符必须真的命中任意元素。
+  match @rules.parse_selector("*") {
+    Err(_) => panic()
+    Ok(s) => {
+      let d = doc("<html><body><p>x</p></body></html>")
+      let rule = @rules.Rule::{
+        id: "r",
+        match_: @rules.RuleMatch::{
+          selector: [s],
+          text_regex: "",
+          has_text_regex: false,
+        },
+        action: @rules.Hide,
+      }
+      assert_true(
+        @rules.rule_matches(rule, [
+          @rules.NodePos::{ el: d, index: 0, siblings: 1, },
+        ]),
+        msg="* 应命中根元素",
+      )
+    }
+  }
+}
+
+///|
+/// U1：尾部与重复的组合符必须报错，不能静默吞掉。
+test "U1 尾部或重复的组合符被拒绝" {
+  for bad in ["p >", "> p", "p >> q", "p > > q", "p >"] {
+    match @rules.parse_selector(bad) {
+      Ok(_) => panic()
+      Err(_) => ()
+    }
+  }
+  // 合法的组合符仍然可用。
+  match @rules.parse_selector("div > p") {
+    Ok(_) => ()
+    Err(_) => panic()
+  }
+}
+
+// ---------- U2：位置伪类 ----------
+
+///|
+/// U2：两个内容完全相同的兄弟 `p`，`:first-child` 只命中第一个，
+/// `:last-child` 只命中第二个，`:root` 能命中根元素。
+test "U2 :first-child / :last-child 按真实兄弟位置判定" {
+  let d = doc("<html><body><p>同文</p><p>同文</p></body></html>")
+  let body = match @xml.find_descendant(d, "body") {
+    None => panic()
+    Some(b) => b
+  }
+  let kids = @xml.child_elements(body)
+  assert_true(kids.length() == 2, msg="两个 p")
+  let first = rules(
+    "{\"version\":1,\"rules\":[{\"id\":\"f\",\"match\":{\"selector\":\"p:first-child\"},\"action\":{\"type\":\"hide\"}}]}",
+  )
+  let last = rules(
+    "{\"version\":1,\"rules\":[{\"id\":\"l\",\"match\":{\"selector\":\"p:last-child\"},\"action\":{\"type\":\"hide\"}}]}",
+  )
+  let root = rules(
+    "{\"version\":1,\"rules\":[{\"id\":\"r\",\"match\":{\"selector\":\":root\"},\"action\":{\"type\":\"annotate\",\"label\":\"根\"}}]}",
+  )
+  let stack0 = [
+    @rules.NodePos::{ el: d, index: 0, siblings: 1, },
+    @rules.NodePos::{ el: body, index: 0, siblings: 1, },
+    @rules.NodePos::{ el: kids[0], index: 0, siblings: 2, },
+  ]
+  let stack1 = [
+    @rules.NodePos::{ el: d, index: 0, siblings: 1, },
+    @rules.NodePos::{ el: body, index: 0, siblings: 1, },
+    @rules.NodePos::{ el: kids[1], index: 1, siblings: 2, },
+  ]
+  assert_true(
+    @rules.rule_matches(first.rules[0], stack0),
+    msg="first-child 命中第一个",
+  )
+  assert_true(
+    !@rules.rule_matches(first.rules[0], stack1),
+    msg="first-child 不命中第二个（旧实现两个都命中）",
+  )
+  assert_true(
+    @rules.rule_matches(last.rules[0], stack1),
+    msg="last-child 命中第二个",
+  )
+  assert_true(
+    !@rules.rule_matches(last.rules[0], stack0),
+    msg="last-child 不命中第一个（旧实现两个都不命中）",
+  )
+  // `:root` 规则必须真的触发。
+  let applied = @rules.apply_rules(d, root)
+  assert_true(
+    @rules.fired_count(applied.effects, "r") == 1,
+    msg=":root 应命中一次",
+  )
+}
+
+// ---------- U3：顺序可见 ----------
+
+///|
+/// U3：第一条把 A 改成 B，第二条删除含 B 的段落，B 必须被删掉。
+test "U3 后一条规则看到前一条的改写结果" {
+  let d = doc("<html><body><p>A</p><p>Other</p></body></html>")
+  let set = rules(
+    "{\"version\":1,\"rules\":[" +
+    "{\"id\":\"swap\",\"match\":{\"selector\":\"p\"},\"action\":{\"type\":\"replace_text\",\"find\":\"A\",\"replace\":\"B\"}}," +
+    "{\"id\":\"kill\",\"match\":{\"selector\":\"p\",\"text_regex\":\"B\"},\"action\":{\"type\":\"remove\"}}" +
+    "]}",
+  )
+  let applied = @rules.apply_rules(d, set)
+  assert_true(
+    @rules.fired_count(applied.effects, "swap") == 2,
+    msg="替换规则应命中两段",
+  )
+  assert_true(
+    @rules.fired_count(applied.effects, "kill") == 1,
+    msg="删除规则应看到改写后的 B，命中数：" +
+      @rules.fired_count(applied.effects, "kill").to_string(),
+  )
+  let text = @xml.text_content(applied.doc)
+  assert_true(
+    !@util.contains(text, "B"),
+    msg="B 所在段落应被删除：" + text,
+  )
+  assert_true(@util.contains(text, "Other"), msg="Other 应保留：" + text)
+}
+
+// ---------- U4：目标稳定 ----------
+
+///|
+/// U4：先删除前面的广告段，再要求 Target 后断页——断页必须仍落在 Target 上。
+test "U4 删除前序兄弟后断页仍落在目标段落" {
+  let d = doc(
+    "<html><body><p>广告</p><p>Target</p><p>Other</p></body></html>",
+  )
+  let set = rules(
+    "{\"version\":1,\"rules\":[" +
+    "{\"id\":\"ad\",\"match\":{\"selector\":\"p\",\"text_regex\":\"广告\"},\"action\":{\"type\":\"remove\"}}," +
+    "{\"id\":\"brk\",\"match\":{\"selector\":\"p\",\"text_regex\":\"Target\"},\"action\":{\"type\":\"page_break_after\"}}" +
+    "]}",
+  )
+  let applied = @rules.apply_rules(d, set)
+  let body = match @xml.find_descendant(applied.doc, "body") {
+    None => panic()
+    Some(b) => b
+  }
+  let kids = @xml.child_elements(body)
+  assert_true(kids.length() == 2, msg="广告已删除，剩两段")
+  // 最终树里 Target 是 body[0]/p[0]，断页必须记在它身上。
+  assert_true(
+    applied.effects.breaks_after.length() == 1,
+    msg="一条断页意图",
+  )
+  assert_true(
+    applied.effects.breaks_after[0] == "body[0]/p[0]",
+    msg="断页应落在 Target 的最终路径，实际 " +
+      applied.effects.breaks_after[0],
+  )
+  assert_true(
+    @xml.text_content(kids[0]) == "Target",
+    msg="剩余首段是 Target",
+  )
 }

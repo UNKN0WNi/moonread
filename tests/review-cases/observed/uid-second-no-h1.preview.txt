@@ -1,0 +1,14 @@
+{
+  "title": "Independent",
+  "author": "",
+  "chapters": [
+    {
+      "title": "第 1 章",
+      "paras": [
+        "Example"
+      ]
+    }
+  ],
+  "toc": [],
+  "body_char_count": 7
+}

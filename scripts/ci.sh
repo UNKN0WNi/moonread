@@ -31,6 +31,12 @@ python3 tools/validate_json.py
 step "语料 manifest 自检与内核对账"
 python3 tools/corpus_check.py --require-manifest --require-probe
 
+step "语料合法性（EPUBCheck，需要 Java 11+ 与 epubcheck 5.3.0）"
+# 没装检查器时这一步打印 SKIP 并以 0 退出（不带 --require），装了就必须过：
+#   EPUBCHECK_JAR=/path/epubcheck.jar bash scripts/ci.sh
+# 标准正例必须 0 错误，故意损坏的样书必须至少 1 个错误（见 tools/epubcheck.py）。
+python3 tools/epubcheck.py
+
 step "形式化证明"
 bash scripts/prove.sh
 

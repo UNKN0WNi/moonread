@@ -34,12 +34,18 @@ CONTAINER = """<?xml version="1.0" encoding="UTF-8"?>
 """
 
 
-def chapter_xhtml(title: str) -> str:
+def chapter_xhtml(title: str, with_css: bool = True) -> str:
+    # 没有 CSS 的书不能引用不存在的样式表：EPUBCheck 会报 RSC-007（T1）。
+    link = (
+        '<link rel="stylesheet" type="text/css" href="style.css"/>\n'
+        if with_css
+        else ""
+    )
     return (
         '<?xml version="1.0" encoding="utf-8"?>\n'
         '<html xmlns="http://www.w3.org/1999/xhtml" xml:lang="zh">\n'
         "<head><title>{t}</title>\n"
-        '<link rel="stylesheet" type="text/css" href="style.css"/>\n'
+        + link +
         "</head>\n"
         "<body>\n"
         "<h1>{t}</h1>\n"
@@ -64,14 +70,20 @@ def opf(title, creator, lang, chapters, epub3, with_nav, with_ncx, with_css,
     lines = ['<?xml version="1.0" encoding="utf-8"?>']
     if internal_entities:
         # EPUB 3.3 合法：DOCTYPE 内部子集声明内部实体（非外部实体）。
+        # 标题实体由**声明之间**的参数实体声明：XML 1.0 §2.8 只禁止参数实体
+        # 引用出现在标记声明**内部**，DeclSep 位置合法（EPUBCheck 全绿）。
+        # `%book.defs;` 按 §4.4.8 包含后，`&book.title;` 才能解析出书名。
         lines += [
             '<!DOCTYPE package [',
-            f'  <!ENTITY book.title "{title}">',
             f'  <!ENTITY book.lang "{lang}">',
+            f'  <!ENTITY % book.defs "<!ENTITY book.title \'{title}\'>">',
+            '  %book.defs;',
             ']>',
         ]
     if variant == "param-entity":
-        # 案例 E：合法内部参数实体只在实体值内展开，构造后续实体声明。
+        # 案例 E3（非良构输入的恢复样例）：实体声明内引用参数实体违反
+        # XML 1.0 §2.8 WFC「PEs in Internal Subset」。strict 必须拒绝；
+        # 夹具用于验证 open() 降级到 lenient 后标题仍不丢失且带告警。
         lines += [
             '<!DOCTYPE package [',
             '  <!ENTITY % book.name "月亮与六便士">',
@@ -126,7 +138,9 @@ def opf(title, creator, lang, chapters, epub3, with_nav, with_ncx, with_css,
         lines += [
             '    <dc:publisher>P1</dc:publisher><dc:publisher>P2</dc:publisher>',
             '    <dc:description>D1</dc:description><dc:description>D2</dc:description>',
-            '    <dc:date>2026-01-01</dc:date><dc:date>2026-02-02</dc:date>',
+            # EPUB 3.3 的 dc:date 是 0..1（可重复的是 publisher/description/source 等）。
+            # 旧夹具放两个 date，EPUBCheck 报重复，且内核的行为也不是本节要测的（T1）。
+            '    <dc:date>2026-01-01</dc:date>',
             '    <dc:source>S1</dc:source><dc:source>S2</dc:source>',
             '    <dc:type>Text</dc:type><dc:coverage>World</dc:coverage>',
             '    <dc:relation>R</dc:relation><dc:format>application/xhtml+xml</dc:format>',
@@ -160,8 +174,10 @@ def opf(title, creator, lang, chapters, epub3, with_nav, with_ncx, with_css,
             '    <item id="cover-img" href="cover.png" media-type="image/png" properties="cover-image"/>'
         )
     if variant == "fallback":
+        # 旧夹具把 "JPEG-BYTES-PLACEHOLDER" 当 image/jpeg 声明，EPUBCheck 报
+        # 图片内容非法（T1）。换成真实 1x1 PNG，fallback 链的语义不变。
         lines.append(
-            '    <item id="foreign" href="foreign.jpg" media-type="image/jpeg" fallback="ch1"/>'
+            '    <item id="foreign" href="foreign.png" media-type="image/png" fallback="ch1"/>'
         )
     if variant == "svg":
         lines.append(
@@ -175,9 +191,10 @@ def opf(title, creator, lang, chapters, epub3, with_nav, with_ncx, with_css,
         lines.append(
             '    <item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>'
         )
-    lines += ["  </manifest>", "  <spine>"]
-    if with_ncx:
-        lines.append('    <itemref idref="ncx" linear="no"/>')
+    # spine@toc 指向 NCX 是 EPUB 2 的硬性要求；NCX 本身**不能**放进 spine
+    # （spine 只收内容文档）。旧夹具两样都做错，EPUBCheck 直接报错（T1）。
+    spine_attr = ' toc="ncx"' if with_ncx else ""
+    lines += ["  </manifest>", f"  <spine{spine_attr}>"]
     for cid, _t in chapters:
         lines.append(f'    <itemref idref="{cid}"/>')
     if variant == "fallback":
@@ -201,11 +218,13 @@ def nav_xhtml(chapters, rich_metadata=False, variant=""):
         else:
             ns_decl = ' xmlns:epub="http://www.idpf.org/2007/ops"'
             p = "epub"
+        # 只保留**一个** nav 同时承担 toc 与 landmarks 两个角色（EPUB 3.3 允许一个
+        # nav 带多个 epub:type token，但 landmarks 不许出现两份）。旧夹具另外还写了
+        # 一个独立的 landmarks nav，EPUBCheck 报重复（T1）。
         return (
             '<?xml version="1.0" encoding="utf-8"?>\n'
             f'<html xmlns="http://www.w3.org/1999/xhtml"{ns_decl}>\n'
             "<head><title>目录</title></head><body>\n"
-            f'<nav {p}:type="landmarks"><ol><li><a href="ch1.xhtml">地标项</a></li></ol></nav>\n'
             f'<nav {p}:type="toc landmarks"><h1>目录</h1><ol>\n'
             + items
             + "\n</ol></nav>\n</body></html>\n"
@@ -260,6 +279,33 @@ PNG_1PX = bytes.fromhex(
     "0000000049454e44ae426082"
 )
 
+# 故意非法的语料：它们服务于「读取侧容错」的测试，**不是**标准正例。
+# 声明在这里，`tools/epubcheck.py` 才能区分「该报错的报错了吗」与「该干净的干净吗」。
+DELIBERATELY_INVALID = {
+    "malformed-opf": "OPF 不是良构 XML：验证降级后仍能读到章节",
+    "semantic-param-entity": "实体声明内引用参数实体，违反 XML 1.0 §2.8 的 WFC：验证 lenient 恢复",
+    "mimetype-last": "mimetype 不在首位，违反 OCF 要求：验证读取侧容忍",
+    "no-container": "缺 META-INF/container.xml：验证清晰报错而不是 panic",
+    "broken-idref": "spine 指向不存在的 manifest 项：验证不崩溃",
+    "encrypted": "自造的 encryption.xml（非标准 xenc 元素）：只验证 DRM 检测路径",
+    "zero-chapters": "spine 为空：验证 0 章仍可打开",
+    "no-nav": "EPUB 3 缺 nav 文档：验证回退到 spine 顺序",
+    "missing-creator-lang": "缺 dc:creator / dc:language：验证元数据缺失不 panic",
+    "entity-title": "OPF 带 DOCTYPE，EPUB 3 禁止：验证内部实体解码",
+    "internal-entities": "OPF 带 DOCTYPE（EPUB 3 禁止）：验证合法 XML 1.0 的内部实体解析",
+}
+
+
+def check_for(name: str) -> dict:
+    """给 manifest 用的 EPUBCheck 期望。
+
+    `valid`：必须 0 错误；`invalid`：必须至少 1 个错误，且理由写在 reason 里。
+    `codes` 由 `tools/epubcheck.py --update-codes` 回填，用于钉住具体错误码。
+    """
+    if name in DELIBERATELY_INVALID:
+        return {"expect": "invalid", "reason": DELIBERATELY_INVALID[name], "codes": []}
+    return {"expect": "valid"}
+
 
 def specs():
     """与 src/epub/fixture.mbt::all_fixtures() 一一对应。"""
@@ -310,6 +356,19 @@ def specs():
     return out
 
 
+# 固定条目时间戳：同一份输入必须产出**逐字节相同**的 .epub，
+# 否则每次重新生成都会在 git 里显示为改动，评审无法判断「内容真的变了」。
+FIXED_DATE = (2026, 1, 1, 0, 0, 0)
+
+
+def _put(z: zipfile.ZipFile, name: str, data, *, stored=False):
+    info = zipfile.ZipInfo(name, date_time=FIXED_DATE)
+    info.compress_type = zipfile.ZIP_STORED if stored else zipfile.ZIP_DEFLATED
+    if isinstance(data, str):
+        data = data.encode("utf-8")
+    z.writestr(info, data)
+
+
 def write_epub(path: Path, name: str, s, *, omit_container=False, mimetype_last=False,
                malformed=False, encrypted=False):
     title = s["title"]
@@ -322,11 +381,12 @@ def write_epub(path: Path, name: str, s, *, omit_container=False, mimetype_last=
     path.parent.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(path, "w") as z:
         if not mimetype_last:
-            z.writestr("mimetype", "application/epub+zip", compress_type=zipfile.ZIP_STORED)
+            _put(z, "mimetype", "application/epub+zip", stored=True)
         if not omit_container:
-            z.writestr("META-INF/container.xml", CONTAINER)
+            _put(z, "META-INF/container.xml", CONTAINER)
         if encrypted:
-            z.writestr(
+            _put(
+                z,
                 "META-INF/encryption.xml",
                 '<?xml version="1.0" encoding="utf-8"?>\n'
                 '<encryption xmlns="https://www.w3.org/2001/04/xmlenc#"\n'
@@ -336,28 +396,29 @@ def write_epub(path: Path, name: str, s, *, omit_container=False, mimetype_last=
                 '    <EncryptionMethod Algorithm="http://www.w3.org/2001/04/xmlenc#rsa-oaep-mgf1p"/>\n'
                 "  </EncryptedModule>\n</encryption>\n",
             )
-        z.writestr("OEBPS/content.opf", opf_body)
+        _put(z, "OEBPS/content.opf", opf_body)
         if s["with_nav"] and not malformed:
-            z.writestr(
+            _put(
+                z,
                 "OEBPS/nav.xhtml",
                 nav_xhtml(chapters, s.get("rich_metadata", False), s.get("variant", "")),
             )
         if s["with_ncx"] and not malformed:
-            z.writestr("OEBPS/toc.ncx", ncx_xml(title, chapters))
+            _put(z, "OEBPS/toc.ncx", ncx_xml(title, chapters))
         for cid, t in chapters:
-            z.writestr(f"OEBPS/{cid}.xhtml", chapter_xhtml(t))
+            _put(z, f"OEBPS/{cid}.xhtml", chapter_xhtml(t, s["with_css"]))
         if s["with_css"]:
-            z.writestr("OEBPS/style.css", CSS)
+            _put(z, "OEBPS/style.css", CSS)
         if s["with_cover"] or s.get("variant") == "cover-legacy":
-            z.writestr("OEBPS/cover.png", PNG_1PX)
+            _put(z, "OEBPS/cover.png", PNG_1PX)
         if s.get("variant") == "cover-legacy":
-            z.writestr("OEBPS/other.png", PNG_1PX)
+            _put(z, "OEBPS/other.png", PNG_1PX)
         if s.get("variant") == "fallback":
-            z.writestr("OEBPS/foreign.jpg", "JPEG-BYTES-PLACEHOLDER")
+            _put(z, "OEBPS/foreign.png", PNG_1PX)
         if s.get("variant") == "svg":
-            z.writestr("OEBPS/page.svg", '<svg xmlns="http://www.w3.org/2000/svg"/>')
+            _put(z, "OEBPS/page.svg", '<svg xmlns="http://www.w3.org/2000/svg"/>')
         if mimetype_last:
-            z.writestr("mimetype", "application/epub+zip", compress_type=zipfile.ZIP_STORED)
+            _put(z, "mimetype", "application/epub+zip", stored=True)
 
 
 def expect_for(name, s):
@@ -434,6 +495,7 @@ def main() -> int:
                 "license": "Apache-2.0",
                 "source": "self-generated",
                 "expect": expect_for(name, s),
+                "check": check_for(name),
             }
         )
     (OUT.parent / "manifest.json").write_text(

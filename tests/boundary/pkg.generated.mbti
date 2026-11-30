@@ -1,0 +1,45 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "moonread/moonread/tests/boundary"
+
+import {
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub fn duplicate_key_cases() -> Array[Case]
+
+pub fn json_int(String) -> Result[Int32?, String]
+
+pub fn json_parse(String) -> Result[Unit, String]
+
+pub fn mk_case(String, String, String) -> Case
+
+pub fn overflow_cases() -> Array[Case]
+
+pub fn progress_text(String) -> String
+
+pub fn report(Array[String]) -> String
+
+pub fn root_cases() -> Array[Case]
+
+pub fn run_accept(Array[Case], String) -> Array[String]
+
+pub fn run_reject(Array[Case], String) -> Array[String]
+
+pub fn section_cases() -> Array[Case]
+
+pub fn valid_cases() -> Array[Case]
+
+// Errors
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) struct Case {
+  text : String
+  needle : String
+  what : String
+}
+
+// Type aliases
+
+// Traits

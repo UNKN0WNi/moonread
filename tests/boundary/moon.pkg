@@ -1,0 +1,11 @@
+// 跨包边界用例（U6）：把同一批「严格 JSON」输入同时喂给配置、规则、
+// 进度与书签四套读取入口，确保它们对同一份文本给出一致结论。
+//
+// 用例表放在普通源文件里、断言放在 `_test.mbt` 里：`tests/boundary` 本身
+// 只是一个测试支撑包，四个被测包都在这里被真正引用一次。
+import {
+  "moonread/moonread/src/config",
+  "moonread/moonread/src/rules",
+  "moonread/moonread/src/bookmark",
+  "moonread/moonread/src/jsonio",
+}

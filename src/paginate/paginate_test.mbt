@@ -536,3 +536,165 @@ test "超高不可拆块被检出，普通标题不误报" {
     msg="独占页例外仍成立",
   )
 }
+
+///|
+/// R6：切点必须同时满足两侧约束；没有合法切点时整块换页。
+///
+/// 旧实现把条件写成「rem > orphan_min」，剩余行数**正好等于**阈值时
+/// 两个条件同时失效：2 行段落在前页只剩 1 行时被切成 1+1，
+/// 前一页违反 orphans、后一页违反 widows。
+test "R6 剩余行数正好等于阈值时不得切成 1+1" {
+  let p = page_limit(10.0)
+  // 前段 9 行 + 后段 2 行：页高 10 行。切成 1+1 两侧都违反，应整段换页。
+  let blocks = [
+    @paginate.text_block("a", 9, 1.0),
+    @paginate.text_block("b", 2, 1.0),
+  ]
+  let r = @paginate.paginate(blocks, p)
+  assert_true(@paginate.page_count(r) == 2, msg="两页")
+  assert_true(
+    @paginate.approx_eq(r.pages[0].used, 9.0),
+    msg="第一页只放前段 9 行，实际 " + r.pages[0].used.to_string(),
+  )
+  assert_true(
+    @paginate.approx_eq(r.pages[1].used, 2.0),
+    msg="第二页整段 2 行，实际 " + r.pages[1].used.to_string(),
+  )
+  for f in r.pages[0].fragments {
+    assert_true(f.block_id == "a", msg="第一页不应出现 b 的碎片")
+  }
+  all_pass("R6-9+2", blocks, p)
+}
+
+///|
+/// R6 第二例：前页已有 8 行，3 行段落同样不能切成 2+1（后页只有 1 行）。
+test "R6 三行段落在前页 8 行时整段换页" {
+  let p = page_limit(10.0)
+  let blocks = [
+    @paginate.text_block("a", 8, 1.0),
+    @paginate.text_block("b", 3, 1.0),
+  ]
+  let r = @paginate.paginate(blocks, p)
+  assert_true(@paginate.page_count(r) == 2, msg="两页")
+  assert_true(
+    @paginate.approx_eq(r.pages[0].used, 8.0),
+    msg="第一页 8 行，实际 " + r.pages[0].used.to_string(),
+  )
+  assert_true(
+    @paginate.approx_eq(r.pages[1].used, 3.0),
+    msg="第二页 3 行，实际 " + r.pages[1].used.to_string(),
+  )
+  all_pass("R6-8+3", blocks, p)
+}
+
+///|
+/// R6 边界：整块比一整页还高时无法整体换页，只能切，但切点仍要满足约束。
+test "R6 超页高的块仍按最紧的合法切点拆分" {
+  let p = page_limit(4.0)
+  let blocks = [@paginate.text_block("a", 9, 1.0)]
+  let r = @paginate.paginate(blocks, p)
+  assert_true(@paginate.page_count(r) == 3, msg="9 行 / 每页 4 行 => 3 页")
+  assert_true(@paginate.approx_eq(r.pages[0].used, 4.0), msg="首屏满页")
+  // 第二屏只剩 5 行：切 4 会留 1 行（< widows），只能切 3 → 3 + 2
+  assert_true(
+    @paginate.approx_eq(r.pages[1].used, 3.0),
+    msg="次屏 3 行，实际 " + r.pages[1].used.to_string(),
+  )
+  assert_true(@paginate.approx_eq(r.pages[2].used, 2.0), msg="末页 2 行")
+  all_pass("R6-超页", blocks, p)
+}
+
+///|
+/// T3：把输出里的 B 换成等高的 A，旧校验（只比总高度）仍返回 true。
+/// 现在必须被「有序覆盖」判定拦住。
+test "T3 等高块被替换时不变式必须失败" {
+  let p = page_limit(10.0)
+  let blocks = [
+    @paginate.text_block("a", 3, 1.0),
+    @paginate.text_block("b", 3, 1.0),
+  ]
+  let good = @paginate.paginate(blocks, p)
+  assert_true(
+    @paginate.invariant_no_content_loss(blocks, good),
+    msg="正常输出应通过",
+  )
+  // 伪造：第二个碎片改成 a（等高，总高度不变）。
+  let forged = @paginate.Paginated::{
+    pages: [
+      @paginate.Page::{
+        index: 0,
+        used: good.pages[0].used,
+        fragments: [
+          @paginate.PlacedFragment::{
+            block_id: "a",
+            kind: @paginate.text_block("x", 1, 1.0).kind,
+            y: 0.0,
+            height: 3.0,
+            continues: false,
+            is_continuation: false,
+            seq: 0,
+          },
+          @paginate.PlacedFragment::{
+            block_id: "a",
+            kind: @paginate.text_block("x", 1, 1.0).kind,
+            y: 3.0,
+            height: 3.0,
+            continues: false,
+            is_continuation: false,
+            seq: 1,
+          },
+        ],
+      },
+    ],
+    error: "",
+  }
+  assert_true(
+    !@paginate.invariant_no_content_loss(blocks, forged),
+    msg="等高替换必须被发现",
+  )
+}
+
+///|
+/// T3：碎片 `y` 不连续（重叠或留缝）时「单调」必须失败。
+test "T3 页内几何不自洽时单调不变式失败" {
+  let p = page_limit(10.0)
+  let blocks = [
+    @paginate.text_block("a", 3, 1.0),
+    @paginate.text_block("b", 3, 1.0),
+  ]
+  let good = @paginate.paginate(blocks, p)
+  assert_true(@paginate.invariant_monotonic(good), msg="正常输出通过")
+  let forged = @paginate.Paginated::{
+    pages: [
+      @paginate.Page::{
+        index: 0,
+        used: 6.0,
+        fragments: [
+          @paginate.PlacedFragment::{
+            block_id: "a",
+            kind: @paginate.text_block("x", 1, 1.0).kind,
+            y: 0.0,
+            height: 3.0,
+            continues: false,
+            is_continuation: false,
+            seq: 0,
+          },
+          @paginate.PlacedFragment::{
+            block_id: "b",
+            kind: @paginate.text_block("x", 1, 1.0).kind,
+            y: 5.0,
+            height: 3.0,
+            continues: false,
+            is_continuation: false,
+            seq: 1,
+          },
+        ],
+      },
+    ],
+    error: "",
+  }
+  assert_true(
+    !@paginate.invariant_monotonic(forged),
+    msg="y 不连续必须被发现",
+  )
+}

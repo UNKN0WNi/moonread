@@ -27,6 +27,19 @@ fn lenient_err_text(text : String) -> String {
 }
 
 ///|
+fn doc_ok_lenient(text : String) -> Bool {
+  match @xml.parse_document_lenient(text) {
+    Ok(_) => true
+    Err(_) => false
+  }
+}
+
+///|
+fn doc_err_text_lenient(text : String) -> String {
+  lenient_err_text(text)
+}
+
+///|
 fn first_child_tag(text : String) -> String {
   match @xml.parse_document(text) {
     Ok(el) => el.tag
@@ -174,7 +187,16 @@ test "命名空间前缀处理" {
   assert_true(@xml.local_name("dc:title") == "title", msg="local_name")
   assert_true(@xml.local_name("title") == "title", msg="无前缀")
   assert_true(@xml.local_name("xmlns:epub") == "epub", msg="xmlns 前缀")
-  match @xml.parse_document("<a><dc:title>T</dc:title></a>") {
+  // 未绑定前缀按 XML Namespaces 是**非良构**的：strict 必须报告，
+  // 宽松入口才把 `dc:title` 当历史语料按 local name 匹配（X8）。
+  assert_true(
+    doc_err_text("<a><dc:title>T</dc:title></a>").contains(
+      "未绑定的命名空间前缀",
+    ),
+    msg="strict 应拒绝未绑定前缀：" +
+      doc_err_text("<a><dc:title>T</dc:title></a>"),
+  )
+  match @xml.parse_document_lenient("<a><dc:title>T</dc:title></a>") {
     Err(_) => panic()
     Ok(root) =>
       match @xml.find_child(root, "title") {
@@ -430,7 +452,8 @@ test "片段解析入口" {
 ///|
 test "辅助函数与属性内实体" {
   assert_true(
-    first_child_tag("<opf:package a=\"1\"/>") == "opf:package",
+    first_child_tag("<opf:package xmlns:opf=\"urn:opf\" a=\"1\"/>") ==
+    "opf:package",
     msg="前缀保留在 tag",
   )
   assert_true(attr_of("<a href=\"x\"/>", "href") == "x", msg="attr_of")
@@ -552,33 +575,273 @@ test "DOCTYPE 外部参数实体与循环引用被拒绝" {
 }
 
 ///|
-/// 合法内部参数实体（EPUB 3.3 未禁止）：`<!ENTITY % name "value">`
-/// 应被接受，其值在内部子集里按 `%name;` 展开，用于构造后续一般实体。
-/// 这是「明确标准兼容终点」的核心回归。
-test "合法内部参数实体声明按语义展开" {
+/// XML 1.0 §2.8 良构约束「PEs in Internal Subset」：内部 DTD 子集中，参数实体
+/// 引用不得出现在标记声明内部。实体声明也是标记声明，所以
+/// `<!ENTITY t "…%p;">` 是**非良构输入**，不是合法输入：
+/// strict 必须报告；lenient 作为脏输入恢复，在实体值内按语义展开。
+test "实体声明内的参数实体引用：strict 报错，lenient 展开" {
   let xml = @util.join_nl([
     "<!DOCTYPE a [", "  <!ENTITY % book.title \"月亮与六便士\">", "  <!ENTITY title \"书名：%book.title;\">",
     "]>", "<a>&title;</a>",
   ])
-  match @xml.parse_document(xml) {
+  let err = doc_err_text(xml)
+  assert_true(
+    err.contains("PEs in Internal Subset"),
+    msg="strict 应报告 WFC：" + err,
+  )
+  match @xml.parse_document_lenient(xml) {
     Err(_) => panic()
     Ok(root) =>
       assert_true(
         @xml.text_content(root) == "书名：月亮与六便士",
-        msg="参数实体展开结果：" + @xml.text_content(root),
+        msg="lenient 恢复后的展开结果：" + @xml.text_content(root),
       )
   }
+  // 参数实体的值同样是标记声明内部：参数实体引用另一个参数实体也一样非良构。
+  let pe_to_pe = "<!DOCTYPE a [<!ENTITY % p \"x\"><!ENTITY % q \"%p;y\">]><a/>"
+  assert_true(
+    doc_err_text(pe_to_pe).contains("PEs in Internal Subset"),
+    msg="参数实体值内的参数实体引用 strict 也应报错：" +
+      doc_err_text(pe_to_pe),
+  )
+  assert_true(
+    doc_ok_lenient(pe_to_pe),
+    msg="lenient 应恢复：" + doc_err_text_lenient(pe_to_pe),
+  )
 }
 
 ///|
-/// 内部参数实体也可以直接出现（`%` 值不进入正文实体表），且不误伤一般实体。
-test "内部参数实体独立声明不影响文档解析" {
+/// 只有声明、没有引用的内部参数实体是良构输入（实体声明本身是标记声明），
+/// 不进入正文实体表，不影响文档解析。
+test "仅声明的内部参数实体合法且不影响文档解析" {
   let xml = @util.join_nl([
     "<!DOCTYPE a [", "  <!ENTITY % unused \"片段\">", "]>", "<a>正文</a>",
   ])
   assert_true(
     doc_ok(xml),
-    msg="含合法内部参数实体的文档应正常解析",
+    msg="仅声明的内部参数实体应正常解析：" + doc_err_text(xml),
+  )
+}
+
+///|
+/// 参数实体引用出现在标记声明之间（intSubset → DeclSep）是良构的。
+///
+/// XML 1.0 §4.4.8「Included as PE」：引用处把替换文本（前后各补一个空格）
+/// 包含进来继续读，其中的 `<!ENTITY …>` 就是后续可用的声明。所以
+/// `<!ENTITY % defs "<!ENTITY title 'Moon'>">%defs;` 之后正文里的 `&title;`
+/// 必须解析成 Moon——这与 Expat / EPUBCheck 的参考结果一致；旧实现「不读取
+/// 参数实体、留下字面 `&title;`」是错的（X3）。
+///
+/// 反过来，引用**未声明**的参数实体时，§5.1 规定其后的声明 MUST NOT 处理：
+/// strict 报未声明，lenient 保留字面。
+test "声明之间的参数实体引用被包含，其中的声明可用" {
+  let incl = @util.join_nl([
+    "<!DOCTYPE doc [", "  <!ENTITY % defs \"<!ENTITY title 'Moon'>\">", "  %defs;",
+    "]><doc>&title;</doc>",
+  ])
+  match @xml.parse_document(incl) {
+    Err(e) =>
+      assert_true(false, msg="声明之间的 PE 引用应被接受：" + e)
+    Ok(root) =>
+      assert_true(
+        @xml.text_content(root) == "Moon",
+        msg="PE 里声明的一般实体应生效：" + @xml.text_content(root),
+      )
+  }
+  // 只有引用、没有正文引用：照样良构，正文不变。
+  match
+    @xml.parse_document(
+      "<!DOCTYPE doc [<!ENTITY % d '<!ENTITY ghost \"x\">'>%d;]><doc>正文</doc>",
+    ) {
+    Err(e) =>
+      assert_true(false, msg="声明之间的 PE 引用应被接受：" + e)
+    Ok(root) =>
+      assert_true(
+        @xml.text_content(root) == "正文",
+        msg="正文不受参数实体影响：" + @xml.text_content(root),
+      )
+  }
+  // 引用未声明的参数实体：strict 报错。
+  let undeclared = "<!DOCTYPE doc [%missing;<!ENTITY later \"L\">]><doc>&later;</doc>"
+  assert_true(
+    doc_err_text(undeclared).contains("未声明的参数实体"),
+    msg="strict 应报告未声明的参数实体：" + doc_err_text(undeclared),
+  )
+}
+
+///|
+/// PITarget "xml" 是保留名：XML 声明只能是文档的第一个构成，
+/// 根元素之后、前言中段、元素内容里出现都非良构（Misc 不含 XMLDecl）。
+test "根元素之后或内容内的 XML 声明被拒绝" {
+  assert_true(
+    doc_err_text("<a/><?xml version=\"1.0\"?>").contains("XML 声明"),
+    msg="根元素之后：" + doc_err_text("<a/><?xml version=\"1.0\"?>"),
+  )
+  assert_true(
+    doc_err_text("<!-- c --><?xml version=\"1.0\"?><a/>").contains("XML 声明"),
+    msg="前言中段：" +
+      doc_err_text("<!-- c --><?xml version=\"1.0\"?><a/>"),
+  )
+  assert_true(
+    doc_err_text("<a><?xMl version=\"1.0\"?></a>").contains("'xml'"),
+    msg="元素内容内（任意大小写）：" +
+      doc_err_text("<a><?xMl version=\"1.0\"?></a>"),
+  )
+  // 普通 PI 与 xml-stylesheet 不受影响。
+  assert_true(
+    doc_ok("<?xml-stylesheet href=\"a.css\"?><a><?pi x?></a>"),
+    msg="普通 PI 应被接受：" +
+      doc_err_text("<?xml-stylesheet href=\"a.css\"?><a><?pi x?></a>"),
+  )
+}
+
+///|
+/// 标记声明必须在内部子集结束前闭合；只检查到一半的声明非良构。
+test "内部子集未闭合的标记声明 strict 报错" {
+  assert_true(
+    doc_err_text("<!DOCTYPE doc [<!ELEMENT a (]><doc/>").contains(
+      "没有闭合",
+    ),
+    msg="ELEMENT 未闭合：" +
+      doc_err_text("<!DOCTYPE doc [<!ELEMENT a (]><doc/>"),
+  )
+  assert_true(
+    doc_err_text("<!DOCTYPE doc [<!ENTITY x \"v\"]><doc/>").contains(
+      "没有闭合",
+    ),
+    msg="ENTITY 未闭合：" +
+      doc_err_text("<!DOCTYPE doc [<!ENTITY x \"v\"]><doc/>"),
+  )
+}
+
+///|
+/// WFC「PEs in Internal Subset」同样覆盖元素 / 属性表 / 记法声明。
+test "内部子集 ELEMENT 声明内的参数实体引用 strict 报错" {
+  let xml = "<!DOCTYPE doc [<!ENTITY % m \"EMPTY\"><!ELEMENT a %m;>]><doc/>"
+  let err = doc_err_text(xml)
+  assert_true(err.contains("PEs in Internal Subset"), msg="strict：" + err)
+  assert_true(
+    doc_ok_lenient(xml),
+    msg="lenient 应恢复：" + doc_err_text(xml),
+  )
+}
+
+///|
+/// 条件段只能出现在外部子集 / 外部参数实体（intSubset 不含 conditionalSect）。
+test "内部子集不允许条件段" {
+  let xml = "<!DOCTYPE doc [<![INCLUDE[ <!ELEMENT a EMPTY> ]]>]><doc/>"
+  assert_true(
+    doc_err_text(xml).contains("条件段"),
+    msg="strict：" + doc_err_text(xml),
+  )
+  assert_true(
+    doc_err_text_lenient(xml).contains("条件段"),
+    msg="lenient 也应拒绝：条件段不是内部子集的语法",
+  )
+}
+
+///|
+/// prolog 产生式：doctypedecl 至多一次，且只能出现在根元素之前。
+test "根元素之后或重复出现的 DOCTYPE 被拒绝" {
+  assert_true(
+    doc_err_text("<!DOCTYPE a><!DOCTYPE a><a/>").contains("DOCTYPE"),
+    msg="重复 DOCTYPE：" + doc_err_text("<!DOCTYPE a><!DOCTYPE a><a/>"),
+  )
+  assert_true(
+    doc_err_text("<!DOCTYPE a><a/><!DOCTYPE a>").contains("DOCTYPE"),
+    msg="根元素之后的 DOCTYPE：" +
+      doc_err_text("<!DOCTYPE a><a/><!DOCTYPE a>"),
+  )
+}
+
+///|
+/// CharData 产生式不得包含 `]]>`；strict 报告，lenient 保留。
+test "字符数据中的 ]]> strict 报错" {
+  assert_true(
+    doc_err_text("<a>x]]>y</a>").contains("]]>"),
+    msg="strict：" + doc_err_text("<a>x]]>y</a>"),
+  )
+  assert_true(
+    doc_ok_lenient("<a>x]]>y</a>"),
+    msg="lenient 应保留：" + doc_err_text_lenient("<a>x]]>y</a>"),
+  )
+}
+
+///|
+/// 注释体内不得出现 `--`（XML 1.0 §2.5）；strict 报告，lenient 保留。
+test "注释内的双连字符 strict 报错" {
+  assert_true(
+    doc_err_text("<a><!-- x -- y --></a>").contains("--"),
+    msg="strict：" + doc_err_text("<a><!-- x -- y --></a>"),
+  )
+  assert_true(
+    doc_ok_lenient("<a><!-- x -- y --></a>"),
+    msg="lenient 应保留：" + doc_err_text_lenient("<a><!-- x -- y --></a>"),
+  )
+}
+
+///|
+/// 处理指令同样是词法单位：内部子集里的 `<?pi <!ENTITY … SYSTEM …> ?>`
+/// 只是 PI 文本，参数实体引用与声明在 PI 内都不被识别。
+test "内部子集处理指令内的外部实体样例不触发禁令" {
+  let xml = @util.join_nl([
+    "<!DOCTYPE doc [", "  <?hint 示例：<!ENTITY xxe SYSTEM \"file:///etc/passwd\"> ?>",
+    "  <!ENTITY ok \"yes\">", "]>", "<doc>&ok;</doc>",
+  ])
+  match @xml.parse_document(xml) {
+    Err(e) => assert_true(false, msg="PI 不应触发外部实体禁令：" + e)
+    Ok(root) =>
+      assert_true(
+        @xml.text_content(root) == "yes",
+        msg="PI 后的实体仍被解析",
+      )
+  }
+}
+
+///|
+/// U+FEFF 签名是编码标记（XML 1.0 §4.3.3），不是文档字符；
+/// 带 BOM 的合法文档必须可解析。
+test "带 UTF-8 BOM 的文档可解析" {
+  let xml = "\u{feff}<?xml version=\"1.0\"?><a>BOM</a>"
+  match @xml.parse_document(xml) {
+    Err(e) => assert_true(false, msg="BOM 文档应可解析：" + e)
+    Ok(root) =>
+      assert_true(@xml.text_content(root) == "BOM", msg="BOM 不进入文本")
+  }
+}
+
+///|
+/// Name 产生式没有长度上限；旧实现把实体名截断在 32 字符，导致合法的长名被拒。
+test "长实体名可解析" {
+  let name = "a_very_long_internal_entity_name_used_by_real_books_0000000000"
+  let xml = "<!DOCTYPE a [<!ENTITY " + name + " \"v\">]><a>&" + name + ";</a>"
+  match @xml.parse_document(xml) {
+    Err(e) => assert_true(false, msg="长实体名应可解析：" + e)
+    Ok(root) =>
+      assert_true(
+        @xml.text_content(root) == "v",
+        msg="展开结果：" + @xml.text_content(root),
+      )
+  }
+}
+
+///|
+/// 只有属性值做空白归一化；实体替换文本里的 TAB / 换行原样保留，
+/// CRLF / CR 归一成 LF（XML 1.0 §2.11、§3.3.3）。
+test "实体值中的换行与制表符保留" {
+  let xml = "<!DOCTYPE a [<!ENTITY t \"x\ty\nz\">]><a>&t;</a>"
+  match @xml.parse_document(xml) {
+    Err(e) => assert_true(false, msg="应可解析：" + e)
+    Ok(root) =>
+      assert_true(
+        @xml.text_content(root) == "x\ty\nz",
+        msg="实体值空白：" + @xml.text_content(root),
+      )
+  }
+  assert_true(
+    doc_ok("<a k=\"x\r\ny\"/>"),
+    msg="属性值里的 CRLF 归一为单个空格：" +
+      doc_err_text("<a k=\"x\r\ny\"/>"),
   )
 }
 
@@ -744,7 +1007,13 @@ test "命名空间：大小写前缀按原样绑定，不能绕过外来识别" 
     "  <dc:title>合法</dc:title>", "  <X:title>外来</X:title>", "  <x:title>无绑定</x:title>",
     "</metadata>",
   ])
-  match @xml.parse_document(xml) {
+  // `<x:title>` 用了未绑定前缀：strict 拒绝（非良构），这里用宽松入口验证
+  // 兼容路径不会把未绑定的 x 借给 X 的绑定。
+  assert_true(
+    doc_err_text(xml).contains("未绑定的命名空间前缀"),
+    msg="strict 应拒绝未绑定前缀：" + doc_err_text(xml),
+  )
+  match @xml.parse_document_lenient(xml) {
     Err(_) => panic()
     Ok(root) => {
       let kids = @xml.child_elements(root)
@@ -805,5 +1074,298 @@ test "命名空间：未声明前缀保持 local name 兼容" {
             msg="无命名空间声明时按 local name 命中",
           )
       }
+  }
+}
+
+// ---------------- 复审 58 组：X5/X6/X7/X8/X9 回归 ----------------
+
+///|
+fn attr_or_dash(el : @xml.Element, name : String) -> String {
+  match @xml.get_attr(el, name) {
+    Some(v) => v
+    None => "<无>"
+  }
+}
+
+///|
+/// X5：内部实体的替换文本必须**作为标记重新解析**（XML 1.0 §4.4.5）。
+/// 旧实现把 `<!ENTITY e "<strong>hi</strong>">` 展开成可见字符串，
+/// 得到"strong hi"文本、DOM 零子元素。
+test "X5 实体替换文本按标记重新解析为元素" {
+  let xml = "<!DOCTYPE a [<!ENTITY e \"<strong>hi</strong>\">]><a>&e;</a>"
+  match @xml.parse_document(xml) {
+    Err(e) => assert_true(false, msg="应解析成功：" + e)
+    Ok(root) => {
+      let kids = @xml.child_elements(root)
+      assert_true(kids.length() == 1, msg="应得到 1 个元素子节点")
+      assert_true(
+        kids[0].tag == "strong",
+        msg="替换文本里的标签成为元素",
+      )
+      assert_true(
+        @xml.text_content(kids[0]) == "hi",
+        msg="元素文本：" + @xml.text_content(kids[0]),
+      )
+      assert_true(
+        @xml.text_content(root) == "hi",
+        msg="可见文本：" + @xml.text_content(root),
+      )
+    }
+  }
+}
+
+///|
+/// X5：实体值里的字面换行属于替换文本的一部分，不能提前折成空格。
+test "X5 实体替换文本保留字面换行" {
+  let xml = "<!DOCTYPE a [<!ENTITY e \"l1\nl2\">]><a>&e;</a>"
+  match @xml.parse_document(xml) {
+    Err(e) => assert_true(false, msg="应解析成功：" + e)
+    Ok(root) =>
+      assert_true(
+        @xml.text_content(root) == "l1\nl2",
+        msg="换行应保留：" + @xml.text_content(root),
+      )
+  }
+}
+
+///|
+/// X5：DTD 里的处理指令必须整段跳过。旧实现只按字面扫描 `<!ENTITY`，
+/// `<?pi <!ENTITY t "WRONG"> ?>` 里的内容会冒充声明，把 RIGHT 改成 WRONG。
+test "X5 DTD 处理指令里的字面声明不生效" {
+  let xml = @util.join_nl([
+    "<!DOCTYPE a [", "  <?pi <!ENTITY t \"WRONG\"> ?>", "  <!ENTITY t \"RIGHT\">",
+    "]><a>&t;</a>",
+  ])
+  match @xml.parse_document(xml) {
+    Err(e) => assert_true(false, msg="应解析成功：" + e)
+    Ok(root) =>
+      assert_true(
+        @xml.text_content(root) == "RIGHT",
+        msg="PI 内容不得冒充声明：" + @xml.text_content(root),
+      )
+  }
+}
+
+///|
+/// X6：XML 1.0 §2.11 行尾归一 + §3.3.3 属性值归一。
+/// 旧实现让 Windows CRLF 在属性里变成两个空格、在正文里留下 CR。
+test "X6 CRLF 行尾在正文与属性值里都归一成一个 LF / 空格" {
+  match @xml.parse_document("<a k=\"x\r\ny\">l1\r\nl2</a>") {
+    Err(e) => assert_true(false, msg="应解析成功：" + e)
+    Ok(root) => {
+      assert_true(
+        !@util.contains(@xml.text_content(root), "\r"),
+        msg="正文不应残留 CR：" + @xml.text_content(root),
+      )
+      assert_true(
+        @xml.text_content(root) == "l1\nl2",
+        msg="正文 CRLF -> 单个 LF：" + @xml.text_content(root),
+      )
+      assert_true(
+        @xml.get_attr(root, "k") == Some("x y"),
+        msg="属性 CRLF -> 单个空格：" + attr_or_dash(root, "k"),
+      )
+    }
+  }
+}
+
+///|
+/// X6：内部 ATTLIST 声明的默认属性必须出现在 DOM 上（§3.3.3）。
+test "X6 ATTLIST 默认属性出现在 DOM" {
+  let xml = "<!DOCTYPE a [<!ATTLIST a k CDATA \"dv\">]><a>x</a>"
+  match @xml.parse_document(xml) {
+    Err(e) => assert_true(false, msg="应解析成功：" + e)
+    Ok(root) =>
+      assert_true(
+        @xml.get_attr(root, "k") == Some("dv"),
+        msg="默认属性应补上：值=" + attr_or_dash(root, "k"),
+      )
+  }
+}
+
+///|
+/// X6：NMTOKENS 等非 CDATA 类型要去掉首尾空白并折叠连续空白（§3.3.3），
+/// CDATA 类型不折叠。声明值与显式值都要归一。
+test "X6 非 CDATA 属性值按类型折叠空白" {
+  let decl = "<!DOCTYPE a [<!ATTLIST a k NMTOKENS #IMPLIED c CDATA #IMPLIED>]>"
+  let given = "<a k=\" a   b \" c=\" a   b \"/>"
+  match @xml.parse_document(decl + given) {
+    Err(e) => assert_true(false, msg="应解析成功：" + e)
+    Ok(root) => {
+      assert_true(
+        @xml.get_attr(root, "k") == Some("a b"),
+        msg="NMTOKENS 归一：值=" + attr_or_dash(root, "k"),
+      )
+      assert_true(
+        @xml.get_attr(root, "c") == Some(" a   b "),
+        msg="CDATA 不折叠：值=" + attr_or_dash(root, "c"),
+      )
+    }
+  }
+}
+
+///|
+/// X7：strict 入口必须拒绝下列非良构输入（旧实现全部按成功返回）。
+test "X7 strict 拒绝非良构输入" {
+  let cases : Array[(String, String)] = [
+    ("<1a/>", "数字开头元素名"),
+    ("<a 1b=\"x\"/>", "属性名数字开头"),
+    ("< a/>", "标签后空格"),
+    ("<a b=\"1\"c=\"2\"/>", "相邻属性无空白"),
+    ("<a/><!DOCTYPE a []>", "根后 DOCTYPE"),
+    ("<a><?xml version=\"1.0\"?></a>", "正文 XML 声明"),
+    ("<a><!-- x -- y --></a>", "注释内 --"),
+    ("<a>]]></a>", "正文裸 ]]>"),
+    ("<a></ a>", "结束标签前空格"),
+  ]
+  for c in cases {
+    assert_true(!doc_ok(c.0), msg="strict 应拒绝（" + c.1 + "）：" + c.0)
+  }
+  // 控制字符：U+0001 不在 XML Char 产生式里。
+  let ctrl = @util.char_to_string(
+    match @util.codepoint_to_char(1) {
+      Some(c) => c
+      None => '?'
+    },
+  )
+  assert_true(
+    !doc_ok("<a>" + ctrl + "</a>"),
+    msg="strict 应拒绝控制字符",
+  )
+  // 越界数字引用必须报错，不能在 Int32 里回绕成合法字母。
+  assert_true(
+    !doc_ok("<a>&#xFFFFFFFFF;</a>"),
+    msg="越界数字引用应报错",
+  )
+}
+
+///|
+/// X8：命名空间良构性——未绑定前缀、重绑保留前缀、同一展开名重复属性。
+test "X8 strict 拒绝命名空间非良构用法" {
+  let cases : Array[(String, String)] = [
+    ("<p:x/>", "未绑定前缀"),
+    ("<a xmlns:xml=\"urn:x\"/>", "重绑 xml 前缀"),
+    ("<a xmlns:p=\"\" />", "空串取消前缀绑定"),
+    (
+      "<a xmlns:p=\"u\" p:k=\"1\" xmlns:q=\"u\" q:k=\"2\"/>", "展开名重复属性",
+    ),
+  ]
+  for c in cases {
+    assert_true(!doc_ok(c.0), msg="strict 应拒绝（" + c.1 + "）：" + c.0)
+    assert_true(
+      doc_ok_lenient(c.0),
+      msg="lenient 应恢复（" + c.1 + "）：" + doc_err_text(c.0),
+    )
+  }
+  // 合法绑定不受影响。
+  assert_true(
+    doc_ok("<a xmlns:p=\"u\" p:k=\"1\" p:j=\"2\"/>"),
+    msg="同前缀不同 local 不冲突：" +
+      doc_err_text("<a xmlns:p=\"u\" p:k=\"1\" p:j=\"2\"/>"),
+  )
+  assert_true(
+    doc_ok("<a xml:lang=\"zh\"/>"),
+    msg="xml 前缀隐式绑定：" + doc_err_text("<a xml:lang=\"zh\"/>"),
+  )
+}
+
+///|
+/// X9：Name 产生式没有长度上限，36 个字符的实体名不能被截断。
+test "X9 长实体名不截断" {
+  let name = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  let xml = "<!DOCTYPE a [<!ENTITY " + name + " \"V\">]><a>&" + name + ";</a>"
+  match @xml.parse_document(xml) {
+    Err(e) => assert_true(false, msg="应解析成功：" + e)
+    Ok(root) =>
+      assert_true(
+        @xml.text_content(root) == "V",
+        msg="长实体名应正常展开：" + @xml.text_content(root),
+      )
+  }
+}
+
+///|
+/// X5：处理指令要作为节点保留，宿主才能按 `<?pagebreak?>` 一类指令定位；
+/// PI 的 data 不是可见正文，不进入 text_content。
+test "X5 处理指令保留为可查询节点" {
+  match @xml.parse_document("<a><?pagebreak p12?>t</a>") {
+    Err(e) => assert_true(false, msg="应解析成功：" + e)
+    Ok(root) => {
+      let mut pi_count = 0
+      let mut pi_target = ""
+      let mut pi_data = ""
+      for c in root.children {
+        match c {
+          @xml.EPi(t, d) => {
+            pi_count = pi_count + 1
+            pi_target = t
+            pi_data = d
+          }
+          _ => ()
+        }
+      }
+      assert_true(pi_count == 1, msg="应保留 1 个 PI 节点")
+      assert_true(pi_target == "pagebreak", msg="PI target：" + pi_target)
+      assert_true(pi_data == "p12", msg="PI data：" + pi_data)
+      assert_true(
+        @xml.text_content(root) == "t",
+        msg="PI data 不算可见文本：" + @xml.text_content(root),
+      )
+    }
+  }
+}
+
+///|
+/// B14：声明 XHTML 1.1 DTD 的 EPUB 2 文档里，`&eacute;` / `&copy;` 合法。
+///
+/// 旧实现只认 5 个 XML 预定义实体，这些字符留在正文里成了字面 `&eacute;`，
+/// 而整本书是通过 EPUBCheck 的。
+test "B14 XHTML DTD 声明的命名实体解析为字符" {
+  let src = @util.join_nl([
+    "<?xml version=\"1.0\" encoding=\"utf-8\"?>", "<!DOCTYPE html PUBLIC \"-//W3C//DTD XHTML 1.1//EN\" \"http://www.w3.org/TR/xhtml11/DTD/xhtml11.dtd\">",
+    "<html xmlns=\"http://www.w3.org/1999/xhtml\"><head><title>Caf&eacute;</title></head>",
+    "<body><p>Caf&eacute; &copy; 2008 &mdash; &hellip;</p>", "<p title=\"R&eacute;sum&eacute;\">属性里同样要解码</p></body></html>",
+  ])
+  match @xml.parse_document_with(src, @xml.strict_options()) {
+    Err(_) => panic()
+    Ok(root) => {
+      let all = @xml.text_content(root)
+      assert_true(
+        @util.contains(all, "Café"),
+        msg="正文实体解码：" + all,
+      )
+      assert_true(@util.contains(all, "©"), msg="版权符号")
+      assert_true(@util.contains(all, "—"), msg="mdash")
+      assert_true(@util.contains(all, "…"), msg="hellip")
+      assert_true(
+        !@util.contains(all, "&eacute;"),
+        msg="不应留下字面实体",
+      )
+      let ps = @xml.descendants(root)
+      let mut attr_ok = false
+      for p in ps {
+        match @xml.attr_ci(p, "title") {
+          Some(v) => if @util.contains(v, "Résumé") { attr_ok = true }
+          None => ()
+        }
+      }
+      assert_true(attr_ok, msg="属性值内的命名实体同样解码")
+    }
+  }
+}
+
+///|
+/// B14 的边界：没有声明 XHTML DTD 的文档里，`&eacute;` 仍是未定义实体。
+test "B14 未声明 XHTML DTD 时仍按未定义实体处理" {
+  let src = @util.join_nl([
+    "<?xml version=\"1.0\"?>", "<html><body><p>Caf&eacute;</p></body></html>",
+  ])
+  match @xml.parse_document_with(src, @xml.strict_options()) {
+    Err(e) =>
+      assert_true(
+        @util.contains(e, "eacute") || @util.contains(e, "未定义"),
+        msg="strict 应报未定义实体：" + e,
+      )
+    Ok(_) => panic()
   }
 }

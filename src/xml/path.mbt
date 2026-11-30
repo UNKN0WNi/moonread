@@ -36,6 +36,7 @@ pub fn walk_paths(
         idx = idx + 1
       }
       EText(_) => ()
+      EPi(_, _) => ()
     }
   }
 }

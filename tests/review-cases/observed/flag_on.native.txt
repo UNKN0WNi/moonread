@@ -1,0 +1,27 @@
+== ZIP ==
+条目：7
+mimetype 首位：true
+解压总量：2247 字节
+
+== EPUB ==
+标题 = MoonRead 样例
+作者 = MOONBIT
+语言 = zh
+OPF = OEBPS/content.opf（package version 3.0）
+manifest 条目 = 4
+spine 条目 = 2
+章节数 = 2
+nav 目录项 = 2
+ncx 目录项 = 0
+加密 = 未声明加密
+告警 = 0
+
+== 目录（来源 nav，共 2 项）==
+第一章 -> OEBPS/雪.xhtml
+第二章 -> OEBPS/ch2.xhtml
+
+== 逐章分页（共 2 章）==
+1. 第一章：块 3 -> 页 1
+2. 第二章：块 3 -> 页 1
+
+验证通过：flag_on.epub

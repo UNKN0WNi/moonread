@@ -22,9 +22,8 @@ pub fn zip_path_is_unsafe(name : String) -> Bool {
   if contains(name, "\\") {
     return true
   }
-  if starts_with(name, "~") {
-    return true
-  }
+  // 归档逻辑名不是 shell 路径：`~` 是合法字符（EPUB 里有 `~Book/` 这类目录）。
+  // 本内核从不把条目落到文件系统，`~` 不构成主目录展开风险，故不作拒绝。
   // 盘符形式 `C:` / `c:/`
   if cs.length() >= 2 &&
     cs[1] == ':' &&

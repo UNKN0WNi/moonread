@@ -1,0 +1,496 @@
+{
+  "$schema": "https://moonread.dev/schema/fixtures-manifest.json",
+  "version": 1,
+  "license": "见各条 license 字段",
+  "source": "审查方随 MoonRead_EPUB_Audit_v1 提供的 30 本最小复核样本",
+  "note": "期望值是修复后（2026-12-01）用 tools/probe 采集的**回归基线**，同时逐本核对了复核报告里声明的预期行为（rootfileencoded 能打开、escaped-attr 正文可读、vector 至少一页、mixed 含列表与表格、epub2guide 保留片段、pageextra 有 page-list）。采集方式：moon run --target native tools/probe tests/review-cases",
+  "books": [
+    {
+      "file": "books/attdefault.epub",
+      "name": "attdefault",
+      "license": "未单独声明，随审查报告用于回归",
+      "source": "MoonRead_EPUB_Review_Cases_v1（审查方提供，EPUBCheck 5.3.0 零 error）",
+      "expect": {
+        "title": "Title",
+        "chapters": 1,
+        "toc_items": 1,
+        "resources": 4,
+        "pages_total": 1
+      },
+      "check": {
+        "expect": "valid"
+      }
+    },
+    {
+      "file": "books/base.epub",
+      "name": "base",
+      "license": "未单独声明，随审查报告用于回归",
+      "source": "MoonRead_EPUB_Review_Cases_v1（审查方提供，EPUBCheck 5.3.0 零 error）",
+      "expect": {
+        "title": "Title",
+        "chapters": 1,
+        "toc_items": 1,
+        "resources": 4,
+        "pages_total": 1
+      },
+      "check": {
+        "expect": "valid"
+      }
+    },
+    {
+      "file": "books/br-close.epub",
+      "name": "br-close",
+      "license": "未单独声明，随审查报告用于回归",
+      "source": "MoonRead_EPUB_Review_Cases_v1（审查方提供，EPUBCheck 5.3.0 零 error）",
+      "expect": {
+        "title": "Title",
+        "chapters": 1,
+        "toc_items": 1,
+        "resources": 4,
+        "pages_total": 1
+      },
+      "check": {
+        "expect": "valid"
+      }
+    },
+    {
+      "file": "books/control.epub",
+      "name": "control",
+      "license": "未单独声明，随审查报告用于回归",
+      "source": "MoonRead_EPUB_Review_Cases_v1（审查方提供，EPUBCheck 5.3.0 零 error）",
+      "expect": {
+        "title": "Independent",
+        "chapters": 1,
+        "toc_items": 1,
+        "resources": 2,
+        "pages_total": 1
+      },
+      "check": {
+        "expect": "valid"
+      }
+    },
+    {
+      "file": "books/epub2entity.epub",
+      "name": "epub2entity",
+      "license": "未单独声明，随审查报告用于回归",
+      "source": "MoonRead_EPUB_Review_Cases_v1（审查方提供，EPUBCheck 5.3.0 零 error）",
+      "expect": {
+        "title": "Title",
+        "chapters": 1,
+        "toc_items": 1,
+        "resources": 3,
+        "pages_total": 2
+      },
+      "check": {
+        "expect": "valid"
+      }
+    },
+    {
+      "file": "books/epub2guide.epub",
+      "name": "epub2guide",
+      "license": "未单独声明，随审查报告用于回归",
+      "source": "MoonRead_EPUB_Review_Cases_v1（审查方提供，EPUBCheck 5.3.0 零 error）",
+      "expect": {
+        "title": "Title",
+        "chapters": 1,
+        "toc_items": 1,
+        "resources": 3,
+        "pages_total": 2
+      },
+      "check": {
+        "expect": "valid"
+      }
+    },
+    {
+      "file": "books/epub3-illustration.epub",
+      "name": "epub3-illustration",
+      "license": "未单独声明，随审查报告用于回归",
+      "source": "MoonRead_EPUB_Review_Cases_v1（审查方提供，EPUBCheck 5.3.0 零 error）",
+      "expect": {
+        "title": "Counterexample",
+        "chapters": 1,
+        "toc_items": 1,
+        "resources": 3,
+        "pages_total": 1,
+        "title_lang": "en"
+      },
+      "check": {
+        "expect": "valid"
+      }
+    },
+    {
+      "file": "books/epub3-md-alias.epub",
+      "name": "epub3-md-alias",
+      "license": "未单独声明，随审查报告用于回归",
+      "source": "MoonRead_EPUB_Review_Cases_v1（审查方提供，EPUBCheck 5.3.0 零 error）",
+      "expect": {
+        "title": "Part One",
+        "chapters": 1,
+        "toc_items": 1,
+        "resources": 2,
+        "pages_total": 1,
+        "title_lang": "en",
+        "creator_role": "ill"
+      },
+      "check": {
+        "expect": "valid"
+      }
+    },
+    {
+      "file": "books/epub3-resource-time.epub",
+      "name": "epub3-resource-time",
+      "license": "未单独声明，随审查报告用于回归",
+      "source": "MoonRead_EPUB_Review_Cases_v1（审查方提供，EPUBCheck 5.3.0 零 error）",
+      "expect": {
+        "title": "Counterexample",
+        "chapters": 1,
+        "toc_items": 1,
+        "resources": 2,
+        "pages_total": 1,
+        "title_lang": "en"
+      },
+      "check": {
+        "expect": "valid"
+      }
+    },
+    {
+      "file": "books/escaped-attr.epub",
+      "name": "escaped-attr",
+      "license": "未单独声明，随审查报告用于回归",
+      "source": "MoonRead_EPUB_Review_Cases_v1（审查方提供，EPUBCheck 5.3.0 零 error）",
+      "expect": {
+        "title": "Independent",
+        "chapters": 1,
+        "toc_items": 1,
+        "resources": 2,
+        "pages_total": 1
+      },
+      "check": {
+        "expect": "valid"
+      }
+    },
+    {
+      "file": "books/extensionless.epub",
+      "name": "extensionless",
+      "license": "未单独声明，随审查报告用于回归",
+      "source": "MoonRead_EPUB_Review_Cases_v1（审查方提供，EPUBCheck 5.3.0 零 error）",
+      "expect": {
+        "title": "Independent",
+        "chapters": 1,
+        "toc_items": 1,
+        "resources": 2,
+        "pages_total": 1
+      },
+      "check": {
+        "expect": "valid"
+      }
+    },
+    {
+      "file": "books/flag_off.epub",
+      "name": "flag_off",
+      "license": "未单独声明，随审查报告用于回归",
+      "source": "MoonRead_EPUB_Review_Cases_v1（审查方提供，EPUBCheck 5.3.0 零 error）",
+      "expect": {
+        "title": "MoonRead 样例",
+        "chapters": 2,
+        "toc_items": 2,
+        "resources": 4,
+        "pages_total": 2,
+        "creator_role": "aut"
+      },
+      "check": {
+        "expect": "valid"
+      }
+    },
+    {
+      "file": "books/flag_on.epub",
+      "name": "flag_on",
+      "license": "未单独声明，随审查报告用于回归",
+      "source": "MoonRead_EPUB_Review_Cases_v1（审查方提供，EPUBCheck 5.3.0 零 error）",
+      "expect": {
+        "title": "MoonRead 样例",
+        "chapters": 2,
+        "toc_items": 2,
+        "resources": 4,
+        "pages_total": 2,
+        "creator_role": "aut"
+      },
+      "check": {
+        "expect": "valid"
+      }
+    },
+    {
+      "file": "books/foreignhref.epub",
+      "name": "foreignhref",
+      "license": "未单独声明，随审查报告用于回归",
+      "source": "MoonRead_EPUB_Review_Cases_v1（审查方提供，EPUBCheck 5.3.0 零 error）",
+      "expect": {
+        "title": "Title",
+        "chapters": 1,
+        "toc_items": 1,
+        "resources": 4,
+        "pages_total": 1
+      },
+      "check": {
+        "expect": "valid"
+      }
+    },
+    {
+      "file": "books/internalmarkup.epub",
+      "name": "internalmarkup",
+      "license": "未单独声明，随审查报告用于回归",
+      "source": "MoonRead_EPUB_Review_Cases_v1（审查方提供，EPUBCheck 5.3.0 零 error）",
+      "expect": {
+        "title": "Title",
+        "chapters": 1,
+        "toc_items": 1,
+        "resources": 4,
+        "pages_total": 1
+      },
+      "check": {
+        "expect": "valid"
+      }
+    },
+    {
+      "file": "books/lists.epub",
+      "name": "lists",
+      "license": "未单独声明，随审查报告用于回归",
+      "source": "MoonRead_EPUB_Review_Cases_v1（审查方提供，EPUBCheck 5.3.0 零 error）",
+      "expect": {
+        "title": "Independent",
+        "chapters": 1,
+        "toc_items": 1,
+        "resources": 2,
+        "pages_total": 1
+      },
+      "check": {
+        "expect": "valid"
+      }
+    },
+    {
+      "file": "books/mixed.epub",
+      "name": "mixed",
+      "license": "未单独声明，随审查报告用于回归",
+      "source": "MoonRead_EPUB_Review_Cases_v1（审查方提供，EPUBCheck 5.3.0 零 error）",
+      "expect": {
+        "title": "Sample",
+        "chapters": 1,
+        "toc_items": 1,
+        "resources": 2,
+        "pages_total": 2
+      },
+      "check": {
+        "expect": "valid"
+      }
+    },
+    {
+      "file": "books/nav-alternate.epub",
+      "name": "nav-alternate",
+      "license": "未单独声明，随审查报告用于回归",
+      "source": "MoonRead_EPUB_Review_Cases_v1（审查方提供，EPUBCheck 5.3.0 零 error）",
+      "expect": {
+        "title": "Independent",
+        "chapters": 1,
+        "toc_items": 1,
+        "resources": 3,
+        "pages_total": 1
+      },
+      "check": {
+        "expect": "valid"
+      }
+    },
+    {
+      "file": "books/nav-aux.epub",
+      "name": "nav-aux",
+      "license": "未单独声明，随审查报告用于回归",
+      "source": "MoonRead_EPUB_Review_Cases_v1（审查方提供，EPUBCheck 5.3.0 零 error）",
+      "expect": {
+        "title": "Independent",
+        "chapters": 1,
+        "toc_items": 2,
+        "resources": 3,
+        "pages_total": 1
+      },
+      "check": {
+        "expect": "valid"
+      }
+    },
+    {
+      "file": "books/ocf-prefix.epub",
+      "name": "ocf-prefix",
+      "license": "未单独声明，随审查报告用于回归",
+      "source": "MoonRead_EPUB_Review_Cases_v1（审查方提供，EPUBCheck 5.3.0 零 error）",
+      "expect": {
+        "title": "Title",
+        "chapters": 1,
+        "toc_items": 1,
+        "resources": 4,
+        "pages_total": 1
+      },
+      "check": {
+        "expect": "valid"
+      }
+    },
+    {
+      "file": "books/pageextra.epub",
+      "name": "pageextra",
+      "license": "未单独声明，随审查报告用于回归",
+      "source": "MoonRead_EPUB_Review_Cases_v1（审查方提供，EPUBCheck 5.3.0 零 error）",
+      "expect": {
+        "title": "Title",
+        "chapters": 1,
+        "toc_items": 1,
+        "resources": 4,
+        "pages_total": 1
+      },
+      "check": {
+        "expect": "valid"
+      }
+    },
+    {
+      "file": "books/pecorrect.epub",
+      "name": "pecorrect",
+      "license": "未单独声明，随审查报告用于回归",
+      "source": "MoonRead_EPUB_Review_Cases_v1（审查方提供，EPUBCheck 5.3.0 零 error）",
+      "expect": {
+        "title": "Moon",
+        "chapters": 1,
+        "toc_items": 1,
+        "resources": 4,
+        "pages_total": 1
+      },
+      "check": {
+        "expect": "valid"
+      }
+    },
+    {
+      "file": "books/rootfileencoded.epub",
+      "name": "rootfileencoded",
+      "license": "未单独声明，随审查报告用于回归",
+      "source": "MoonRead_EPUB_Review_Cases_v1（审查方提供，EPUBCheck 5.3.0 零 error）",
+      "expect": {
+        "title": "Title",
+        "chapters": 1,
+        "toc_items": 1,
+        "resources": 4,
+        "pages_total": 1
+      },
+      "check": {
+        "expect": "valid"
+      }
+    },
+    {
+      "file": "books/tilde.epub",
+      "name": "tilde",
+      "license": "未单独声明，随审查报告用于回归",
+      "source": "MoonRead_EPUB_Review_Cases_v1（审查方提供，EPUBCheck 5.3.0 零 error）",
+      "expect": {
+        "title": "Title",
+        "chapters": 1,
+        "toc_items": 1,
+        "resources": 4,
+        "pages_total": 1
+      },
+      "check": {
+        "expect": "valid"
+      }
+    },
+    {
+      "file": "books/uid-second-no-h1.epub",
+      "name": "uid-second-no-h1",
+      "license": "未单独声明，随审查报告用于回归",
+      "source": "MoonRead_EPUB_Review_Cases_v1（审查方提供，EPUBCheck 5.3.0 零 error）",
+      "expect": {
+        "title": "Independent",
+        "chapters": 1,
+        "toc_items": 1,
+        "resources": 2,
+        "pages_total": 1
+      },
+      "check": {
+        "expect": "valid"
+      }
+    },
+    {
+      "file": "books/utf16-opf.epub",
+      "name": "utf16-opf",
+      "license": "未单独声明，随审查报告用于回归",
+      "source": "MoonRead_EPUB_Review_Cases_v1（审查方提供，EPUBCheck 5.3.0 零 error）",
+      "expect": {
+        "title": "Independent",
+        "chapters": 1,
+        "toc_items": 1,
+        "resources": 2,
+        "pages_total": 1
+      },
+      "check": {
+        "expect": "valid"
+      }
+    },
+    {
+      "file": "books/utf16css.epub",
+      "name": "utf16css",
+      "license": "未单独声明，随审查报告用于回归",
+      "source": "MoonRead_EPUB_Review_Cases_v1（审查方提供，EPUBCheck 5.3.0 零 error）",
+      "expect": {
+        "title": "MoonRead 样例",
+        "chapters": 2,
+        "toc_items": 2,
+        "resources": 4,
+        "pages_total": 2,
+        "creator_role": "aut"
+      },
+      "check": {
+        "expect": "valid"
+      }
+    },
+    {
+      "file": "books/utf8bom-opf.epub",
+      "name": "utf8bom-opf",
+      "license": "未单独声明，随审查报告用于回归",
+      "source": "MoonRead_EPUB_Review_Cases_v1（审查方提供，EPUBCheck 5.3.0 零 error）",
+      "expect": {
+        "title": "Independent",
+        "chapters": 1,
+        "toc_items": 1,
+        "resources": 2,
+        "pages_total": 1
+      },
+      "check": {
+        "expect": "valid"
+      }
+    },
+    {
+      "file": "books/vector.epub",
+      "name": "vector",
+      "license": "未单独声明，随审查报告用于回归",
+      "source": "MoonRead_EPUB_Review_Cases_v1（审查方提供，EPUBCheck 5.3.0 零 error）",
+      "expect": {
+        "title": "Independent",
+        "chapters": 1,
+        "toc_items": 1,
+        "resources": 2,
+        "pages_total": 1
+      },
+      "check": {
+        "expect": "valid"
+      }
+    },
+    {
+      "file": "books/whitespace.epub",
+      "name": "whitespace",
+      "license": "未单独声明，随审查报告用于回归",
+      "source": "MoonRead_EPUB_Review_Cases_v1（审查方提供，EPUBCheck 5.3.0 零 error）",
+      "expect": {
+        "title": "Title",
+        "chapters": 1,
+        "toc_items": 1,
+        "resources": 4,
+        "pages_total": 1
+      },
+      "check": {
+        "expect": "valid"
+      }
+    }
+  ]
+}

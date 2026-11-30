@@ -25,12 +25,14 @@
 pub const FZIP_VERSION = "0.8.8"
 
 ///|
-/// 一个已解码条目的中间表示。`text` 为 None 表示二进制内容。
+/// 一个已解码条目的中间表示。`text` 为 None 表示二进制内容；
+/// `bytes` 保存原始字节，供 `Archive.read_bytes` 与漫画/图片资源使用。
 #derive(Debug, Eq)
 pub(all) struct DecodedEntry {
   name : String
   byte_len : Int32
   text : String?
+  bytes : Array[Int32]
 }
 
 ///|
@@ -39,12 +41,13 @@ pub fn text_entry(name : String, content : String) -> DecodedEntry {
     name,
     byte_len: @util.utf8_len(content),
     text: Some(content),
+    bytes: [],
   }
 }
 
 ///|
-pub fn binary_entry(name : String, byte_len : Int32) -> DecodedEntry {
-  DecodedEntry::{ name, byte_len, text: None, }
+pub fn binary_entry(name : String, bytes : Array[Int32]) -> DecodedEntry {
+  DecodedEntry::{ name, byte_len: bytes.length(), text: None, bytes, }
 }
 
 ///|
@@ -78,6 +81,7 @@ pub fn entries_to_archive(
     return Err("解压预算必须为正，实际 " + budget_bytes.to_string())
   }
   let text_items : Array[(String, String)] = []
+  let binary_items : Array[(String, Array[Int32])] = []
   let binary_names : Array[String] = []
   let warnings : Array[String] = []
   let mut total = 0
@@ -87,23 +91,42 @@ pub fn entries_to_archive(
     }
     total = total + e.byte_len
     if total > budget_bytes {
-      warnings.push(
+      // A7：过去这里是 `break` —— 归档只剩前半本，调用方却拿到 Ok，
+      // 于是「第一章能读、第二章没了」被当成正常打开。缺章不是降级，
+      // 是内容丢失，只能整体失败，让宿主显式提高预算后重来。
+      return Err(
         "解压后总量 " +
         total.to_string() +
-        " 超出预算 " +
+        " 字节超出预算 " +
         budget_bytes.to_string() +
-        " 字节，在 '" +
+        "（在条目 '" +
         e.name +
-        "' 处停止收录（zip-bomb 防护）",
+        "' 处超限）。继续只会得到缺章的半本书，因此整体拒绝；" +
+        "确需打开请显式提高 budget_bytes（内核默认 " +
+        DEFAULT_BUDGET_BYTES.to_string() +
+        " 字节）",
       )
-      break
     }
     match e.text {
       Some(t) => text_items.push((e.name, t))
-      None => binary_names.push(e.name)
+      None => {
+        binary_names.push(e.name)
+        binary_items.push((e.name, e.bytes))
+      }
     }
   }
-  let (a, cw) = @container.build_checked(name, text_items, budget_bytes)
+  let (a, cw, cut) = @container.build_checked_with_binaries(
+    name, text_items, binary_items, budget_bytes,
+  )
+  if cut {
+    // 这一层已经按同一份预算逐条累加过，正常不会走到这里；留一道
+    // 「谁也不知道为什么」的兜底，宁可整体失败也不交出半本书。
+    return Err(
+      "归档在构造期因预算截断，内容不完整（预算是 " +
+      budget_bytes.to_string() +
+      " 字节）",
+    )
+  }
   for w in cw {
     warnings.push(w)
   }
@@ -113,6 +136,18 @@ pub fn entries_to_archive(
         "mimetype 存在但不在首位（违反 EPUB 规范，读取侧容忍）",
       )
     }
+  }
+  // A8：只看条目名不够——内容换成 text/plain 也必须能察觉。
+  match @container.read(a, "mimetype") {
+    Ok(v) =>
+      if @util.trim(v) != "application/epub+zip" {
+        warnings.push(
+          "mimetype 内容应为 'application/epub+zip'，实际是 '" +
+          @util.trim(v) +
+          "'",
+        )
+      }
+    Err(_) => ()
   }
   Ok(ZipReport::{
     archive: a,

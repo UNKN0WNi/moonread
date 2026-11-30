@@ -43,23 +43,102 @@ fn fixed_to_ints(b : FixedArray[Byte]) -> Array[Int32] {
 }
 
 ///|
-/// 条目是否为应进入 `Archive` 的文本。按名字后缀白名单判定，
-/// 大小写不敏感；`mimetype` 无后缀，单独列出。
-fn is_text_entry(name : String) -> Bool {
-  if name == "mimetype" {
-    return true
-  }
+/// 已知的二进制扩展名。不在名单里的条目会先尝试按文本解码，
+/// 解码失败或含 NUL 才当二进制——这样 manifest 声明的无后缀 XHTML
+/// （`EPUB/read`）不会再被后缀白名单提前剔出文本通道。
+fn is_binary_ext(name : String) -> Bool {
   let n = @util.ascii_lower(name)
-  @util.ends_with(n, ".xhtml") ||
-  @util.ends_with(n, ".html") ||
-  @util.ends_with(n, ".htm") ||
-  @util.ends_with(n, ".xml") ||
-  @util.ends_with(n, ".opf") ||
-  @util.ends_with(n, ".ncx") ||
-  @util.ends_with(n, ".css") ||
-  @util.ends_with(n, ".json") ||
-  @util.ends_with(n, ".txt") ||
-  @util.ends_with(n, ".svg")
+  @util.ends_with(n, ".png") ||
+  @util.ends_with(n, ".jpg") ||
+  @util.ends_with(n, ".jpeg") ||
+  @util.ends_with(n, ".jpe") ||
+  @util.ends_with(n, ".gif") ||
+  @util.ends_with(n, ".webp") ||
+  @util.ends_with(n, ".bmp") ||
+  @util.ends_with(n, ".tif") ||
+  @util.ends_with(n, ".tiff") ||
+  @util.ends_with(n, ".ico") ||
+  @util.ends_with(n, ".avif") ||
+  @util.ends_with(n, ".svgz") ||
+  @util.ends_with(n, ".ttf") ||
+  @util.ends_with(n, ".otf") ||
+  @util.ends_with(n, ".woff") ||
+  @util.ends_with(n, ".woff2") ||
+  @util.ends_with(n, ".eot") ||
+  @util.ends_with(n, ".mp3") ||
+  @util.ends_with(n, ".mp4") ||
+  @util.ends_with(n, ".m4a") ||
+  @util.ends_with(n, ".m4b") ||
+  @util.ends_with(n, ".ogg") ||
+  @util.ends_with(n, ".oga") ||
+  @util.ends_with(n, ".opus") ||
+  @util.ends_with(n, ".wav") ||
+  @util.ends_with(n, ".aac") ||
+  @util.ends_with(n, ".webm") ||
+  @util.ends_with(n, ".zip") ||
+  @util.ends_with(n, ".pdf") ||
+  @util.ends_with(n, ".jfif")
+}
+
+///|
+/// 按 BOM 与内容把条目字节解码成文本：
+/// - UTF-8 BOM（EF BB BF）剥掉后按 UTF-8；
+/// - UTF-16 LE/BE BOM 按对应字节序解码（EPUB 允许 UTF-16 的 OPF/CSS）；
+/// - 其余按 UTF-8。
+/// BOM 是编码标记，不是文档字符，必须在这里剥掉，否则 XML 入口会在
+/// 第一个字符处报错。
+fn decode_text_bytes(bytes : Array[Int32]) -> Result[String, String] {
+  let n = bytes.length()
+  if n >= 3 && bytes[0] == 0xef && bytes[1] == 0xbb && bytes[2] == 0xbf {
+    return @util.utf8_decode(slice_ints(bytes, 3, n))
+  }
+  if n >= 2 && bytes[0] == 0xff && bytes[1] == 0xfe {
+    return @util.utf16_decode(slice_ints(bytes, 2, n), true)
+  }
+  if n >= 2 && bytes[0] == 0xfe && bytes[1] == 0xff {
+    return @util.utf16_decode(slice_ints(bytes, 2, n), false)
+  }
+  @util.utf8_decode(bytes)
+}
+
+///|
+fn slice_ints(xs : Array[Int32], from : Int32, to : Int32) -> Array[Int32] {
+  let out : Array[Int32] = []
+  let mut i = from
+  while i < to && i < xs.length() {
+    out.push(xs[i])
+    i = i + 1
+  }
+  out
+}
+
+///|
+/// 文本判定：解码成功、前 1 KiB 无 NUL，且看起来像标记 / JSON / CSS / 纯文本。
+fn looks_like_text(text : String) -> Bool {
+  let cs = @util.to_chars(text)
+  let mut i = 0
+  let mut markup = false
+  while i < cs.length() && i < 1024 {
+    let cp = @util.char_to_int(cs[i])
+    if cp == 0 {
+      return false
+    }
+    if cs[i] == '<' || cs[i] == '{' || cs[i] == '[' || cs[i] == '@' {
+      markup = true
+    }
+    i = i + 1
+  }
+  markup || cs.length() == 0
+}
+
+///|
+/// 修复文件名：ZIP 通用标志位 11 未置位时 fzip 会按 Latin-1 解码 UTF-8 名字，
+/// 得到 `é›ª` 这类乱码。这里尝试还原字节并按 UTF-8 重解。
+fn fix_name(name : String) -> String {
+  match @util.latin1_to_utf8_name(name) {
+    Some(v) => v
+    None => name
+  }
 }
 
 ///|
@@ -77,14 +156,28 @@ pub fn open_archive_from_bytes(
     @fzip.FzipError(message~, ..) => return Err(adapter_error("fzip", message))
   }
   let entries : Array[DecodedEntry] = []
-  for (entry_name, content) in unzipped {
-    if is_text_entry(entry_name) {
-      match @util.utf8_decode(fixed_to_ints(content)) {
+  for (raw_name, content) in unzipped {
+    let entry_name = fix_name(raw_name)
+    let bytes = fixed_to_ints(content)
+    // mimetype 是精确字节串（`application/epub+zip`），没有标记字符，
+    // 必须强制走文本通道，否则会被 looks_like_text 判成二进制。
+    if entry_name == "mimetype" {
+      match @util.utf8_decode(bytes) {
         Ok(text) => entries.push(text_entry(entry_name, text))
-        Err(_) => entries.push(binary_entry(entry_name, content.length()))
+        Err(_) => entries.push(binary_entry(entry_name, bytes))
       }
+    } else if is_binary_ext(entry_name) {
+      entries.push(binary_entry(entry_name, bytes))
     } else {
-      entries.push(binary_entry(entry_name, content.length()))
+      match decode_text_bytes(bytes) {
+        Ok(text) =>
+          if looks_like_text(text) {
+            entries.push(text_entry(entry_name, text))
+          } else {
+            entries.push(binary_entry(entry_name, bytes))
+          }
+        Err(_) => entries.push(binary_entry(entry_name, bytes))
+      }
     }
   }
   match entries_to_archive(name, entries, budget_bytes) {

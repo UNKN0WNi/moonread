@@ -7,6 +7,7 @@ import {
   "moonread/moonread/src/core",
   "moonread/moonread/src/epub",
   "moonread/moonread/src/jsonio",
+  "moonread/moonread/src/paginate",
   "moonread/moonread/src/render",
   "moonread/moonread/src/rules",
   "moonread/moonread/src/toc",

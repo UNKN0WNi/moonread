@@ -4,6 +4,8 @@
 /// - 不接受注释、尾随逗号、单引号字符串、`NaN`/`Infinity`；
 /// - 数字不接受前导零（`01` 报错），小数点后必须有数字，不允许前导 `+`；
 /// - 字符串内不接受未转义控制字符（< 0x20）；
+/// - **同一对象内重复键报错**（不同实现有取首/取尾两种做法，不能留给「实现细节」）；
+/// - **整数超出 `Int32` 报错，绝不回绕**（`4294967297` 不许变成 `1`）；
 /// - 顶层只允许一个值，值后除空白外不得有任何字符；
 /// - `\u` 转义必须构成合法码位，孤立代理项报错。
 ///
@@ -183,9 +185,24 @@ fn parse_object(p : P) -> Result[Json, String] {
     if cur(p) != Some('"') {
       return err_at(p, "对象键必须是双引号字符串")
     }
+    let key_pos = p.pos + 1
     let key = match parse_string_raw(p) {
       Ok(__try_v_1) => __try_v_1
       Err(__try_e_1) => return Err(__try_e_1)
+    }
+    // 重复键**报错**：`{"version":2,"version":1}` 在不同实现里可能取首、
+    // 可能取尾，工具与运行时会得出不同结论（U6）。存进 `JObj` 的两个同名
+    // 成员还会让 `obj_get` 只看到第一个，第二个彻底隐身。
+    for kv in fields {
+      if kv.0 == key {
+        return Err(
+          "第 " +
+          key_pos.to_string() +
+          " 个字符处：对象键 '" +
+          key +
+          "' 重复",
+        )
+      }
     }
     skip_ws(p)
     if cur(p) != Some(':') {
@@ -483,7 +500,8 @@ fn parse_number(p : P) -> Result[Json, String] {
   } else {
     match @util.parse_int(text) {
       Some(v) => Ok(JInt(v))
-      None => Err("整数解析失败：" + text)
+      None =>
+        Err("整数 " + text + " 超出 Int32 范围（不接受回绕）")
     }
   }
 }
@@ -809,11 +827,19 @@ pub fn require_obj(
 ///|
 /// 未知字段**报错**而非静默忽略，防止用户以为规则生效了。
 /// 以 `_` 开头的键是配置文件里给人看的注释/元数据，运行时忽略。
+///
+/// 同时校验「这里必须是一个对象」：`obj_keys` 对非对象返回空数组，
+/// 若不复核，`true` 或 `"bad"` 这类根值会一个字段都不缺地通过检查，
+/// 最后静默套用全套默认值（U6）。
 pub fn reject_unknown_fields(
   j : Json,
   allowed : ReadOnlyArray[String],
   path : String,
 ) -> Result[Unit, String] {
+  match j {
+    JObj(_) => ()
+    _ => return Err(path + " 必须是对象，实际是 " + type_name(j))
+  }
   for k in obj_keys(j) {
     if k.length() == 0 || k[0] != '_' {
       let mut ok = false

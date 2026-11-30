@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""把本地 EPUB 渲染成一个单文件、可翻章的 HTML 阅读器。
+"""把本地 EPUB 渲染成一个单文件、可翻章、保留结构的 HTML 阅读器。
 
-这是一个**独立示范工具**：只用 Python 标准库（zipfile / xml.etree / re / json / html），
-不依赖 moon 工具链，也不调用 MoonBit 内核。它演示的是「EPUB 的 OPF/NCX 结构如何
-变成可阅读的章节」，方便你在浏览器里直观看到一本书的解析结果。
+这是一个**独立示范工具**：只用 Python 标准库（zipfile / xml.etree / html.parser /
+json / base64），不依赖 moon 工具链，也不调用 MoonBit 内核。它演示的是
+「EPUB 的 container / OPF / nav / NCX 结构如何变成可阅读的章节」。
 
 如果要验证 MoonBit 内核本身，请用 apps/epub-cli（见 README）。
 
@@ -11,142 +11,911 @@
     python3 tools/render_html.py <book.epub> [-o out.html]
 
 不传 -o 时，输出文件写在 EPUB 同目录，文件名沿用书名并加 .html 后缀。
-退出码 0 表示成功；解析失败会打印错误并以非 0 退出。
+退出码：0 成功；2 输入不可读；3 解析失败；4 输出路径与源书相同（拒绝覆盖）。
+
+与旧版的差别（对应审查 H1–H5）：
+- H1 输出与源书为同一文件时拒绝写入，正式输出先写临时文件再原子替换；
+- H2 按有序结构导出标题/段落/列表/表格/引用/预格式/强调/链接/图片，不再只取首个标题和 p；
+- H3 目录优先读 EPUB 3 nav（含 spine@toc 的 NCX 回退），保留 fragment，点击可到小节；
+- H4 以 container.xml 的 rootfile 为准，按 media-type / fallback / linear 选择阅读内容；
+- H5 统一 URL→归档路径转换（百分号解码、点段归一），按 BOM/声明解码，零章报错。
 """
 
 from __future__ import annotations
 
 import argparse
-import html as htmlmod
+import base64
 import json
+import os
+import posixpath
 import re
 import sys
+import tempfile
 import zipfile
 import xml.etree.ElementTree as ET
+from html import escape as htmlescape
+from html.parser import HTMLParser
 from pathlib import Path
+from urllib.parse import unquote, urlsplit
 
-NS = {"opf": "http://www.idpf.org/2007/opf", "dc": "http://purl.org/dc/elements/1.1/"}
-NCXNS = {"ncx": "http://www.daisy.org/z3986/2005/ncx/"}
+W_OPF = "http://www.idpf.org/2007/opf"
+W_DC = "http://purl.org/dc/elements/1.1/"
+W_NCX = "http://www.daisy.org/z3986/2005/ncx/"
+W_XHTML = "http://www.w3.org/1999/xhtml"
+W_EPUB = "http://www.idpf.org/2007/ops"
+
+XHTML_TYPES = {"application/xhtml+xml", "text/html", "application/x-dtbook+xml"}
+SVG_TYPE = "image/svg+xml"
 
 
-def parse_epub(epub_path: Path):
-    """解析 EPUB，返回 (title, author, chapters, toc, total_chars)。"""
-    with zipfile.ZipFile(epub_path) as z:
-        names = set(z.namelist())
+# --------------------------------------------------------------------------
+# 通用：路径、解码、XML 本地名
+# --------------------------------------------------------------------------
 
-        # ---- OPF：书名、作者、spine 阅读顺序 ----
-        opf_name = next((n for n in z.namelist() if n.endswith(".opf")), None)
-        if opf_name is None:
-            raise ValueError("EPUB 中没有 .opf 文件")
-        base = opf_name.rsplit("/", 1)[0] if "/" in opf_name else ""
+def local_name(tag: str) -> str:
+    """去掉 `{uri}` 前缀，返回小写本地名。HTML/SVG 比较时大小写不敏感。"""
+    if "}" in tag:
+        tag = tag.rsplit("}", 1)[1]
+    return tag.lower()
 
-        def resolve(href):
-            if not href:
-                return href
-            clean = href.split("#")[0]
-            return (base + "/" + clean) if base else clean
 
-        root = ET.fromstring(z.read(opf_name).decode("utf-8", errors="replace"))
-        manifest = {
-            it.get("id"): it.get("href")
-            for it in root.findall(".//opf:manifest/opf:item", NS)
-        }
-        spine_ids = [it.get("idref") for it in root.findall(".//opf:spine/opf:itemref", NS)]
-        spine_hrefs = [resolve(manifest[i]) for i in spine_ids if i in manifest]
-        title = root.findtext(".//dc:title", default="（无标题）", namespaces=NS).strip()
-        author = root.findtext(".//dc:creator", default="", namespaces=NS).strip()
+def norm_zip_path(path: str) -> str:
+    """归一归档内路径：处理 `.`/`..`、多余分隔符与前导斜杠。"""
+    path = path.replace("\\", "/")
+    if path.startswith("/"):
+        path = path[1:]
+    norm = posixpath.normpath(path)
+    if norm == ".":
+        return ""
+    return norm.lstrip("./") if norm.startswith("./") else norm
 
-        # ---- NCX：目录（层级 + 锚点）----
-        toc = []
-        ncx_name = next((n for n in z.namelist() if n.endswith(".ncx")), None)
-        if ncx_name:
-            nbase = ncx_name.rsplit("/", 1)[0] if "/" in ncx_name else ""
 
-            def nresolve(src):
-                clean = src.split("#")[0]
-                return (nbase + "/" + clean) if nbase else clean
+def split_href(href: str) -> tuple[str, str]:
+    """拆 href 为（已百分号解码的路径, fragment）。查询串按 URL 规则丢弃。"""
+    if not href:
+        return "", ""
+    parts = urlsplit(href)
+    return unquote(parts.path), unquote(parts.fragment)
 
-            nroot = ET.fromstring(z.read(ncx_name).decode("utf-8", errors="replace"))
-            navmap = nroot.find("ncx:navMap", NCXNS)
 
-            def walk(np, level):
-                lbl = np.findtext("ncx:navLabel/ncx:text", default="", namespaces=NCXNS).strip()
-                c = np.find("ncx:content", NCXNS)
-                src = c.get("src") if c is not None else ""
-                toc.append({"level": level, "title": lbl, "href": nresolve(src)})
-                for ch in np.findall("ncx:navPoint", NCXNS):
-                    walk(ch, level + 1)
+def resolve_href(base_dir: str, href: str) -> tuple[str, str]:
+    """相对文档基址解析引用，返回（归档路径, fragment）。"""
+    path, frag = split_href(href)
+    if not path:
+        return norm_zip_path(base_dir), frag
+    if path.startswith("/"):
+        joined = path
+    elif base_dir:
+        joined = posixpath.join(base_dir, path)
+    else:
+        joined = path
+    return norm_zip_path(joined), frag
 
-            if navmap is not None:
-                for np in navmap.findall("ncx:navPoint", NCXNS):
-                    walk(np, 0)
 
-        href_to_idx = {h: i for i, h in enumerate(spine_hrefs)}
-        for t in toc:
-            t["idx"] = href_to_idx.get(t["href"], None)
+def decode_markup(data: bytes) -> str:
+    """按 BOM / XML 声明 / UTF-8 解码文本资源。返回 str（坏字节替换）。"""
+    if data.startswith(b"\xef\xbb\xbf"):
+        return data[3:].decode("utf-8", "replace")
+    if data.startswith(b"\xff\xfe"):
+        return data[2:].decode("utf-16-le", "replace")
+    if data.startswith(b"\xfe\xff"):
+        return data[2:].decode("utf-16-be", "replace")
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        m = re.match(rb"<\?xml[^>]*encoding=[\"']([A-Za-z0-9._-]+)", data[:256])
+        if m:
+            try:
+                return data.decode(m.group(1).decode("ascii"), "replace")
+            except LookupError:
+                pass
+        return data.decode("utf-8", "replace")
 
-        # ---- 正文提取：去脚本/样式，取标题与段落 ----
-        def clean_text(frag):
-            frag = re.sub(r"(?is)<br\s*/?>", "", frag)
-            frag = re.sub(r"(?s)<[^>]+>", "", frag)
-            frag = htmlmod.unescape(frag)
-            frag = frag.replace("\xa0", " ")
-            return re.sub(r"[ \t]+", " ", frag).strip()
 
-        def extract(xhtml):
-            s = re.sub(r"(?is)<head.*?</head>", "", xhtml)
-            s = re.sub(r"(?is)<script.*?</script>", "", s)
-            s = re.sub(r"(?is)<style.*?</style>", "", s)
-            m = re.search(r"(?is)<body[^>]*>(.*)</body>", s)
-            body = m.group(1) if m else s
-            ch_title = ""
-            hm = re.search(r"(?is)<h[1-3][^>]*>(.*?)</h[1-3]>", body)
-            if hm:
-                ch_title = clean_text(hm.group(1))
-                body = body[: hm.start()] + body[hm.end() :]
-            paras = []
-            for pm in re.finditer(r"(?is)<p[^>]*>(.*?)</p>", body):
-                t = clean_text(pm.group(1))
-                if t:
-                    paras.append(t)
-            if not paras:
-                paras = [p for p in re.split(r"\n{2,}", clean_text(body)) if p]
-            return ch_title, paras
+# --- DOCTYPE 内部子集里的参数实体 -----------------------------------------
+#
+# XML 1.0 §2.8 允许参数实体引用出现在**标记声明之间**（DeclSep），§4.4.8 规定
+# 引用处把替换文本（前后各补一个空格）包含进来继续读。所以
+#
+#   <!DOCTYPE package [
+#     <!ENTITY % defs "<!ENTITY title 'Moon'>">
+#     %defs;
+#   ]>
+#
+# 之后的 `&title;` 是**合法**输入，必须解析出 Moon。Python 的 expat 默认不展开
+# 内部子集的参数实体（XML_SetParamEntityParsing 需显式开启），ElementTree 也没有
+# 开关；这里在解析前按同一条规则把 DeclSep 位置的 `%name;` 就地展开，
+# 让 expat 直接看到 `<!ENTITY title 'Moon'>`。
 
-        chapters = []
-        total_chars = 0
-        for i, h in enumerate(spine_hrefs):
-            if h not in names:
-                chapters.append({"title": "第 %d 章" % (i + 1), "paras": []})
+_DECL_KEYWORDS = ("ELEMENT", "ATTLIST", "ENTITY", "NOTATION")
+
+
+def _skip_quoted(text: str, i: int) -> int:
+    """i 指向引号，返回配对引号之后的下标。"""
+    q = text[i]
+    j = text.find(q, i + 1)
+    return len(text) if j < 0 else j + 1
+
+
+def _skip_markup(text: str, i: int) -> int:
+    """跳过注释 / PI / `<!…>` 声明，返回之后的下标；无法跳过则返回 i+1。"""
+    if text.startswith("<!--", i):
+        j = text.find("-->", i + 4)
+        return len(text) if j < 0 else j + 3
+    if text.startswith("<?", i):
+        j = text.find("?>", i + 2)
+        return len(text) if j < 0 else j + 2
+    j = i
+    while j < len(text):
+        c = text[j]
+        if c in "\"'":
+            j = _skip_quoted(text, j)
+            continue
+        if c == ">":
+            return j + 1
+        j += 1
+    return len(text)
+
+
+def _find_internal_subset(text: str) -> tuple[int, int]:
+    """返回 DOCTYPE 内部子集 `[` / `]` 的下标；没有内部子集返回 (-1, -1)。"""
+    start = text.upper().find("<!DOCTYPE")
+    if start < 0:
+        return -1, -1
+    i = start
+    while i < len(text):
+        c = text[i]
+        if c in "\"'":
+            i = _skip_quoted(text, i)
+            continue
+        if text.startswith("<!--", i) or text.startswith("<?", i):
+            i = _skip_markup(text, i)
+            continue
+        if c == "[":
+            break
+        if c == ">":
+            return -1, -1
+        i += 1
+    if i >= len(text):
+        return -1, -1
+    lb = i
+    depth = 0
+    j = lb
+    while j < len(text):
+        c = text[j]
+        if c in "\"'":
+            j = _skip_quoted(text, j)
+            continue
+        if text.startswith("<!--", j) or text.startswith("<?", j):
+            j = _skip_markup(text, j)
+            continue
+        if c == "[":
+            depth += 1
+        elif c == "]":
+            depth -= 1
+            if depth == 0:
+                return lb, j
+        j += 1
+    return -1, -1
+
+
+def _read_pe_name(text: str, i: int) -> tuple[str, int]:
+    """i 指向 `%`，返回（引用名，`;` 之后的下标）；不是 `%name;` 时名字为空串。"""
+    j = i + 1
+    while j < len(text) and (text[j].isalnum() or text[j] in "._-:"):
+        j += 1
+    if j > i + 1 and j < len(text) and text[j] == ";":
+        return text[i + 1:j], j + 1
+    return "", i + 1
+
+
+def _entity_decl(text: str, i: int) -> tuple[str, str, bool, int]:
+    """解析 `<!ENTITY …>`；返回（名字，值，是否参数实体，声明之后的下标）。"""
+    j = i + len("<!ENTITY")
+    while j < len(text) and text[j].isspace():
+        j += 1
+    is_param = j < len(text) and text[j] == "%"
+    if is_param:
+        j += 1
+        while j < len(text) and text[j].isspace():
+            j += 1
+    k = j
+    while k < len(text) and not text[k].isspace() and text[k] not in "\"'>":
+        k += 1
+    name = text[j:k]
+    while k < len(text) and text[k].isspace():
+        k += 1
+    value = ""
+    if k < len(text) and text[k] in "\"'":
+        end = _skip_quoted(text, k)
+        value = text[k + 1:end - 1]
+    return name, value, is_param, _skip_markup(text, i)
+
+
+def _expand_pe_values(subset: str, params: dict[str, str], limit: int = 8) -> str:
+    """把参数实体值里的 `%name;` 展开（值内的引用只影响该值本身）。"""
+    if limit <= 0:
+        return subset
+    out = []
+    i = 0
+    while i < len(subset):
+        if subset[i] == "%":
+            name, nxt = _read_pe_name(subset, i)
+            if name and name in params:
+                out.append(params[name])
+                i = nxt
                 continue
-            x = z.read(h).decode("utf-8", errors="replace")
-            ch_title, paras = extract(x)
-            if not ch_title:
-                ch_title = next(
-                    (t["title"] for t in toc if t["href"] == h and t["title"]),
-                    "第 %d 章" % (i + 1),
-                )
-            total_chars += sum(len(p) for p in paras)
-            chapters.append({"title": ch_title, "paras": paras})
-
-    # 用目录标题补齐泛化/空的章节标题
-    toc_title_by_idx = {}
-    for t in toc:
-        if t.get("idx") is not None and t["title"]:
-            toc_title_by_idx.setdefault(t["idx"], t["title"])
-    for i, c in enumerate(chapters):
-        if (not c["title"] or re.match(r"^第 \d+ 章$", c["title"])) and i in toc_title_by_idx:
-            c["title"] = toc_title_by_idx[i]
-
-    return title, author, chapters, toc, total_chars
+        out.append(subset[i])
+        i += 1
+    expanded = "".join(out)
+    if expanded != subset:
+        return _expand_pe_values(expanded, params, limit - 1)
+    return expanded
 
 
-def jdump(obj):
-    return json.dumps(obj, ensure_ascii=False, separators=(",", ":")).replace("</", "<\\/")
+def _expand_subset_once(subset: str, params: dict[str, str]) -> str:
+    out = []
+    i = 0
+    while i < len(subset):
+        if subset.startswith("<!--", i) or subset.startswith("<?", i):
+            end = _skip_markup(subset, i)
+            out.append(subset[i:end])
+            i = end
+            continue
+        if subset.startswith("<!ENTITY", i):
+            name, value, is_param, end = _entity_decl(subset, i)
+            if is_param and name:
+                params[name] = _expand_pe_values(value, params)
+            out.append(subset[i:end])
+            i = end
+            continue
+        if subset.startswith("<!", i):
+            end = _skip_markup(subset, i)
+            out.append(subset[i:end])
+            i = end
+            continue
+        if subset[i] == "%":
+            name, nxt = _read_pe_name(subset, i)
+            if name and name in params:
+                # §4.4.8：替换文本按前后各补一个空格的方式包含。
+                out.append(" " + params[name] + " ")
+                i = nxt
+                continue
+        out.append(subset[i])
+        i += 1
+    return "".join(out)
 
+
+def expand_doctype_pes(text: str) -> str:
+    """把 DOCTYPE 内部子集中 DeclSep 位置的参数实体引用就地展开。"""
+    if "%" not in text or "<!ENTITY" not in text:
+        return text
+    lb, rb = _find_internal_subset(text)
+    if lb < 0:
+        return text
+    subset = text[lb + 1:rb]
+    budget = len(subset) * 4 + 4096
+    params: dict[str, str] = {}
+    for _ in range(32):
+        new = _expand_subset_once(subset, params)
+        if new == subset:
+            break
+        if len(new) > budget:
+            break
+        subset = new
+    return text[:lb + 1] + subset + text[rb:]
+
+
+def xml_root(data: bytes):
+    """解码 + 展开内部子集参数实体 + 解析。"""
+    return ET.fromstring(expand_doctype_pes(decode_markup(data)))
+
+
+def kids(el, name: str):
+    return [c for c in list(el) if local_name(c.tag) == name]
+
+
+def first(el, name: str):
+    for c in list(el):
+        if local_name(c.tag) == name:
+            return c
+    return None
+
+
+def iter_all(el, name: str):
+    for c in el.iter():
+        if local_name(c.tag) == name:
+            yield c
+
+
+def attr(el, name: str, default: str = "") -> str:
+    """取无命名空间属性；`xml:lang` 等带命名空间的按本地名兜底取一次。"""
+    if name in el.attrib:
+        return el.attrib[name]
+    for k, v in el.attrib.items():
+        if local_name(k) == name.lower():
+            return v
+    return default
+
+
+# --------------------------------------------------------------------------
+# OPF / container
+# --------------------------------------------------------------------------
+
+# --- 归档文件名 -----------------------------------------------------------
+#
+# OCF 规定 ZIP 条目名是 UTF-8。通用标志位 11（0x800）置位时 zipfile 按 UTF-8
+# 解码；未置位时它按 CP437 解，中文/非 ASCII 名就变成乱码，`OEBPS/雪.xhtml`
+# 之类合法名字查不到。这里按字节重解一次，两种标志位都能定位到同一个条目。
+
+def fix_zip_name(info: zipfile.ZipInfo) -> str:
+    if info.flag_bits & 0x800:
+        return info.filename
+    try:
+        return info.filename.encode("cp437").decode("utf-8")
+    except (UnicodeEncodeError, UnicodeDecodeError):
+        return info.filename
+
+
+class ZipBook:
+    """以「规范化后的 UTF-8 归档路径」为键的只读视图。"""
+
+    def __init__(self, z: zipfile.ZipFile) -> None:
+        self._z = z
+        self._by_name: dict[str, zipfile.ZipInfo] = {}
+        for info in z.infolist():
+            self._by_name[norm_zip_path(fix_zip_name(info))] = info
+
+    def namelist(self) -> list[str]:
+        return list(self._by_name)
+
+    def getinfo(self, name: str) -> zipfile.ZipInfo:
+        key = norm_zip_path(name)
+        if key not in self._by_name:
+            raise KeyError(name)
+        return self._by_name[key]
+
+    def read(self, name) -> bytes:
+        if isinstance(name, zipfile.ZipInfo):
+            return self._z.read(name)
+        return self._z.read(self.getinfo(name))
+
+
+def find_rootfile(z: zipfile.ZipFile) -> str:
+    """按 OCF 读 container.xml 的 rootfile；缺失才退回首个 .opf。"""
+    try:
+        raw = z.read("META-INF/container.xml")
+    except KeyError:
+        raw = None
+    if raw is not None:
+        try:
+            root = xml_root(raw)
+            for rf in iter_all(root, "rootfile"):
+                full = attr(rf, "full-path")
+                if full:
+                    return resolve_href("", full)[0]
+        except ET.ParseError:
+            pass
+    for n in z.namelist():
+        if n.lower().endswith(".opf"):
+            return norm_zip_path(n)
+    raise ValueError("EPUB 中没有 .opf 文件（container.xml 缺失且无 .opf）")
+
+
+def parse_opf(z: zipfile.ZipFile, opf_path: str) -> dict:
+    root = xml_root(z.read(opf_path))
+    base = posixpath.dirname(opf_path)
+
+    package = root
+    if local_name(root.tag) != "package":
+        package = next(iter_all(root, "package"), root)
+
+    md = first(package, "metadata")
+    title = ""
+    author = ""
+    if md is not None:
+        for t in iter_all(md, "title"):
+            title = "".join(t.itertext()).strip()
+            break
+        for c in iter_all(md, "creator"):
+            author = "".join(c.itertext()).strip()
+            break
+    unique_id = attr(package, "unique-identifier")
+    identifiers = []
+    if md is not None:
+        for ident in iter_all(md, "identifier"):
+            identifiers.append({
+                "id": attr(ident, "id"),
+                "value": "".join(ident.itertext()).strip(),
+                "scheme": attr(ident, "scheme"),
+            })
+    book_id = ""
+    for it in identifiers:
+        if unique_id and it["id"] == unique_id:
+            book_id = it["value"]
+            break
+    if not book_id and identifiers:
+        book_id = identifiers[0]["value"]
+
+    manifest = {}
+    man = first(package, "manifest")
+    items = kids(man, "item") if man is not None else []
+    for it in items:
+        iid = attr(it, "id")
+        if not iid:
+            continue
+        href = attr(it, "href")
+        path, _frag = resolve_href(base, href)
+        manifest[iid] = {
+            "id": iid,
+            "href": href,
+            "path": path,
+            "media_type": attr(it, "media-type").strip().lower(),
+            "properties": attr(it, "properties").split(),
+            "fallback": attr(it, "fallback"),
+        }
+    media = {v["path"].lower(): v["media_type"] for v in manifest.values()}
+
+    spine_el = first(package, "spine")
+    spine = []
+    toc_id = attr(spine_el, "toc") if spine_el is not None else ""
+    if spine_el is not None:
+        for ir in kids(spine_el, "itemref"):
+            idref = attr(ir, "idref")
+            it = manifest.get(idref)
+            spine.append({
+                "idref": idref,
+                "linear": attr(ir, "linear", "yes").strip().lower() != "no",
+                "properties": attr(ir, "properties").split(),
+                "item": it,
+            })
+    return {
+        "base": base,
+        "title": title,
+        "author": author,
+        "book_id": book_id,
+        "manifest": manifest,
+        "media": media,
+        "spine": spine,
+        "toc_id": toc_id,
+        "version": attr(package, "version"),
+    }
+
+
+# --------------------------------------------------------------------------
+# XHTML -> 保留结构的片段
+# --------------------------------------------------------------------------
+
+VOID = {"br", "hr", "img", "area", "base", "col", "embed", "input", "link",
+        "meta", "param", "source", "track", "wbr"}
+
+DROP = {"script", "style", "head", "title", "meta", "link", "template",
+        "noscript", "iframe", "object", "audio", "video", "canvas", "svg"}
+
+KEEP = {
+    "h1", "h2", "h3", "h4", "h5", "h6", "p", "div", "blockquote", "pre",
+    "ul", "ol", "li", "dl", "dt", "dd", "table", "caption", "thead",
+    "tbody", "tfoot", "tr", "td", "th", "figure", "figcaption", "hr",
+    "section", "article", "header", "footer", "aside", "main", "nav",
+    "a", "em", "strong", "i", "b", "u", "s", "span", "sup", "sub", "code",
+    "kbd", "samp", "mark", "q", "cite", "abbr", "time", "small", "big",
+    "ruby", "rt", "rp", "bdi", "bdo", "br", "img",
+}
+
+BLOCK = {"h1", "h2", "h3", "h4", "h5", "h6", "p", "div", "blockquote",
+         "pre", "ul", "ol", "li", "dl", "dt", "dd", "table", "tr", "td",
+         "th", "figure", "figcaption", "hr", "section", "article", "header",
+         "footer", "aside", "main", "nav", "caption"}
+
+
+class Node:
+    __slots__ = ("tag", "attrs", "children", "text")
+
+    def __init__(self, tag, attrs=None, text=""):
+        self.tag = tag
+        self.attrs = dict(attrs or {})
+        self.children = []
+        self.text = text
+
+
+class TreeBuilder(HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.root = Node("#root")
+        self.stack = [self.root]
+
+    def handle_starttag(self, tag, attrs):
+        node = Node(tag, attrs)
+        self.stack[-1].children.append(node)
+        if tag not in VOID:
+            self.stack.append(node)
+
+    def handle_startendtag(self, tag, attrs):
+        self.stack[-1].children.append(Node(tag, attrs))
+
+    def handle_endtag(self, tag):
+        for i in range(len(self.stack) - 1, 0, -1):
+            if self.stack[i].tag == tag:
+                del self.stack[i:]
+                return
+
+    def handle_data(self, data):
+        if data:
+            self.stack[-1].children.append(Node("#text", text=data))
+
+
+def is_hidden(node: Node) -> bool:
+    a = node.attrs
+    if "hidden" in a:
+        return True
+    if a.get("aria-hidden", "").lower() == "true":
+        return True
+    style = a.get("style", "").replace(" ", "").lower()
+    return "display:none" in style or "visibility:hidden" in style
+
+
+class Exporter:
+    """把 DOM 转成受限的 HTML 片段；链接改写成章节跳转，图片内嵌为 data URI。"""
+
+    def __init__(self, z: zipfile.ZipFile, base: str, chapter_paths: list[str],
+                 embed_images: bool = True, budget: int = 12 * 1024 * 1024):
+        self.z = z
+        self.base = base
+        self.chapter_paths = chapter_paths
+        self.embed_images = embed_images
+        self.budget = budget
+
+    def rewrite_link(self, href: str) -> tuple[int, str] | None:
+        path, frag = resolve_href(self.base, href)
+        for i, p in enumerate(self.chapter_paths):
+            if p == path:
+                return i, frag
+        return None
+
+    def image_html(self, node: Node) -> str:
+        src = node.attrs.get("src", "")
+        alt = node.attrs.get("alt", "")
+        path, _frag = resolve_href(self.base, src)
+        label = htmlescape(alt or posixpath.basename(path) or "图片")
+        if self.embed_images and path in self.z.namelist():
+            info = self.z.getinfo(path)
+            if info.file_size <= self.budget:
+                data = self.z.read(path)
+                self.budget -= len(data)
+                mime = attr_simple(node, "media-type") or guess_mime(path)
+                b64 = base64.b64encode(data).decode("ascii")
+                return '<img alt="%s" src="data:%s;base64,%s">' % (label, mime, b64)
+        return '<span class="missing-image">［图片：%s］</span>' % label
+
+    def walk(self, node: Node, out: list[str]) -> None:
+        tag = node.tag
+        if tag == "#text":
+            out.append(htmlescape(node.text))
+            return
+        if tag == "#root":
+            for c in node.children:
+                self.walk(c, out)
+            return
+        if tag in DROP or is_hidden(node):
+            return
+        if tag == "br":
+            out.append("<br>")
+            return
+        if tag == "img":
+            out.append(self.image_html(node))
+            return
+        if tag == "a":
+            href = node.attrs.get("href", "")
+            target = self.rewrite_link(href) if href else None
+            attrs = []
+            if target is not None:
+                attrs.append('data-ch="%d"' % target[0])
+                if target[1]:
+                    attrs.append('data-frag="%s"' % htmlescape(target[1], quote=True))
+                attrs.append('href="#"')
+            elif href:
+                attrs.append('href="%s"' % htmlescape(href, quote=True))
+            add_common(node, attrs)
+            out.append("<a %s>" % " ".join(attrs) if attrs else "<a>")
+            for c in node.children:
+                self.walk(c, out)
+            out.append("</a>")
+            return
+        if tag not in KEEP:
+            for c in node.children:
+                self.walk(c, out)
+            return
+        attrs = []
+        add_common(node, attrs)
+        open_tag = "<%s%s>" % (tag, (" " + " ".join(attrs)) if attrs else "")
+        close_tag = "</%s>" % tag
+        out.append(open_tag)
+        if tag == "pre":
+            text = "".join(
+                c.text if c.tag == "#text" else "".join(text_of(c)) for c in node.children
+            )
+            out.append(htmlescape(text))
+        else:
+            for c in node.children:
+                self.walk(c, out)
+        out.append(close_tag)
+
+
+def attr_simple(node: Node, name: str) -> str:
+    return node.attrs.get(name, "")
+
+
+def text_of(node: Node) -> list[str]:
+    if node.tag == "#text":
+        return [node.text]
+    out = []
+    for c in node.children:
+        out.extend(text_of(c))
+    return out
+
+
+def add_common(node: Node, attrs: list[str]) -> None:
+    for name in ("id", "lang", "dir", "class"):
+        v = node.attrs.get(name)
+        if v:
+            attrs.append('%s="%s"' % (name, htmlescape(v, quote=True)))
+    for k, v in node.attrs.items():
+        if k.startswith("xml:") and k != "xml:lang":
+            continue
+        if k in ("epub:type",):
+            attrs.append('data-epub-type="%s"' % htmlescape(v, quote=True))
+
+
+def guess_mime(path: str) -> str:
+    ext = posixpath.splitext(path.lower())[1]
+    return {
+        ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+        ".gif": "image/gif", ".svg": "image/svg+xml", ".webp": "image/webp",
+        ".woff": "font/woff", ".woff2": "font/woff2", ".ttf": "font/ttf",
+        ".otf": "font/otf", ".css": "text/css",
+    }.get(ext, "application/octet-stream")
+
+
+def clean_title_text(node: Node) -> str:
+    return re.sub(r"\s+", " ", "".join(text_of(node))).strip()
+
+
+# --------------------------------------------------------------------------
+# 导航：EPUB3 nav 与 EPUB2 NCX
+# --------------------------------------------------------------------------
+
+def node_label(node) -> str:
+    """把节点当作标签文字：字符数据优先，空则退到 alt → 后代 title → aria-label。
+
+    nav 项的内容模型允许嵌入资源（`<a href="…"><img alt="Illustrations"/></a>`），
+    只取字符数据会得到空标签，整条目录项被丢掉。
+    """
+    text = re.sub(r"\s+", " ", "".join(node.itertext())).strip()
+    if text:
+        return text
+    for d in node.iter():
+        name = local_name(d.tag)
+        if name in ("img", "image"):
+            alt = attr(d, "alt").strip()
+            if alt:
+                return alt
+        elif name == "title":
+            t = re.sub(r"\s+", " ", "".join(d.itertext())).strip()
+            if t:
+                return t
+    return attr(node, "aria-label").strip()
+
+
+def doc_base_dir(root, path: str) -> str:
+    """文档有效基址目录：`<base href>` 存在时相对文档解析，否则取所在目录。"""
+    for b in iter_all(root, "base"):
+        href = attr(b, "href").strip()
+        if href:
+            p, _frag = resolve_href(posixpath.dirname(path), href)
+            return p
+    return posixpath.dirname(path)
+
+
+def parse_nav(z: zipfile.ZipFile, path: str, base: str) -> list[dict]:
+    root = xml_root(z.read(path))
+    base = doc_base_dir(root, path)
+    nav = None
+    for cand in iter_all(root, "nav"):
+        etype = ""
+        for k, v in cand.attrib.items():
+            if local_name(k) == "type":
+                etype = v
+        if "toc" in etype.split():
+            nav = cand
+            break
+    if nav is None:
+        nav = next(iter_all(root, "nav"), None)
+    if nav is None:
+        return []
+    out = []
+
+    def walk(ol, level):
+        for li in kids(ol, "li"):
+            label = ""
+            target = ""
+            for c in li:
+                if local_name(c.tag) in ("a", "span"):
+                    label = node_label(c)
+                    target = attr(c, "href")
+                    break
+            if label:
+                p, frag = resolve_href(base, target)
+                out.append({"level": level, "title": label, "path": p, "frag": frag})
+            for sub in kids(li, "ol"):
+                walk(sub, level + 1)
+
+    for ol in kids(nav, "ol"):
+        walk(ol, 0)
+        break
+    return out
+
+
+def parse_ncx(z: zipfile.ZipFile, path: str, base: str) -> list[dict]:
+    root = xml_root(z.read(path))
+    navmap = next(iter_all(root, "navmap"), None)
+    out = []
+
+    def walk(parent, level):
+        for np in kids(parent, "navpoint"):
+            label = ""
+            for t in iter_all(np, "text"):
+                label = re.sub(r"\s+", " ", "".join(t.itertext())).strip()
+                break
+            c = first(np, "content")
+            src = attr(c, "src") if c is not None else ""
+            p, frag = resolve_href(base, src)
+            out.append({"level": level, "title": label or posixpath.basename(p),
+                        "path": p, "frag": frag})
+            walk(np, level + 1)
+
+    if navmap is not None:
+        walk(navmap, 0)
+    return out
+
+
+def choose_toc(z, opf, names):
+    """按 EPUB3 nav → spine@toc NCX → 任意 NCX 的顺序选一份目录。"""
+    manifest = opf["manifest"]
+    base = opf["base"]
+    # 1) manifest 中 properties 含 nav 的 XHTML
+    for it in manifest.values():
+        if "nav" in it["properties"] and it["path"] in names:
+            try:
+                items = parse_nav(z, it["path"], posixpath.dirname(it["path"]))
+                if items:
+                    return items, "nav"
+            except (ET.ParseError, KeyError):
+                pass
+    # 2) spine@toc 指向的 NCX
+    candidates = []
+    if opf["toc_id"] and opf["toc_id"] in manifest:
+        candidates.append(manifest[opf["toc_id"]]["path"])
+    # 3) 其余 NCX
+    for it in manifest.values():
+        if it["path"].lower().endswith(".ncx"):
+            candidates.append(it["path"])
+    seen = set()
+    for path in candidates:
+        if path in seen or path not in names:
+            continue
+        seen.add(path)
+        try:
+            items = parse_ncx(z, path, posixpath.dirname(path))
+        except (ET.ParseError, KeyError):
+            items = []
+        if items:
+            return items, "ncx"
+    return [], ""
+
+
+# --------------------------------------------------------------------------
+# 正文
+# --------------------------------------------------------------------------
+
+def build_chapters(z: zipfile.ZipFile, opf: dict, names: set[str]) -> tuple[list[dict], list[str], list[str]]:
+    warnings = []
+    # 先确定要读的 xhtml/svg 章节（跟随 fallback 链）
+    plan = []
+    for entry in opf["spine"]:
+        it = entry["item"]
+        if it is None:
+            warnings.append("spine 引用了不存在的 manifest id：%s" % entry["idref"])
+            continue
+        cur = it
+        chain = 0
+        while cur is not None and cur["media_type"] not in (XHTML_TYPES | {SVG_TYPE}):
+            fb = opf["manifest"].get(cur.get("fallback") or "")
+            if fb is None or chain > 8:
+                cur = None
+                break
+            cur = fb
+            chain += 1
+        if cur is None:
+            warnings.append("资源 %s 的媒体类型 %s 不可阅读且无可用 fallback"
+                            % (it["path"], it["media_type"] or "（未声明）"))
+            continue
+        plan.append((entry, cur))
+
+    paths = [p["path"] for _e, p in plan]
+    exporter = Exporter(z, "", paths)
+    chapters = []
+    for entry, item in plan:
+        path = item["path"]
+        if path not in names:
+            warnings.append("章节文件缺失：%s" % path)
+            continue
+        base = posixpath.dirname(path)
+        raw = z.read(path)
+        title = ""
+        lang = ""
+        direction = ""
+        if item["media_type"] == SVG_TYPE:
+            # 独立 SVG：作为一张图保留，至少一页可见内容
+            data = raw
+            b64 = base64.b64encode(data).decode("ascii")
+            html = ('<div class="svg-page"><img alt="%s" src="data:image/svg+xml;base64,%s"></div>'
+                    % (htmlescape(posixpath.basename(path)), b64))
+        else:
+            text = decode_markup(raw)
+            builder = TreeBuilder()
+            builder.feed(text)
+            builder.close()
+            body = None
+            for n in iter_all_html(builder.root, "body"):
+                body = n
+                break
+            body = body or builder.root
+            for h in ("h1", "h2", "h3"):
+                found = next(iter_nodes(body, h), None)
+                if found is not None:
+                    title = clean_title_text(found)
+                    if title:
+                        break
+            # 语言/方向：`xml:lang` 与 `dir` 通常写在 `<html>` 上，body 上没有时
+            # 沿祖先取第一个声明（EPUB 3 允许两者任一处，都是继承语义）。
+            lang = ""
+            direction = ""
+            roots = [body]
+            roots.extend(iter_all_html(builder.root, "html"))
+            roots.append(builder.root)
+            for n in roots:
+                if not lang:
+                    lang = n.attrs.get("lang", "") or n.attrs.get("xml:lang", "")
+                if not direction:
+                    direction = n.attrs.get("dir", "")
+                if lang and direction:
+                    break
+            exporter.base = base
+            out: list[str] = []
+            for c in body.children:
+                exporter.walk(c, out)
+            html = "".join(out)
+        chapters.append({"title": title, "html": html, "lang": lang, "dir": direction})
+    return chapters, paths, warnings
+
+
+def iter_all_html(node: Node, tag: str):
+    if node.tag == tag:
+        yield node
+    for c in node.children:
+        yield from iter_all_html(c, tag)
+
+
+def iter_nodes(node: Node, tag: str):
+    return iter_all_html(node, tag)
+
+
+# --------------------------------------------------------------------------
+# 模板
+# --------------------------------------------------------------------------
 
 HTML_TEMPLATE = r'''<!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="__LANG__">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -200,12 +969,19 @@ body{
   max-width:760px; margin:0 auto; padding:48px 56px 120px;
   font-size:18px; line-height:2.0; letter-spacing:.02em;
 }
-#page h2{
-  font-size:26px; line-height:1.5; text-align:center; margin:0 0 44px;
-  font-weight:600; letter-spacing:.08em;
-}
+#page h1,#page h2,#page h3,#page h4{line-height:1.5; margin:1.6em 0 .8em; font-weight:600}
+#page h1{font-size:26px; text-align:center; letter-spacing:.08em; margin-top:0}
+#page h2{font-size:23px}
+#page h3{font-size:20px}
 #page p{margin:0 0 1.05em; text-indent:2em; text-align:justify}
-#page p.first{text-indent:0}
+#page li p{text-indent:0}
+#page ul,#page ol{margin:0 0 1.05em 1.4em; padding:0}
+#page table{border-collapse:collapse; margin:0 0 1.2em; width:100%}
+#page td,#page th{border:1px solid var(--line); padding:6px 10px; text-align:left}
+#page blockquote{margin:0 0 1.05em; padding-left:1em; border-left:3px solid var(--line); color:#555}
+#page pre{white-space:pre-wrap; background:#f7f2e7; padding:12px; overflow-x:auto}
+#page img{max-width:100%; height:auto; display:block; margin:0 auto}
+#page .missing-image{color:var(--muted); font-size:13px}
 #nav{
   flex:0 0 auto; display:flex; align-items:center; justify-content:center; gap:18px;
   padding:10px; background:var(--paper); border-top:1px solid var(--line);
@@ -214,7 +990,9 @@ body{
 body.night{--bg:#1b1a18; --paper:#24221f; --ink:#d8d2c6; --muted:#8f887c; --line:#3a3731; --accent:#c99a5b}
 body.night #bar .btn{background:#2c2925}
 body.night .toc-item:hover{background:#33302a}
-body.night #page{color:var(--ink)}
+body.night #page pre{background:#2c2925}
+@keyframes flash{from{background:#ffe9a8}to{background:transparent}}
+.target{animation:flash 1.2s ease-out}
 @media(max-width:820px){
   #side{position:absolute; z-index:4; height:100%}
   #page{padding:28px 22px 90px; font-size:17px}
@@ -247,14 +1025,21 @@ var idx = 0;
 var read = document.getElementById('read');
 var page = document.getElementById('page');
 function esc(s){var d=document.createElement('div');d.textContent=s;return d.innerHTML;}
-function render(){
+function show(i, frag){
+  if(!(i>=0 && i<chapters.length)) return;
+  idx = i;
   var c = chapters[idx];
-  var html = '<h2>' + esc(c.title) + '</h2>';
-  for (var i=0;i<c.paras.length;i++){
-    html += '<p' + (i===0?' class="first"':'') + '>' + esc(c.paras[i]) + '</p>';
-  }
+  var html = '';
+  if(!c.titleHtml && c.title && !/^<h[1-3][\s>]/i.test((c.html||'').trim())) html += '<h2>' + esc(c.title) + '</h2>';
+  html += c.html;
   page.innerHTML = html;
-  read.scrollTop = 0;
+  var target = null;
+  if(frag){
+    try { target = document.getElementById(frag) ||
+      document.getElementById(decodeURIComponent(frag)); } catch(e){ target = null; }
+  }
+  if(target){ target.scrollIntoView({block:'start'}); target.classList.add('target'); }
+  else { read.scrollTop = 0; }
   document.getElementById('pos').textContent = (idx+1) + ' / ' + chapters.length + ' 章';
   document.getElementById('prev').disabled = idx<=0;
   document.getElementById('next').disabled = idx>=chapters.length-1;
@@ -263,9 +1048,14 @@ function render(){
     nodes[j].classList.toggle('active', Number(nodes[j].dataset.idx)===idx);
   }
 }
-function goto(i){ if(i>=0 && i<chapters.length){ idx=i; render(); } }
+function goto(i, frag){ show(i, frag); }
 function buildToc(){
   var box = document.getElementById('tocList');
+  if(!toc.length){
+    for(var k=0;k<chapters.length;k++){
+      toc.push({level:0, title:chapters[k].title || ('第 '+(k+1)+' 章'), idx:k, frag:''});
+    }
+  }
   for (var i=0;i<toc.length;i++){
     var t = toc[i];
     if (t.idx===null || t.idx===undefined) continue;
@@ -273,12 +1063,18 @@ function buildToc(){
     b.className = 'toc-item' + (t.level>0?(' lv'+Math.min(t.level,2)):'');
     b.textContent = t.title || ('第 '+(t.idx+1)+' 章');
     b.dataset.idx = t.idx;
-    b.onclick = (function(k){ return function(){ goto(k); }; })(t.idx);
+    b.onclick = (function(k,f){ return function(){ goto(k,f); }; })(t.idx, t.frag||'');
     box.appendChild(b);
   }
 }
-document.getElementById('prev').onclick = function(){ goto(idx-1); };
-document.getElementById('next').onclick = function(){ goto(idx+1); };
+page.addEventListener('click', function(ev){
+  var a = ev.target.closest ? ev.target.closest('a[data-ch]') : null;
+  if(!a) return;
+  ev.preventDefault();
+  goto(Number(a.dataset.ch), a.dataset.frag || '');
+});
+document.getElementById('prev').onclick = function(){ goto(idx-1, ''); };
+document.getElementById('next').onclick = function(){ goto(idx+1, ''); };
 document.getElementById('tocBtn').onclick = function(){ document.getElementById('side').classList.toggle('hide'); };
 document.getElementById('smaller').onclick = function(){
   var s = parseFloat(getComputedStyle(page).fontSize); if(s>14) page.style.fontSize=(s-2)+'px';
@@ -288,36 +1084,124 @@ document.getElementById('bigger').onclick = function(){
 };
 document.getElementById('night').onclick = function(){ document.body.classList.toggle('night'); };
 document.addEventListener('keydown', function(e){
-  if(e.key==='ArrowLeft') goto(idx-1);
-  if(e.key==='ArrowRight') goto(idx+1);
+  if(e.key==='ArrowLeft') goto(idx-1, '');
+  if(e.key==='ArrowRight') goto(idx+1, '');
 });
 buildToc();
-render();
+show(0, '');
 </script>
 </body>
 </html>
 '''
 
 
+# --------------------------------------------------------------------------
+# 入口
+# --------------------------------------------------------------------------
+
+def jdump(obj) -> str:
+    return json.dumps(obj, ensure_ascii=False, separators=(",", ":")).replace("</", "<\\/")
+
+
+def parse_epub(epub_path: Path) -> dict:
+    with zipfile.ZipFile(epub_path) as raw_zip:
+        z = ZipBook(raw_zip)
+        names = set(z.namelist())
+        opf_path = find_rootfile(z)
+        opf = parse_opf(z, opf_path)
+        chapters, ch_paths, warnings = build_chapters(z, opf, names)
+        if not chapters:
+            raise ValueError("没有可阅读的章节（spine 为空或全部资源不可读）")
+        toc_items, source = choose_toc(z, opf, names)
+        index_of = {ch: i for i, ch in enumerate(ch_paths)}
+        toc = []
+        for it in toc_items:
+            idx = index_of.get(it["path"])
+            toc.append({"level": it["level"], "title": it["title"],
+                        "idx": idx, "frag": it["frag"]})
+        # 章节标题：正文 h1–h3 → 目录首个指向该项的标题 → 文件名
+        by_idx = {}
+        for t in toc:
+            if t.get("idx") is not None and t["title"]:
+                by_idx.setdefault(t["idx"], t["title"])
+        for i, c in enumerate(chapters):
+            if not c["title"] and i in by_idx:
+                c["title"] = by_idx[i]
+        return {
+            "title": opf["title"] or "（无标题）",
+            "author": opf["author"],
+            "book_id": opf["book_id"],
+            "chapters": chapters,
+            "toc": toc,
+            "toc_source": source or "none",
+            "warnings": warnings,
+            "total_chars": sum(len(re.sub(r"<[^>]+>", "", c["html"])) for c in chapters),
+        }
+
+
+def _chapter_paths(opf: dict) -> list[str]:
+    out = []
+    for entry in opf["spine"]:
+        it = entry["item"]
+        if it is None:
+            continue
+        cur = it
+        chain = 0
+        while cur is not None and cur["media_type"] not in (XHTML_TYPES | {SVG_TYPE}):
+            cur = opf["manifest"].get(cur.get("fallback") or "")
+            chain += 1
+            if chain > 8:
+                cur = None
+        if cur is not None:
+            out.append(cur["path"])
+    return out
+
+
 def render(epub_path: Path, out_path: Path) -> dict:
-    title, author, chapters, toc, total_chars = parse_epub(epub_path)
+    info = parse_epub(epub_path)
+    lang = next((c["lang"] for c in info["chapters"] if c["lang"]), "zh-CN")
     doc = (
-        HTML_TEMPLATE.replace("__TITLE__", htmlmod.escape(title))
-        .replace("__AUTHOR__", htmlmod.escape(author))
-        .replace("__CHAPTERS__", jdump(chapters))
-        .replace("__TOC__", jdump(toc))
+        HTML_TEMPLATE.replace("__LANG__", htmlescape(lang))
+        .replace("__TITLE__", htmlescape(info["title"]))
+        .replace("__AUTHOR__", htmlescape(info["author"]))
+        .replace("__CHAPTERS__", jdump(info["chapters"]))
+        .replace("__TOC__", jdump(info["toc"]))
     )
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    out_path.write_text(doc, encoding="utf-8")
+    fd, tmp = tempfile.mkstemp(prefix=".moonread-", suffix=".html", dir=str(out_path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(doc)
+        os.replace(tmp, out_path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
     return {
         "out": str(out_path),
         "bytes": out_path.stat().st_size,
-        "chapters": len(chapters),
-        "toc_items": len(toc),
-        "body_chars": total_chars,
-        "title": title,
-        "author": author,
+        "chapters": len(info["chapters"]),
+        "toc_items": len(info["toc"]),
+        "body_chars": info["total_chars"],
+        "title": info["title"],
+        "author": info["author"],
+        "toc_source": info["toc_source"],
+        "warnings": info["warnings"],
     }
+
+
+def same_file(a: Path, b: Path) -> bool:
+    try:
+        if a.exists() and b.exists():
+            return os.path.samefile(a, b)
+    except OSError:
+        pass
+    try:
+        return a.resolve() == b.resolve()
+    except OSError:
+        return False
 
 
 def main(argv=None) -> int:
@@ -332,19 +1216,25 @@ def main(argv=None) -> int:
         print("错误：找不到 EPUB 文件：%s" % args.epub, file=sys.stderr)
         return 2
     out = args.output or args.epub.with_suffix(".html")
+    if same_file(args.epub, out):
+        print("错误：输出路径与输入 EPUB 是同一个文件，拒绝覆盖原书：%s" % out,
+              file=sys.stderr)
+        return 4
 
     try:
         info = render(args.epub, out)
-    except (zipfile.BadZipFile, ValueError, ET.ParseError) as exc:
+    except (zipfile.BadZipFile, ValueError, ET.ParseError, KeyError) as exc:
         print("错误：解析 EPUB 失败：%s" % exc, file=sys.stderr)
         return 3
 
+    for w in info["warnings"]:
+        print("告警：%s" % w, file=sys.stderr)
     print("输出：%s" % info["out"])
     print("大小：%.2f MB" % (info["bytes"] / 1024 / 1024))
     print("书名：%s" % info["title"])
     print("作者：%s" % info["author"])
-    print("章节：%d，目录项：%d，正文约 %d 字" % (
-        info["chapters"], info["toc_items"], info["body_chars"]
+    print("章节：%d，目录项：%d（来源 %s），正文约 %d 字" % (
+        info["chapters"], info["toc_items"], info["toc_source"], info["body_chars"]
     ))
     return 0
 

@@ -123,13 +123,12 @@ test "EPUB2 + NCX 双支持" {
   assert_true(b.ncx_toc.length() == 2, msg="NCX 两项")
   assert_true(b.ncx_toc[1].label == "第二章", msg="NCX 标签")
   assert_true(b.nav_toc.length() == 0, msg="无 nav")
+  // spine@toc 指向 NCX，但 NCX 不在 spine 里：它只是目录资源，不是章节（T1）。
+  assert_true(@epub.chapter_paths(b).length() == 2, msg="NCX 不计入章节")
+  // `dcterms:modified` 是 EPUB 3 的要求：合法 EPUB 2 缺它不该报警（B11）。
   assert_true(
-    @epub.chapter_paths(b).length() == 2,
-    msg="NCX 不计入章节（linear=no）",
-  )
-  assert_true(
-    warning_count(b, "dcterms:modified") == 1,
-    msg="EPUB2 缺 modified 只告警",
+    warning_count(b, "dcterms:modified") == 0,
+    msg="EPUB2 缺 modified 不应告警",
   )
 }
 
@@ -901,9 +900,10 @@ test "nav 前缀按大小写原样匹配，外来大写前缀不冒充 OPS" {
 }
 
 ///|
-/// 本轮驳回核心（合法内部参数实体）：EPUB 3.3 §3.9 未禁内部参数实体，
-/// OPF 用 <!ENTITY % name "value"> 声明 + %name; 构造标题应完整解析。
-test "合法内部参数实体标题端到端不丢失" {
+/// 实体声明内的参数实体引用违反 XML 1.0 §2.8 WFC「PEs in Internal Subset」，
+/// 不是合法输入：strict 解析 OPF 必须报错并点名该约束；lenient 按脏输入
+/// 恢复，标题不丢失。两种结果都与声明一致，见 §2.10 输入输出对照。
+test "实体声明内的参数实体引用：OPF strict 报错、lenient 恢复" {
   let opf = @util.join_nl([
     "<?xml version=\"1.0\"?>", "<!DOCTYPE package [", "  <!ENTITY % book.name \"月亮与六便士\">",
     "  <!ENTITY book.title \"内部实体书名：%book.name;\">", "]>", "<package xmlns=\"http://www.idpf.org/2007/opf\" version=\"3.0\" unique-identifier=\"uid\">",
@@ -911,11 +911,43 @@ test "合法内部参数实体标题端到端不丢失" {
     "  </metadata>", "  <manifest/><spine/>", "</package>",
   ])
   match @epub.parse_opf("OEBPS/content.opf", opf, false) {
-    Err(_) => panic()
+    Ok(_) => panic()
+    Err(e) =>
+      assert_true(
+        @util.contains(e, "PEs in Internal Subset"),
+        msg="strict 应报告 WFC：" + e,
+      )
+  }
+  match @epub.parse_opf("OEBPS/content.opf", opf, true) {
+    Err(e) => assert_true(false, msg="lenient 应恢复：" + e)
     Ok(info) =>
       assert_true(
         info.metadata.title == "内部实体书名：月亮与六便士",
-        msg="参数实体标题：" + info.metadata.title,
+        msg="lenient 恢复后的标题：" + info.metadata.title,
+      )
+  }
+}
+
+///|
+/// 合法位置的参数实体：内部子集只有 `<!ENTITY % n "v">` 声明，以及声明之间的
+/// `%d;` 引用（intSubset → DeclSep）。strict 必须接受。注意正文用到的实体
+/// 声明在 `%d;` **之前**——按 XML 1.0 §5.1，未读取的参数实体引用之后的声明
+/// 不得处理。
+test "仅声明与声明之间的参数实体：OPF strict 接受" {
+  let opf = @util.join_nl([
+    "<?xml version=\"1.0\"?>", "<!DOCTYPE package [", "  <!ENTITY % unused \"片段\">",
+    "  <!ENTITY % d '<!ENTITY ghost \"x\">'>", "  <!ENTITY book.title \"合法内部实体书名\">",
+    "  %d;", "]>", "<package xmlns=\"http://www.idpf.org/2007/opf\" version=\"3.0\" unique-identifier=\"uid\">",
+    "  <metadata xmlns:dc=\"http://purl.org/dc/elements/1.1/\">", "    <dc:title>&book.title;</dc:title>",
+    "  </metadata>", "  <manifest/><spine/>", "</package>",
+  ])
+  match @epub.parse_opf("OEBPS/content.opf", opf, false) {
+    Err(e) =>
+      assert_true(false, msg="合法位置的参数实体应被接受：" + e)
+    Ok(info) =>
+      assert_true(
+        info.metadata.title == "合法内部实体书名",
+        msg="标题：" + info.metadata.title,
       )
   }
 }
@@ -945,13 +977,754 @@ test "案例 D 夹具：外来命名空间同名入口不污染真实 EPUB" {
 }
 
 ///|
-/// 案例 E 的磁盘夹具：走完整容器 -> fzip -> OPF 链路，
-/// 内部参数实体构造的标题必须保真。
-test "案例 E 夹具：合法内部参数实体在真实 EPUB 中保真" {
+/// 案例 E3 的磁盘夹具（非良构输入的恢复样例）：OPF 在实体声明内引用参数实体，
+/// 违反 WFC「PEs in Internal Subset」。`open` 先 strict 失败、再 lenient 重试：
+/// 书仍可读、标题不丢，并带一条点名该约束的降级告警。
+test "案例 E3 夹具：实体声明内的参数实体引用被 strict 拒绝后 lenient 恢复" {
   let b = open_fixture("semantic-param-entity")
   assert_true(
     b.metadata.title == "内部实体书名：月亮与六便士",
-    msg="参数实体标题：" + b.metadata.title,
+    msg="lenient 恢复后的标题：" + b.metadata.title,
   )
   assert_true(@epub.chapter_paths(b).length() == 2, msg="章节不丢失")
+  assert_true(
+    warning_count(b, "PEs in Internal Subset") >= 1,
+    msg="降级告警应点名被违反的良构约束",
+  )
+}
+
+///|
+fn array_has_str(xs : Array[String], want : String) -> Bool {
+  for x in xs {
+    if x == want {
+      return true
+    }
+  }
+  false
+}
+
+///|
+/// B2：nav 项的可见内容可以是嵌入资源（`<a><img alt="Illustrations"/></a>`），
+/// 也可以由 `<base href>` 改写相对引用的解析基址。旧实现两样都丢：
+/// 标签为空、路径解析到 nav 所在目录。
+test "B2 nav：图片替代文本作标签，base href 改写解析基址" {
+  let nav = @util.join_nl([
+    "<?xml version=\"1.0\"?>", "<html xmlns=\"http://www.w3.org/1999/xhtml\" xmlns:epub=\"http://www.idpf.org/2007/ops\">",
+    "<head><title>Book</title><base href=\"Text/\"/></head><body>", "<nav epub:type=\"toc\"><ol>",
+    "  <li><a href=\"appendix.xhtml#note\"><img src=\"../fig.png\" alt=\"Appendix\"/></a></li>",
+    "  <li><a href=\"ch1.xhtml\"><img src=\"../fig.png\"/></a></li>", "</ol></nav></body></html>",
+  ])
+  match @epub.parse_nav("OPS/nav.xhtml", nav) {
+    Err(e) => assert_true(false, msg="nav 应解析成功：" + e)
+    Ok((points, _)) => {
+      assert_true(points.length() == 2, msg="两项目录")
+      assert_true(
+        points[0].label == "Appendix",
+        msg="图片 alt 作标签：" + points[0].label,
+      )
+      assert_true(
+        points[0].path == "OPS/Text/appendix.xhtml",
+        msg="base href 参与解析：" + points[0].path,
+      )
+      assert_true(points[0].fragment == "note", msg="片段保留")
+      // 无 alt / 无文字时退到文件名以外的空标签，但不 panic，路径依然可解析。
+      assert_true(
+        points[1].path == "OPS/Text/ch1.xhtml",
+        msg="第二项路径：" + points[1].path,
+      )
+    }
+  }
+}
+
+///|
+/// B3：`properties` / `fallback` / `epub:type` 都是空白分隔列表，空白可以是
+/// 字符引用写出的 TAB（`nav&#x9;svg`）。旧实现只按空格切，整份 nav 消失。
+test "B3 properties 里的字符引用空白同样分词" {
+  let items : Array[(String, String)] = [
+    (
+      "META-INF/container.xml",
+      @util.join_nl([
+        "<?xml version=\"1.0\"?>", "<container version=\"1.0\" xmlns=\"urn:oasis:names:tc:opendocument:xmlns:container\">",
+        "<rootfiles><rootfile full-path=\"OEBPS/content.opf\" media-type=\"application/oebps-package+xml\"/></rootfiles>",
+        "</container>",
+      ]),
+    ),
+    (
+      "OEBPS/content.opf",
+      @util.join_nl([
+        "<?xml version=\"1.0\"?>", "<package xmlns=\"http://www.idpf.org/2007/opf\" version=\"3.0\" unique-identifier=\"uid\">",
+        "  <metadata xmlns:dc=\"http://purl.org/dc/elements/1.1/\">", "    <dc:identifier id=\"uid\">urn:uuid:tab-props</dc:identifier>",
+        "    <dc:title>分词汇总</dc:title><dc:language>zh</dc:language>", "    <meta property=\"dcterms:modified\">2026-11-19T00:00:00Z</meta>",
+        "  </metadata>", "  <manifest>", "    <item id=\"nav\" href=\"nav.xhtml\" media-type=\"application/xhtml+xml\" properties=\"nav&#x9;svg\"/>",
+        "    <item id=\"ch1\" href=\"ch1.xhtml\" media-type=\"application/xhtml+xml\"/>",
+        "  </manifest>", "  <spine><itemref idref=\"ch1\"/></spine>", "</package>",
+      ]),
+    ),
+    (
+      "OEBPS/nav.xhtml",
+      @util.join_nl([
+        "<?xml version=\"1.0\"?>", "<html xmlns=\"http://www.w3.org/1999/xhtml\" xmlns:epub=\"http://www.idpf.org/2007/ops\">",
+        "<head><title>nav</title></head><body>", "<nav epub:type=\"toc&#x9;landmarks\"><ol><li><a href=\"ch1.xhtml\">正文</a></li></ol></nav>",
+        "</body></html>",
+      ]),
+    ),
+    (
+      "OEBPS/ch1.xhtml",
+      @util.join_nl([
+        "<?xml version=\"1.0\"?>", "<html xmlns=\"http://www.w3.org/1999/xhtml\"><head><title>正文</title></head>",
+        "<body><h1>正文</h1><p>一段。</p></body></html>",
+      ]),
+    ),
+  ]
+  match @epub.open(@container.archive("tab-props.epub", items)) {
+    Err(e) => assert_true(false, msg="应打开成功：" + e)
+    Ok(b) => {
+      let mut nav_props : Array[String] = []
+      for it in b.manifest {
+        if it.id == "nav" {
+          nav_props = it.properties
+        }
+      }
+      assert_true(
+        array_has_str(nav_props, "nav"),
+        msg="properties 应切出 nav",
+      )
+      assert_true(
+        array_has_str(nav_props, "svg"),
+        msg="properties 应切出 svg",
+      )
+      assert_true(
+        b.nav_toc.length() == 1,
+        msg="tab 分隔的 epub:type 仍应命中目录",
+      )
+    }
+  }
+}
+
+///|
+/// 最小归档：只给 container + OPF + 一个章节，其余按需补。
+fn open_custom(
+  name : String,
+  opf : String,
+  extra : Array[(String, String)],
+) -> @epub.EpubBook {
+  let items : Array[(String, String)] = [
+    (
+      "META-INF/container.xml",
+      @util.join_nl([
+        "<?xml version=\"1.0\"?>", "<container version=\"1.0\" xmlns=\"urn:oasis:names:tc:opendocument:xmlns:container\">",
+        "<rootfiles><rootfile full-path=\"OEBPS/content.opf\" media-type=\"application/oebps-package+xml\"/></rootfiles>",
+        "</container>",
+      ]),
+    ),
+    ("OEBPS/content.opf", opf),
+    (
+      "OEBPS/ch1.xhtml",
+      @util.join_nl([
+        "<?xml version=\"1.0\"?>", "<html xmlns=\"http://www.w3.org/1999/xhtml\"><head><title>一</title></head>",
+        "<body><h1>一</h1><p>一段。</p></body></html>",
+      ]),
+    ),
+  ]
+  for e in extra {
+    items.push(e)
+  }
+  match @epub.open(@container.archive(name, items)) {
+    Err(_) => panic()
+    Ok(b) => b
+  }
+}
+
+///|
+fn png_bytes_placeholder() -> String {
+  "\u{89}PNG\r\n\u{1a}\n"
+}
+
+///|
+/// B11：没有声明封面的书不能把正文第一张图当成封面；只有「推测」是独立的。
+test "B11 未声明封面：cover_path 为空，推测单独记录" {
+  let opf = @util.join_nl([
+    "<?xml version=\"1.0\"?>", "<package xmlns=\"http://www.idpf.org/2007/opf\" version=\"3.0\" unique-identifier=\"uid\">",
+    "  <metadata xmlns:dc=\"http://purl.org/dc/elements/1.1/\">", "    <dc:identifier id=\"uid\">urn:uuid:no-cover</dc:identifier>",
+    "    <dc:title>无封面</dc:title><dc:language>zh</dc:language>", "    <meta property=\"dcterms:modified\">2026-11-30T00:00:00Z</meta>",
+    "  </metadata>", "  <manifest>", "    <item id=\"ch1\" href=\"ch1.xhtml\" media-type=\"application/xhtml+xml\"/>",
+    "    <item id=\"temp\" href=\"fig.png\" media-type=\"image/png\"/>", "  </manifest>",
+    "  <spine><itemref idref=\"ch1\"/></spine>", "</package>",
+  ])
+  let b = open_custom("no-cover.epub", opf, [
+    ("OEBPS/fig.png", png_bytes_placeholder()),
+  ])
+  assert_true(
+    b.metadata.cover_path == "",
+    msg="未声明封面时 cover_path 为空",
+  )
+  assert_true(
+    b.metadata.cover_guess == "OEBPS/fig.png",
+    msg="推测单独记录：" + b.metadata.cover_guess,
+  )
+}
+
+///|
+/// B11：EPUB 3 两个封面机制并存时按版本取 `properties="cover-image"`，
+/// 而不是先命中的旧 `meta name="cover"`。
+test "B11 EPUB3 默认取 properties 封面" {
+  let opf = @util.join_nl([
+    "<?xml version=\"1.0\"?>", "<package xmlns=\"http://www.idpf.org/2007/opf\" version=\"3.0\" unique-identifier=\"uid\">",
+    "  <metadata xmlns:dc=\"http://purl.org/dc/elements/1.1/\">", "    <dc:identifier id=\"uid\">urn:uuid:two-covers</dc:identifier>",
+    "    <dc:title>双封面</dc:title><dc:language>zh</dc:language>", "    <meta property=\"dcterms:modified\">2026-11-30T00:00:00Z</meta>",
+    "    <meta name=\"cover\" content=\"old-img\"/>", "  </metadata>", "  <manifest>",
+    "    <item id=\"ch1\" href=\"ch1.xhtml\" media-type=\"application/xhtml+xml\"/>",
+    "    <item id=\"old-img\" href=\"old.png\" media-type=\"image/png\"/>", "    <item id=\"new-img\" href=\"new.png\" media-type=\"image/png\" properties=\"cover-image\"/>",
+    "  </manifest>", "  <spine><itemref idref=\"ch1\"/></spine>", "</package>",
+  ])
+  let b = open_custom("two-covers.epub", opf, [
+    ("OEBPS/old.png", png_bytes_placeholder()),
+    ("OEBPS/new.png", png_bytes_placeholder()),
+  ])
+  assert_true(
+    b.metadata.cover_path == "OEBPS/new.png",
+    msg="EPUB3 应取 properties 声明：" + b.metadata.cover_path,
+  )
+}
+
+///|
+/// B13：`metadata.modified` 只认**全书级**（无 refines）的那条。
+/// 旧实现取首个同名 property，把章节的修改时间当成全书时间。
+test "B13 全书 modified 忽略带 refines 的资源级声明" {
+  let opf = @util.join_nl([
+    "<?xml version=\"1.0\"?>", "<package xmlns=\"http://www.idpf.org/2007/opf\" version=\"3.0\" unique-identifier=\"uid\">",
+    "  <metadata xmlns:dc=\"http://purl.org/dc/elements/1.1/\">", "    <dc:identifier id=\"uid\">urn:uuid:modified</dc:identifier>",
+    "    <dc:title>时间</dc:title><dc:language>zh</dc:language>", "    <meta refines=\"#ch1\" property=\"dcterms:modified\">2001-01-01T00:00:00Z</meta>",
+    "    <meta property=\"dcterms:modified\">2024-06-01T00:00:00Z</meta>", "  </metadata>",
+    "  <manifest>", "    <item id=\"ch1\" href=\"ch1.xhtml\" media-type=\"application/xhtml+xml\"/>",
+    "  </manifest>", "  <spine><itemref idref=\"ch1\"/></spine>", "</package>",
+  ])
+  let b = open_custom("modified.epub", opf, [])
+  assert_true(
+    b.metadata.modified == "2024-06-01T00:00:00Z",
+    msg="全书时间：" + b.metadata.modified,
+  )
+}
+
+///|
+/// B4：一个 nav 文档里的 `toc` / `page-list` / `landmarks` 都要能查到。
+///
+/// 旧实现只把 `epub:type=toc` 那棵留下，纸书页码表与地标整棵消失，
+/// 而 EPUB 3.3 把 page-list 定为 SHOULD、landmarks 定为 MAY。
+test "B4 nav 分类型列表：page-list 与 landmarks 不丢" {
+  let nav = @util.join_nl([
+    "<?xml version=\"1.0\"?>", "<html xmlns=\"http://www.w3.org/1999/xhtml\" xmlns:epub=\"http://www.idpf.org/2007/ops\">",
+    "<head><title>导航</title></head><body>", "  <nav epub:type=\"toc\" aria-label=\"目录\"><ol><li><a href=\"ch1.xhtml\">第一章</a></li></ol></nav>",
+    "  <nav epub:type=\"page-list\" hidden=\"\"><ol>", "    <li><a href=\"ch1.xhtml#p1\">1</a></li>",
+    "    <li><a href=\"ch1.xhtml#p2\">2</a></li>", "  </ol></nav>", "  <nav epub:type=\"landmarks\"><h2>地标</h2><ol>",
+    "    <li><a epub:type=\"bodymatter\" href=\"ch1.xhtml\">正文</a></li>", "  </ol></nav>",
+    "</body></html>",
+  ])
+  match @epub.parse_nav_sections("OEBPS/nav.xhtml", nav) {
+    Err(_) => panic()
+    Ok((sections, warnings)) => {
+      assert_true(warnings.length() == 0, msg="规范文档无告警")
+      assert_true(
+        sections.length() == 3,
+        msg="三份列表：" + sections.length().to_string(),
+      )
+      let pages = @epub.nav_section_of(sections, "page-list")
+      assert_true(pages.length() == 2, msg="页码表两项")
+      assert_true(pages[1].fragment == "p2", msg="页码项保留片段")
+      let marks = @epub.nav_section_of(sections, "landmarks")
+      assert_true(marks.length() == 1, msg="地标一项")
+      assert_true(marks[0].href == "ch1.xhtml", msg="地标保留原始 href")
+    }
+  }
+}
+
+///|
+/// B4：NCX 的 `pageList` 与 `navList` 与 `navMap` 一样要保留。
+test "B4 NCX 的 pageList 与 navList 不丢" {
+  let ncx = @util.join_nl([
+    "<?xml version=\"1.0\"?>", "<ncx xmlns=\"http://www.daisy.org/z3986/2005/ncx/\" version=\"2005-1\">",
+    "<head><meta name=\"dtb:uid\" content=\"x\"/></head><docTitle><text>书</text></docTitle>",
+    "<navMap><navPoint id=\"n1\"><navLabel><text>第一章</text></navLabel><content src=\"ch1.xhtml\"/></navPoint></navMap>",
+    "<pageList><navLabel><text>页码</text></navLabel>", "<pageTarget id=\"p1\" type=\"normal\" value=\"1\"><navLabel><text>1</text></navLabel><content src=\"ch1.xhtml#p1\"/></pageTarget>",
+    "</pageList>", "<navList><navLabel><text>插图</text></navLabel>", "<navTarget id=\"f1\"><navLabel><text>图一</text></navLabel><content src=\"ch1.xhtml#fig1\"/></navTarget>",
+    "</navList>", "</ncx>",
+  ])
+  match @epub.parse_ncx_sections("OEBPS/toc.ncx", ncx) {
+    Err(_) => panic()
+    Ok((sections, _)) => {
+      let map = @epub.nav_section_of(sections, "navMap")
+      assert_true(map.length() == 1, msg="navMap 一项")
+      let pages = @epub.nav_section_of(sections, "pageList")
+      assert_true(pages.length() == 1, msg="pageList 一项")
+      assert_true(
+        pages[0].fragment == "p1",
+        msg="页码片段：" + pages[0].fragment,
+      )
+      let lists = @epub.nav_section_of(sections, "navList")
+      assert_true(lists.length() == 1, msg="navList 一项")
+      assert_true(
+        lists[0].label == "图一",
+        msg="navList 标签：" + lists[0].label,
+      )
+    }
+  }
+}
+
+///|
+/// B5：两个 guide 入口指向同一文件的不同锚点，不能塌成一条。
+test "B5 guide 保留片段：同文件的 text 与 bibliography 各是一条" {
+  let opf = @util.join_nl([
+    "<?xml version=\"1.0\"?>", "<package xmlns=\"http://www.idpf.org/2007/opf\" version=\"2.0\" unique-identifier=\"uid\">",
+    "  <metadata xmlns:dc=\"http://purl.org/dc/elements/1.1/\">", "    <dc:identifier id=\"uid\">urn:uuid:guide</dc:identifier>",
+    "    <dc:title>指南</dc:title><dc:language>zh</dc:language>", "  </metadata>",
+    "  <manifest>", "    <item id=\"ch1\" href=\"ch1.xhtml\" media-type=\"application/xhtml+xml\"/>",
+    "  </manifest>", "  <spine><itemref idref=\"ch1\"/></spine>", "  <guide>", "    <reference type=\"text\" title=\"正文\" href=\"ch1.xhtml#top\"/>",
+    "    <reference type=\"bibliography\" title=\"参考\" href=\"ch1.xhtml#bib\"/>",
+    "  </guide>", "</package>",
+  ])
+  let b = open_custom("guide.epub", opf, [])
+  assert_true(
+    b.guide.length() == 2,
+    msg="两条入口：" + b.guide.length().to_string(),
+  )
+  assert_true(
+    b.guide[0].fragment == "top",
+    msg="首条片段：" + b.guide[0].fragment,
+  )
+  assert_true(
+    b.guide[1].fragment == "bib",
+    msg="次条片段：" + b.guide[1].fragment,
+  )
+  assert_true(b.guide[1].path == "OEBPS/ch1.xhtml", msg="路径相同")
+  assert_true(
+    b.guide[1].href == "ch1.xhtml#bib",
+    msg="保留原始 href：" + b.guide[1].href,
+  )
+}
+
+///|
+/// B6：EPUB 3 没有 `epub:type=toc` 时不能拿任意 nav 顶替、遮住可用的 NCX。
+test "B6 缺 toc nav 时优先用 NCX，而不是第一个 nav" {
+  let opf = @util.join_nl([
+    "<?xml version=\"1.0\"?>", "<package xmlns=\"http://www.idpf.org/2007/opf\" version=\"3.0\" unique-identifier=\"uid\">",
+    "  <metadata xmlns:dc=\"http://purl.org/dc/elements/1.1/\">", "    <dc:identifier id=\"uid\">urn:uuid:b6</dc:identifier>",
+    "    <dc:title>缺 toc</dc:title><dc:language>zh</dc:language>", "    <meta property=\"dcterms:modified\">2026-11-30T00:00:00Z</meta>",
+    "  </metadata>", "  <manifest>", "    <item id=\"nav\" href=\"nav.xhtml\" media-type=\"application/xhtml+xml\" properties=\"nav\"/>",
+    "    <item id=\"ncx\" href=\"toc.ncx\" media-type=\"application/x-dtbncx+xml\"/>",
+    "    <item id=\"ch1\" href=\"ch1.xhtml\" media-type=\"application/xhtml+xml\"/>",
+    "  </manifest>", "  <spine toc=\"ncx\"><itemref idref=\"ch1\"/></spine>", "</package>",
+  ])
+  let nav = @util.join_nl([
+    "<?xml version=\"1.0\"?>", "<html xmlns=\"http://www.w3.org/1999/xhtml\" xmlns:epub=\"http://www.idpf.org/2007/ops\">",
+    "<body><nav epub:type=\"landmarks\"><ol><li><a href=\"ch1.xhtml\">正文</a></li></ol></nav></body></html>",
+  ])
+  let ncx = @util.join_nl([
+    "<?xml version=\"1.0\"?>", "<ncx xmlns=\"http://www.daisy.org/z3986/2005/ncx/\" version=\"2005-1\">",
+    "<navMap><navPoint><navLabel><text>来自 NCX</text></navLabel><content src=\"ch1.xhtml\"/></navPoint></navMap>",
+    "</ncx>",
+  ])
+  let b = open_custom("b6.epub", opf, [
+    ("OEBPS/nav.xhtml", nav),
+    ("OEBPS/toc.ncx", ncx),
+  ])
+  assert_true(b.toc_source == "ncx", msg="采纳来源：" + b.toc_source)
+  assert_true(b.nav_toc.length() == 0, msg="landmarks 不得冒充目录")
+  assert_true(b.ncx_toc.length() == 1, msg="NCX 目录可用")
+  assert_true(
+    b.ncx_toc[0].label == "来自 NCX",
+    msg="目录标签：" + b.ncx_toc[0].label,
+  )
+  assert_true(@epub.landmarks(b).length() == 1, msg="地标仍可查询")
+}
+
+///|
+/// B7：OPF 2.0.1 要求兼容旧式 `dc-metadata` / `x-metadata` 包装。
+///
+/// 旧实现只读 `metadata` 的直接子元素，被包装的 dc 元素全部丢失，
+/// 一本合法的书报「缺标题/缺作者/缺语言/缺标识」，EPUB2 的覆盖 meta 也读不到。
+test "B7 旧式 dc-metadata / x-metadata 包装内的元数据不丢" {
+  let opf = @util.join_nl([
+    "<?xml version=\"1.0\"?>", "<package xmlns=\"http://www.idpf.org/2007/opf\" version=\"2.0\" unique-identifier=\"BookId\">",
+    "  <metadata>", "    <dc-metadata xmlns:dc=\"http://purl.org/dc/elements/1.1/\">",
+    "      <dc:title>旧式包装</dc:title>", "      <dc:creator opf:role=\"aut\" xmlns:opf=\"http://www.idpf.org/2007/opf\">老作者</dc:creator>",
+    "      <dc:language>zh</dc:language>", "      <dc:identifier id=\"BookId\">urn:uuid:legacy</dc:identifier>",
+    "    </dc-metadata>", "    <x-metadata>", "      <meta name=\"cover\" content=\"cover-img\"/>",
+    "    </x-metadata>", "  </metadata>", "  <manifest>", "    <item id=\"ch1\" href=\"ch1.xhtml\" media-type=\"application/xhtml+xml\"/>",
+    "    <item id=\"cover-img\" href=\"cover.png\" media-type=\"image/png\"/>", "  </manifest>",
+    "  <spine><itemref idref=\"ch1\"/></spine>", "</package>",
+  ])
+  let b = open_custom("legacy-meta.epub", opf, [
+    ("OEBPS/cover.png", png_bytes_placeholder()),
+  ])
+  assert_true(
+    b.metadata.title == "旧式包装",
+    msg="标题：" + b.metadata.title,
+  )
+  assert_true(b.metadata.language == "zh", msg="语言")
+  assert_true(@epub.primary_creator(b.metadata) == "老作者", msg="作者")
+  assert_true(
+    b.metadata.unique_identifier == "urn:uuid:legacy",
+    msg="标识：" + b.metadata.unique_identifier,
+  )
+  assert_true(
+    b.metadata.cover_path == "OEBPS/cover.png",
+    msg="x-metadata 里的封面声明生效：" + b.metadata.cover_path,
+  )
+  assert_true(
+    warning_count(b, "缺少 dc:title") == 0,
+    msg="不应报缺标题",
+  )
+}
+
+///|
+/// B7：DTBook 与 OEB 1.2 文档也是标准内容文档，必须进入阅读顺序。
+test "B7 DTBook 与 x-oeb1-document 进入章节列表" {
+  let opf = @util.join_nl([
+    "<?xml version=\"1.0\"?>", "<package xmlns=\"http://www.idpf.org/2007/opf\" version=\"2.0\" unique-identifier=\"uid\">",
+    "  <metadata xmlns:dc=\"http://purl.org/dc/elements/1.1/\">", "    <dc:title>DTBook</dc:title><dc:language>zh</dc:language>",
+    "    <dc:identifier id=\"uid\">urn:uuid:dtbook</dc:identifier>", "  </metadata>",
+    "  <manifest>", "    <item id=\"d\" href=\"book.xml\" media-type=\"application/x-dtbook+xml\"/>",
+    "    <item id=\"o\" href=\"old.html\" media-type=\"text/x-oeb1-document\"/>",
+    "  </manifest>", "  <spine><itemref idref=\"d\"/><itemref idref=\"o\"/></spine>",
+    "</package>",
+  ])
+  let dtbook = @util.join_nl([
+    "<?xml version=\"1.0\"?>", "<dtbook xmlns=\"http://www.daisy.org/z3986/2005/dtbook/\" version=\"2005-3\">",
+    "<book><bodymatter><level1><h1>DAISY 标题</h1><p>DTBook 正文。</p></level1></bodymatter></book>",
+    "</dtbook>",
+  ])
+  let oeb = @util.join_nl([
+    "<?xml version=\"1.0\"?>", "<html><body><h1>旧文档</h1><p>OEB 正文。</p></body></html>",
+  ])
+  let b = open_custom("dtbook.epub", opf, [
+    ("OEBPS/book.xml", dtbook),
+    ("OEBPS/old.html", oeb),
+  ])
+  let paths = @epub.chapter_paths(b)
+  assert_true(paths.length() == 2, msg="两章：" + paths.length().to_string())
+  assert_true(paths[0] == "OEBPS/book.xml", msg="DTBook 在阅读顺序里")
+  assert_true(paths[1] == "OEBPS/old.html", msg="OEB1 文档在阅读顺序里")
+  assert_true(
+    warning_count(b, "无可用 fallback") == 0,
+    msg="标准内容文档不该走 fallback 告警",
+  )
+}
+
+///|
+/// B8：多语言、dir、id、空白折叠与语言继承都要保留在有序记录里。
+test "B8 DC 记录：多语言 / dir / id / 空白折叠 / 语言继承" {
+  let opf = @util.join_nl([
+    "<?xml version=\"1.0\"?>", "<package xmlns=\"http://www.idpf.org/2007/opf\" version=\"3.0\" unique-identifier=\"uid\" xml:lang=\"zh\">",
+    "  <metadata xmlns:dc=\"http://purl.org/dc/elements/1.1/\" xml:lang=\"en\">",
+    "    <dc:identifier id=\"uid\">urn:uuid:b8</dc:identifier>", "    <dc:title id=\"t1\" dir=\"rtl\">Part\t\t\tOne</dc:title>",
+    "    <dc:title id=\"t2\" xml:lang=\"fr\">Deuxième</dc:title>", "    <dc:title id=\"t3\" xml:lang=\"\">无语言</dc:title>",
+    "    <dc:language>zh</dc:language>", "    <dc:language>en</dc:language>", "    <dc:language>fr</dc:language>",
+    "    <meta property=\"dcterms:modified\">2026-11-30T00:00:00Z</meta>", "  </metadata>",
+    "  <manifest>", "    <item id=\"ch1\" href=\"ch1.xhtml\" media-type=\"application/xhtml+xml\"/>",
+    "  </manifest>", "  <spine><itemref idref=\"ch1\"/></spine>", "</package>",
+  ])
+  let b = open_custom("b8.epub", opf, [])
+  let md = b.metadata
+  assert_true(
+    md.title == "Part One",
+    msg="内部连续空白折叠成一个空格：" + md.title,
+  )
+  assert_true(md.languages.length() == 3, msg="三种语言都要保留")
+  assert_true(md.languages[2] == "fr", msg="第三个语言")
+  assert_true(md.titles.length() == 3, msg="三个标题")
+  assert_true(md.titles[0].dir == "rtl", msg="dir 随记录保留")
+  assert_true(
+    md.titles[0].lang == "en",
+    msg="继承 metadata@xml:lang：" + md.titles[0].lang,
+  )
+  assert_true(
+    md.titles[1].lang == "fr",
+    msg="元素自身 xml:lang 覆盖继承：" + md.titles[1].lang,
+  )
+  assert_true(
+    md.titles[2].lang == "",
+    msg="xml:lang=\"\" 显式重置为空：" + md.titles[2].lang,
+  )
+  let recs = @epub.dc_records(md, "language")
+  assert_true(recs.length() == 3, msg="语言也有记录")
+}
+
+///|
+/// B9：`role` 的词表身份按 URI 判定，合法别名前缀与无 scheme 写法都要生效。
+test "B9 role：无 scheme 与别名前缀都按 MARC relators 解析" {
+  let opf = @util.join_nl([
+    "<?xml version=\"1.0\"?>", "<package xmlns=\"http://www.idpf.org/2007/opf\" version=\"3.0\" unique-identifier=\"uid\">",
+    "  <metadata xmlns:dc=\"http://purl.org/dc/elements/1.1/\">", "    <dc:identifier id=\"uid\">urn:uuid:b9</dc:identifier>",
+    "    <dc:title>角色</dc:title><dc:language>zh</dc:language>", "    <meta property=\"dcterms:modified\">2026-11-30T00:00:00Z</meta>",
+    "    <dc:creator id=\"a1\">文字作者</dc:creator>", "    <meta refines=\"#a1\" property=\"role\">aut</meta>",
+    "    <dc:creator id=\"a2\">插画师</dc:creator>", "    <meta refines=\"#a2\" property=\"role\" scheme=\"m:relators\" xmlns:m=\"http://id.loc.gov/vocabulary/\">ill</meta>",
+    "    <dc:contributor id=\"a3\">译者</dc:contributor>", "    <meta refines=\"#a3\" property=\"role\" scheme=\"marc:relators\">trl</meta>",
+    "  </metadata>", "  <manifest>", "    <item id=\"ch1\" href=\"ch1.xhtml\" media-type=\"application/xhtml+xml\"/>",
+    "  </manifest>", "  <spine><itemref idref=\"ch1\"/></spine>", "</package>",
+  ])
+  let b = open_custom("b9.epub", opf, [])
+  let md = b.metadata
+  assert_true(md.creators.length() == 2, msg="两位 creator")
+  assert_true(
+    md.creators[1].1 == "ill",
+    msg="别名前缀的 ill 不被写成 aut：" + md.creators[1].1,
+  )
+  let a1 = @epub.dc_records(md, "creator")
+  assert_true(a1.length() == 2, msg="creator 记录两条")
+  assert_true(a1[1].role == "ill", msg="记录里的角色：" + a1[1].role)
+  assert_true(a1[1].role_declared, msg="角色由出版物声明")
+  let contrib = @epub.dc_records(md, "contributor")
+  assert_true(
+    contrib[0].role == "trl",
+    msg="contributor 的 MARC 角色：" + contrib[0].role,
+  )
+}
+
+///|
+/// B10：书系、无障碍、关联元数据、media-overlay 与 page-spread 都要保真。
+test "B10 通用 meta/link 与清单属性保真" {
+  let opf = @util.join_nl([
+    "<?xml version=\"1.0\"?>", "<package xmlns=\"http://www.idpf.org/2007/opf\" version=\"3.0\" unique-identifier=\"uid\">",
+    "  <metadata xmlns:dc=\"http://purl.org/dc/elements/1.1/\">", "    <dc:identifier id=\"uid\">urn:uuid:b10</dc:identifier>",
+    "    <dc:title>书系书</dc:title><dc:language>zh</dc:language>", "    <meta property=\"dcterms:modified\">2026-11-30T00:00:00Z</meta>",
+    "    <meta property=\"belongs-to-collection\" id=\"c01\">月球三部曲</meta>",
+    "    <meta refines=\"#c01\" property=\"group-position\">2</meta>", "    <meta property=\"schema:accessibilitySummary\">含图片，正文可读。</meta>",
+    "    <meta property=\"schema:accessibilityFeature\">structuralNavigation</meta>",
+    "    <meta property=\"schema:accessibilityFeature\">alternativeText</meta>",
+    "    <link rel=\"record\" href=\"meta/onix.xml\" media-type=\"application/xml\"/>",
+    "  </metadata>", "  <manifest>", "    <item id=\"ch1\" href=\"ch1.xhtml\" media-type=\"application/xhtml+xml\" media-overlay=\"smil1\"/>",
+    "    <item id=\"smil1\" href=\"ch1.smil\" media-type=\"application/smil+xml\"/>",
+    "  </manifest>", "  <spine><itemref idref=\"ch1\" properties=\"page-spread-left\"/></spine>",
+    "</package>",
+  ])
+  let b = open_custom("b10.epub", opf, [
+    ("OEBPS/ch1.smil", @util.join_nl(["<?xml version=\"1.0\"?>", "<smil/>"])),
+    (
+      "OEBPS/meta/onix.xml",
+      @util.join_nl(["<?xml version=\"1.0\"?>", "<records/>"]),
+    ),
+  ])
+  let md = b.metadata
+  let (name, pos) = @epub.collection_of(md)
+  assert_true(name == "月球三部曲", msg="书系名：" + name)
+  assert_true(pos == "2", msg="书系序号：" + pos)
+  assert_true(
+    @epub.accessibility_summary(md) == "含图片，正文可读。",
+    msg="无障碍摘要",
+  )
+  assert_true(
+    @epub.accessibility_features(md).length() == 2,
+    msg="两条无障碍特性",
+  )
+  assert_true(
+    @epub.link_hrefs(md, "record").length() == 1,
+    msg="record 关联元数据",
+  )
+  match @epub.find_item_by_id(b, "ch1") {
+    None => panic()
+    Some(it) =>
+      assert_true(
+        it.media_overlay == "smil1",
+        msg="media-overlay：" + it.media_overlay,
+      )
+  }
+  assert_true(
+    b.spine[0].properties.length() == 1,
+    msg="itemref properties 保留",
+  )
+  assert_true(
+    b.spine[0].properties[0] == "page-spread-left",
+    msg="page-spread token",
+  )
+}
+
+///|
+/// B12：远程字体不再以空字符串出现在 `font_paths()`，位置类型可查。
+test "B12 远程/内嵌条目不给归档路径，位置类型可区分" {
+  let opf = @util.join_nl([
+    "<?xml version=\"1.0\"?>", "<package xmlns=\"http://www.idpf.org/2007/opf\" version=\"3.0\" unique-identifier=\"uid\">",
+    "  <metadata xmlns:dc=\"http://purl.org/dc/elements/1.1/\">", "    <dc:identifier id=\"uid\">urn:uuid:b12</dc:identifier>",
+    "    <dc:title>字体</dc:title><dc:language>zh</dc:language>", "    <meta property=\"dcterms:modified\">2026-11-30T00:00:00Z</meta>",
+    "  </metadata>", "  <manifest>", "    <item id=\"ch1\" href=\"ch1.xhtml\" media-type=\"application/xhtml+xml\"/>",
+    "    <item id=\"local\" href=\"fonts/a.woff2\" media-type=\"font/woff2\"/>",
+    "    <item id=\"remote\" href=\"https://cdn.example.com/b.woff2\" media-type=\"font/woff2\"/>",
+    "    <item id=\"inline\" href=\"data:font/woff2;base64,AAAA\" media-type=\"font/woff2\"/>",
+    "  </manifest>", "  <spine><itemref idref=\"ch1\"/></spine>", "</package>",
+  ])
+  let b = open_custom("b12.epub", opf, [("OEBPS/fonts/a.woff2", "wOF2")])
+  let fonts = @epub.font_paths(b)
+  assert_true(fonts.length() == 1, msg="只有归档内的字体有路径")
+  assert_true(
+    fonts[0] == "OEBPS/fonts/a.woff2",
+    msg="字体路径：" + fonts[0],
+  )
+  for f in fonts {
+    assert_true(f.length() > 0, msg="font_paths 不得含空串")
+  }
+  match @epub.find_item_by_id(b, "remote") {
+    None => panic()
+    Some(it) => {
+      assert_true(it.location == "remote", msg="远程位置：" + it.location)
+      assert_true(it.path == "", msg="远程条目没有归档路径")
+      assert_true(
+        it.href == "https://cdn.example.com/b.woff2",
+        msg="原始 href 仍在 manifest：" + it.href,
+      )
+    }
+  }
+  match @epub.find_item_by_id(b, "inline") {
+    None => panic()
+    Some(it) => assert_true(it.location == "inline", msg="内嵌位置")
+  }
+  assert_true(@epub.remote_items(b).length() == 1, msg="远程条目可枚举")
+}
+
+///|
+/// B9：OPF 的 `prefix` 属性（EPUB 3.3 §7.2）与 `xmlns` 是两套机制。
+/// 合法书常写 `prefix="m: http://id.loc.gov/vocabulary/"` 再 `scheme="m:relators"`。
+test "B9 package/@prefix 声明的词表前缀同样生效" {
+  let opf = @util.join_nl([
+    "<?xml version=\"1.0\"?>", "<package xmlns=\"http://www.idpf.org/2007/opf\" version=\"3.0\" unique-identifier=\"uid\" prefix=\"m: http://id.loc.gov/vocabulary/\" xml:lang=\"en\">",
+    "  <metadata xmlns:dc=\"http://purl.org/dc/elements/1.1/\">", "    <dc:identifier id=\"uid\">urn:uuid:b9b</dc:identifier>",
+    "    <dc:title>别名</dc:title><dc:language>en</dc:language>", "    <dc:creator id=\"ill\">Painter</dc:creator>",
+    "    <meta refines=\"#ill\" property=\"role\" scheme=\"m:relators\">ill</meta>",
+    "    <meta property=\"dcterms:modified\">2026-11-30T00:00:00Z</meta>", "  </metadata>",
+    "  <manifest>", "    <item id=\"ch1\" href=\"ch1.xhtml\" media-type=\"application/xhtml+xml\"/>",
+    "  </manifest>", "  <spine><itemref idref=\"ch1\"/></spine>", "</package>",
+  ])
+  let b = open_custom("b9b.epub", opf, [])
+  assert_true(
+    b.metadata.creators[0].1 == "ill",
+    msg="prefix 属性声明的别名解析：" + b.metadata.creators[0].1,
+  )
+}
+
+// ---------------- A9：字体混淆 ≠ 内容加密 ----------------
+
+///|
+fn opf_with_font(font_href : String) -> String {
+  @util.join_nl([
+    "<?xml version=\"1.0\"?>",
+    "<package xmlns=\"http://www.idpf.org/2007/opf\" version=\"3.0\" unique-identifier=\"uid\">",
+    "  <metadata xmlns:dc=\"http://purl.org/dc/elements/1.1/\">",
+    "    <dc:identifier id=\"uid\">urn:uuid:obfuscated</dc:identifier>",
+    "    <dc:title>混淆字体书</dc:title>",
+    "    <dc:language>zh</dc:language>",
+    "    <meta property=\"dcterms:modified\">2026-11-19T00:00:00Z</meta>",
+    "  </metadata>",
+    "  <manifest>",
+    "    <item id=\"ch1\" href=\"ch1.xhtml\" media-type=\"application/xhtml+xml\"/>",
+    "    <item id=\"font1\" href=\"" +
+    font_href +
+    "\" media-type=\"font/otf\"/>",
+    "  </manifest>",
+    "  <spine><itemref idref=\"ch1\"/></spine>",
+    "</package>",
+  ])
+}
+
+///|
+fn encryption_xml(entries : Array[(String, String)]) -> String {
+  let lines : Array[String] = [
+    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>", "<encryption xmlns=\"urn:oasis:names:tc:opendocument:xmlns:container\"",
+    "            xmlns:enc=\"http://www.w3.org/2001/04/xmlenc#\">",
+  ]
+  for e in entries {
+    lines.push("  <enc:EncryptedData>")
+    lines.push("    <enc:EncryptionMethod Algorithm=\"" + e.0 + "\"/>")
+    lines.push("    <enc:CipherData>")
+    lines.push("      <enc:CipherReference URI=\"" + e.1 + "\"/>")
+    lines.push("    </enc:CipherData>")
+    lines.push("  </enc:EncryptedData>")
+  }
+  lines.push("</encryption>")
+  @util.join_nl(lines)
+}
+
+///|
+/// A9：只混淆了一个字体的开放 EPUB 过去会报「整本文档加密、内核不解密」，
+/// 用户以为读不了；实际正文完全可读，只是字形错乱。
+test "A9 只有字体混淆时不报整本加密，并给出字体路径" {
+  let b = open_custom("font-only.epub", opf_with_font("Fonts/x.otf"), [
+    (
+      "META-INF/encryption.xml",
+      encryption_xml([
+        ("http://www.idpf.org/2008/embedding", "OEBPS/Fonts/x.otf"),
+      ]),
+    ),
+    ("OEBPS/Fonts/x.otf", "OTTO"),
+  ])
+  assert_eq(b.encryption.encrypted, false, msg="字体混淆不算内容加密")
+  assert_eq(b.encryption.entries.length(), 1)
+  assert_eq(b.encryption.entries[0].kind, "obfuscation")
+  assert_eq(b.encryption.entries[0].path, "OEBPS/Fonts/x.otf")
+  // 正文照常可读。
+  assert_eq(@epub.chapter_paths(b).length(), 1)
+  // 宿主能拿到具体字体路径。
+  let fonts = @epub.obfuscated_fonts(b)
+  assert_eq(fonts.length(), 1)
+  assert_eq(fonts[0], "OEBPS/Fonts/x.otf")
+  assert_true(
+    @epub.is_font_obfuscated(b, "OEBPS/Fonts/x.otf"),
+    msg="按路径可查",
+  )
+  assert_true(
+    !@epub.is_font_obfuscated(b, "OEBPS/Fonts/y.otf"),
+    msg="未命中的路径不算",
+  )
+  assert_eq(@epub.encrypted_paths(b).length(), 0)
+  assert_true(
+    @util.contains(b.encryption.message, "混淆"),
+    msg="提示语应说明混淆：" + b.encryption.message,
+  )
+  assert_true(
+    !@util.contains(b.encryption.message, "文档声明加密"),
+    msg="不应报整本加密：" + b.encryption.message,
+  )
+}
+
+///|
+/// A9：Adobe 的 `#RC` 同样是字体混淆，大小写不同也要认。
+test "A9 Adobe 字体混淆算法也识别" {
+  let b = open_custom("font-adobe.epub", opf_with_font("Fonts/y.otf"), [
+    (
+      "META-INF/encryption.xml",
+      encryption_xml([("http://ns.adobe.com/pdf/enc#RC", "OEBPS/Fonts/y.otf")]),
+    ),
+    ("OEBPS/Fonts/y.otf", "OTTO"),
+  ])
+  assert_eq(b.encryption.encrypted, false)
+  assert_eq(@epub.obfuscated_fonts(b).length(), 1)
+}
+
+///|
+/// A9：字体混淆与真正的内容加密要分别报告，不能混成一句话。
+test "A9 内容加密与字体混淆分别报告" {
+  let b = open_custom("mixed-enc.epub", opf_with_font("Fonts/x.otf"), [
+    (
+      "META-INF/encryption.xml",
+      encryption_xml([
+        ("http://www.w3.org/2001/04/xmlenc#aes128-cbc", "OEBPS/ch1.xhtml"),
+        ("http://www.idpf.org/2008/embedding", "OEBPS/Fonts/x.otf"),
+      ]),
+    ),
+    ("OEBPS/Fonts/x.otf", "OTTO"),
+  ])
+  assert_eq(b.encryption.encrypted, true, msg="有内容加密")
+  assert_eq(@epub.encrypted_paths(b).length(), 1)
+  assert_eq(@epub.encrypted_paths(b)[0], "OEBPS/ch1.xhtml")
+  assert_eq(@epub.obfuscated_fonts(b).length(), 1)
+  assert_true(
+    @util.contains(b.encryption.message, "不实现解密"),
+    msg="提示语含解密说明：" + b.encryption.message,
+  )
+  assert_true(
+    @util.contains(b.encryption.message, "混淆"),
+    msg="提示语同时含字体混淆：" + b.encryption.message,
+  )
+  assert_true(
+    @util.contains(b.encryption.schemes, "aes128-cbc") &&
+    @util.contains(b.encryption.schemes, "embedding"),
+    msg="scheme 合集：" + b.encryption.schemes,
+  )
 }

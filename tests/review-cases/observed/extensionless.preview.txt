@@ -1,0 +1,14 @@
+{
+  "title": "Independent",
+  "author": "",
+  "chapters": [
+    {
+      "title": "Read",
+      "paras": [
+        "Example"
+      ]
+    }
+  ],
+  "toc": [],
+  "body_char_count": 7
+}

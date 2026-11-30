@@ -218,3 +218,119 @@ test "properties 多值" {
   assert_true(!@resource.has_property("nav", "svg"), msg="否定")
   assert_true(!@resource.has_property("", "nav"), msg="空串")
 }
+
+///|
+/// B12：`allow_inline=false` 必须真的挡住 `data:` 内嵌。
+test "B12 allow_inline=false 挡住内嵌资源" {
+  let strict = @resource.RemotePolicy::{
+    allow_remote: false,
+    allow_inline: false,
+    inline_budget_bytes: 1024,
+  }
+  match
+    @resource.resolve_with(
+      "OEBPS/ch1.xhtml", "data:text/plain;base64,aGk=", strict,
+    ) {
+    Invalid(reason) =>
+      assert_true(
+        @util.contains(reason, "不允许"),
+        msg="原因应说明策略：" + reason,
+      )
+    Inline(_, _, _) => panic() // 旧实现会走到这里
+    _ => panic()
+  }
+  // 默认策略允许内嵌。
+  match
+    @resource.resolve_with(
+      "OEBPS/ch1.xhtml",
+      "data:text/plain;base64,aGk=",
+      @resource.default_remote_policy(),
+    ) {
+    Inline(mt, _, is_b64) => {
+      assert_true(mt == "text/plain", msg="媒体类型：" + mt)
+      assert_true(is_b64, msg="标记为 base64")
+    }
+    _ => panic()
+  }
+}
+
+///|
+/// B12：方案名大小写无关——`DATA:` 不是远程资源；非 UTF-8 的二进制载荷
+/// 也不该被当成「百分号解码失败」。
+test "B12 大写 DATA 与二进制千分号载荷" {
+  match @resource.resolve("OEBPS/ch1.xhtml", "DATA:text/plain,hi") {
+    Inline(mt, payload, is_b64) => {
+      assert_true(mt == "text/plain", msg="媒体类型：" + mt)
+      assert_true(payload == "hi", msg="载荷：" + payload)
+      assert_true(!is_b64, msg="非 base64")
+    }
+    _ => panic() // 旧实现归类为 Remote("data", …)
+  }
+  // 0xFF 0xFE 不是合法 UTF-8；旧实现返回 Invalid。
+  match @resource.resolve("OEBPS/ch1.xhtml", "data:image/png,%FF%FE%00") {
+    Inline(mt, _, _) =>
+      assert_true(mt == "image/png", msg="二进制内嵌仍可用：" + mt)
+    _ => panic()
+  }
+}
+
+///|
+/// B12：base64 预算按**解码后字节数**计算，不是编码字符数。
+test "B12 base64 预算按解码字节计" {
+  let policy = @resource.RemotePolicy::{
+    allow_remote: false,
+    allow_inline: true,
+    inline_budget_bytes: 3,
+  }
+  // 4 个编码字符 = 3 字节，正好等于预算。
+  match
+    @resource.resolve_with(
+      "OEBPS/ch1.xhtml", "data:application/octet-stream;base64,AAAA", policy,
+    ) {
+    Inline(_, _, _) => ()
+    _ => panic()
+  }
+  // 8 个编码字符 = 6 字节，超出预算；旧实现只比长度 8 > 3 也超，
+  // 但 6 字节的载荷在预算 5 时旧实现会放过（8 > 5 仍超，改取 6）。
+  let policy6 = @resource.RemotePolicy::{
+    allow_remote: false,
+    allow_inline: true,
+    inline_budget_bytes: 6,
+  }
+  match
+    @resource.resolve_with(
+      "OEBPS/ch1.xhtml", "data:application/octet-stream;base64,AAAAAAAA", policy6,
+    ) {
+    Inline(_, _, _) => ()
+    _ => panic()
+  }
+  // 带 `==` 的 4 字符载荷只解出 1 字节。
+  let policy1 = @resource.RemotePolicy::{
+    allow_remote: false,
+    allow_inline: true,
+    inline_budget_bytes: 1,
+  }
+  match
+    @resource.resolve_with(
+      "OEBPS/ch1.xhtml", "data:application/octet-stream;base64,AA==", policy1,
+    ) {
+    Inline(_, _, _) => ()
+    _ => panic()
+  }
+}
+
+///|
+/// B12：相对引用里的查询串不是文件名的一部分；恢复出路径的同时留下诊断。
+test "B12 相对引用的查询串被忽略并留下诊断" {
+  let (r, notes) = @resource.resolve_reported(
+    "OEBPS/content.opf",
+    "ch1.xhtml?v=2",
+    @resource.default_remote_policy(),
+  )
+  match r {
+    InArchive(p) =>
+      assert_true(p == "OEBPS/ch1.xhtml", msg="路径不含查询串：" + p)
+    _ => panic()
+  }
+  assert_true(notes.length() >= 1, msg="应留下诊断")
+}

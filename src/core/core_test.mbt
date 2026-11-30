@@ -397,3 +397,610 @@ test "内核能力自述" {
   assert_true(@util.contains(info, "Backend::Null"), msg="后端说明")
   assert_true(@util.contains(info, "DRM"), msg="明确不处理 DRM")
 }
+
+///|
+/// B1：目录里的主动链接指向 `linear="no"` 的附录——顺序翻页应略过它，
+/// 但「点链接打开」必须成功，且查无目标不能伪装成第二章（旧实现返回固定的 1）。
+fn book_with_nonlinear_appendix() -> @core.Book {
+  let items : Array[(String, String)] = [
+    (
+      "META-INF/container.xml",
+      @util.join_nl([
+        "<?xml version=\"1.0\"?>", "<container version=\"1.0\" xmlns=\"urn:oasis:names:tc:opendocument:xmlns:container\">",
+        "  <rootfiles>", "    <rootfile full-path=\"OEBPS/content.opf\" media-type=\"application/oebps-package+xml\"/>",
+        "  </rootfiles>", "</container>",
+      ]),
+    ),
+    (
+      "OEBPS/content.opf",
+      @util.join_nl([
+        "<?xml version=\"1.0\"?>", "<package xmlns=\"http://www.idpf.org/2007/opf\" version=\"3.0\" unique-identifier=\"uid\">",
+        "  <metadata xmlns:dc=\"http://purl.org/dc/elements/1.1/\">", "    <dc:identifier id=\"uid\">urn:uuid:appendix-book</dc:identifier>",
+        "    <dc:title>附录书</dc:title>", "    <dc:language>zh</dc:language>",
+        "    <meta property=\"dcterms:modified\">2026-11-19T00:00:00Z</meta>", "  </metadata>",
+        "  <manifest>", "    <item id=\"nav\" href=\"nav.xhtml\" media-type=\"application/xhtml+xml\" properties=\"nav\"/>",
+        "    <item id=\"ch1\" href=\"ch1.xhtml\" media-type=\"application/xhtml+xml\"/>",
+        "    <item id=\"apx\" href=\"appendix.xhtml\" media-type=\"application/xhtml+xml\"/>",
+        "  </manifest>", "  <spine>", "    <itemref idref=\"ch1\"/>", "    <itemref idref=\"apx\" linear=\"no\"/>",
+        "  </spine>", "</package>",
+      ]),
+    ),
+    (
+      "OEBPS/nav.xhtml",
+      @util.join_nl([
+        "<?xml version=\"1.0\"?>", "<html xmlns=\"http://www.w3.org/1999/xhtml\" xmlns:epub=\"http://www.idpf.org/2007/ops\">",
+        "<head><title>nav</title></head><body>", "<nav epub:type=\"toc\"><ol>", "  <li><a href=\"ch1.xhtml\">正文</a></li>",
+        "  <li><a href=\"appendix.xhtml#note\">附录</a></li>", "</ol></nav></body></html>",
+      ]),
+    ),
+    (
+      "OEBPS/ch1.xhtml",
+      @util.join_nl([
+        "<?xml version=\"1.0\"?>", "<html xmlns=\"http://www.w3.org/1999/xhtml\"><head><title>正文</title></head>",
+        "<body><h1>正文</h1><p>正文一段。</p></body></html>",
+      ]),
+    ),
+    (
+      "OEBPS/appendix.xhtml",
+      @util.join_nl([
+        "<?xml version=\"1.0\"?>", "<html xmlns=\"http://www.w3.org/1999/xhtml\"><head><title>附录</title></head>",
+        "<body><h1>附录</h1><p id=\"note\">附录一段。</p></body></html>",
+      ]),
+    ),
+  ]
+  match
+    @core.open_book(
+      @container.archive("appendix.epub", items),
+      @config.default_config(),
+      empty_rules(),
+      @render.Null,
+    ) {
+    Ok(b) => b
+    Err(_) => panic()
+  }
+}
+
+///|
+test "B1 非线性附录不在顺读顺序里，但能按路径打开" {
+  let b = book_with_nonlinear_appendix()
+  assert_true(@core.chapter_count(b) == 1, msg="顺读顺序只有正文一章")
+  assert_true(
+    @core.chapter_index_of_path(b, "OEBPS/appendix.xhtml") == -1,
+    msg="非线性条目不在阅读顺序里",
+  )
+  assert_true(
+    @core.chapter_index_of_path(b, "OEBPS/不存在.xhtml") == -1,
+    msg="查无目标返回 -1，不得伪装成第二章",
+  )
+  match @core.render_path(b, "OEBPS/appendix.xhtml") {
+    Err(e) => assert_true(false, msg="按路径打开附录应成功：" + e)
+    Ok(cp) => {
+      assert_true(cp.chapter_index == -1, msg="附录不是顺读位置")
+      assert_true(cp.title == "附录", msg="附录标题：" + cp.title)
+      assert_true(cp.blocks.length() > 0, msg="附录应有可见块")
+      assert_true(
+        @paginate.page_count(cp.paginated) > 0,
+        msg="附录应有可显示页面",
+      )
+    }
+  }
+  // 目录项指向附录：序号解析为 -1，而不是 1。
+  let mut appendix_ordinal = -1
+  for it in @toc.depth_first(b.toc.items) {
+    if it.path == "OEBPS/appendix.xhtml" {
+      appendix_ordinal = it.ordinal
+    }
+  }
+  assert_true(appendix_ordinal >= 0, msg="目录里应有附录项")
+  assert_true(
+    @toc.chapter_index_of(b.toc, b.epub, appendix_ordinal) == -1,
+    msg="目录项指向非线性目标时序号为 -1",
+  )
+}
+
+///|
+/// R8：书键必须按 `package@unique-identifier` 的 IDREF 解析。合法 OPF 常把
+/// 辅助标识写在前面，真正的主标识（UUID/ISBN）在后面；取首个会绑错书。
+fn book_with_uid_second() -> @core.Book {
+  let items : Array[(String, String)] = [
+    (
+      "META-INF/container.xml",
+      @util.join_nl([
+        "<?xml version=\"1.0\"?>", "<container version=\"1.0\" xmlns=\"urn:oasis:names:tc:opendocument:xmlns:container\">",
+        "<rootfiles><rootfile full-path=\"OEBPS/content.opf\" media-type=\"application/oebps-package+xml\"/></rootfiles>",
+        "</container>",
+      ]),
+    ),
+    (
+      "OEBPS/content.opf",
+      @util.join_nl([
+        "<?xml version=\"1.0\"?>", "<package xmlns=\"http://www.idpf.org/2007/opf\" version=\"3.0\" unique-identifier=\"uid-main\">",
+        "  <metadata xmlns:dc=\"http://purl.org/dc/elements/1.1/\">", "    <dc:identifier id=\"uid-aux\">urn:isbn:0000000000</dc:identifier>",
+        "    <dc:identifier id=\"uid-main\">urn:uuid:real-book</dc:identifier>",
+        "    <dc:title>书键</dc:title><dc:language>zh</dc:language>", "    <meta property=\"dcterms:modified\">2026-11-19T00:00:00Z</meta>",
+        "  </metadata>", "  <manifest>", "    <item id=\"ch1\" href=\"ch1.xhtml\" media-type=\"application/xhtml+xml\"/>",
+        "  </manifest>", "  <spine><itemref idref=\"ch1\"/></spine>", "</package>",
+      ]),
+    ),
+    (
+      "OEBPS/ch1.xhtml",
+      @util.join_nl([
+        "<?xml version=\"1.0\"?>", "<html xmlns=\"http://www.w3.org/1999/xhtml\"><head><title>一</title></head>",
+        "<body><h1>一</h1><p>一段。</p></body></html>",
+      ]),
+    ),
+  ]
+  match
+    @core.open_book(
+      @container.archive("uid-second.epub", items),
+      @config.default_config(),
+      empty_rules(),
+      @render.Null,
+    ) {
+    Ok(b) => b
+    Err(_) => panic()
+  }
+}
+
+///|
+test "R8 书键按 unique-identifier 解，进度不串书" {
+  let b = book_with_uid_second()
+  assert_true(
+    @core.book_key(b) == "urn:uuid:real-book",
+    msg="书键取 unique-identifier 指向的那条：" + @core.book_key(b),
+  )
+  // 元数据排列改变（辅助标识换到后面）不影响书键。
+  let r = @core.new_reader(b)
+  match @core.render_chapter(b, 0) {
+    Err(_) => panic()
+    Ok(cp) => {
+      let p = @core.progress_of(r, cp, "2026-11-30T00:00:00Z")
+      // 同一本书：可恢复。
+      match @core.restore_reader(r, p) {
+        @paginator.Rejected(e) =>
+          assert_true(false, msg="同书进度不应被拒绝：" + e)
+        _ => ()
+      }
+      // 另一本书的进度：必须拒绝，而不是「精确恢复」。
+      let other = @paginator.Progress::{
+        book_key: "urn:uuid:another-book",
+        locator: p.locator,
+        ratio_permille: p.ratio_permille,
+        total_chapters: p.total_chapters,
+        updated: p.updated,
+      }
+      match @core.restore_reader(r, other) {
+        @paginator.Rejected(e) =>
+          assert_true(
+            @util.contains(e, "另一本书"),
+            msg="拒绝理由应说明归属不符：" + e,
+          )
+        @paginator.Exact(_) =>
+          assert_true(false, msg="不得当成精确恢复")
+        @paginator.Clamped(_, _) =>
+          assert_true(false, msg="不得夹取后接受")
+      }
+    }
+  }
+}
+
+///|
+/// R10：跨章翻页必须保留剩余位移；位置文案不能把零基索引打给用户。
+test "R10 跨章 step 保留剩余位移，位置文案一基" {
+  // 三章各一页：首章 step(+2) 必须到第三章，末章 step(-2) 必须回第一章。
+  let spec = @epub.simple_spec()
+  spec.chapters = [
+    ("ch1", "第一章"),
+    ("ch2", "第二章"),
+    ("ch3", "第三章"),
+  ]
+  let b = match
+    @core.open_book(
+      @epub.build(spec),
+      @config.default_config(),
+      empty_rules(),
+      @render.Null,
+    ) {
+    Ok(b) => b
+    Err(_) => panic()
+  }
+  let r0 = @core.new_reader(b)
+  // 第一章第 0 页 + 2 页：每章 1 页时应落到第二章。
+  match @core.step(r0, 2) {
+    Err(e) => assert_true(false, msg="step(+2) 应成功：" + e)
+    Ok(r) =>
+      assert_true(
+        r.chapter == 2 && r.page == 0,
+        msg="step(+2) 落点：" +
+          r.chapter.to_string() +
+          "/" +
+          r.page.to_string(),
+      )
+  }
+  // 从第三章 step(-2) 回到第一章。
+  let last = @core.Reader::{ book: b, chapter: 2, page: 0, }
+  match @core.step(last, -2) {
+    Err(e) => assert_true(false, msg="step(-2) 应成功：" + e)
+    Ok(r) =>
+      assert_true(
+        r.chapter == 0 && r.page == 0,
+        msg="step(-2) 落点：" +
+          r.chapter.to_string() +
+          "/" +
+          r.page.to_string(),
+      )
+  }
+  // 位置文案：内部 0/0 必须显示为「第 1 章 第 1 页」。
+  match @core.render_chapter(b, 0) {
+    Err(_) => panic()
+    Ok(cp) => {
+      let p = @core.progress_of(r0, cp, "2026-11-30T00:00:00Z")
+      let text = @paginator.describe(p)
+      assert_true(
+        @util.contains(text, "第 1 章 第 1 页"),
+        msg="位置文案应为一基：" + text,
+      )
+    }
+  }
+}
+
+///|
+/// 带章节内锚点与小节目录的书：用于 B5 的「跳转到具体小节 / 识别当前小节」。
+fn anchored_book() -> @core.Book {
+  let paras : Array[String] = []
+  let mut i = 0
+  while i < 40 {
+    paras.push(
+      "<p>第 " +
+      i.to_string() +
+      " 段用来撑高正文，让锚点落在后面的页。</p>",
+    )
+    i = i + 1
+  }
+  let body = @util.join_nl(paras)
+  let a = @container.archive("anchored.epub", [
+    ("mimetype", "application/epub+zip"),
+    (
+      "META-INF/container.xml",
+      @util.join_nl([
+        "<?xml version=\"1.0\"?>", "<container version=\"1.0\" xmlns=\"urn:oasis:names:tc:opendocument:xmlns:container\">",
+        "<rootfiles><rootfile full-path=\"OEBPS/content.opf\" media-type=\"application/oebps-package+xml\"/></rootfiles>",
+        "</container>",
+      ]),
+    ),
+    (
+      "OEBPS/content.opf",
+      @util.join_nl([
+        "<?xml version=\"1.0\"?>", "<package xmlns=\"http://www.idpf.org/2007/opf\" version=\"3.0\" unique-identifier=\"uid\">",
+        "  <metadata xmlns:dc=\"http://purl.org/dc/elements/1.1/\">", "    <dc:identifier id=\"uid\">urn:uuid:anchored</dc:identifier>",
+        "    <dc:title>锚点书</dc:title><dc:language>zh</dc:language>", "    <meta property=\"dcterms:modified\">2026-11-30T00:00:00Z</meta>",
+        "  </metadata>", "  <manifest>", "    <item id=\"nav\" href=\"nav.xhtml\" media-type=\"application/xhtml+xml\" properties=\"nav\"/>",
+        "    <item id=\"ch1\" href=\"ch1.xhtml\" media-type=\"application/xhtml+xml\"/>",
+        "  </manifest>", "  <spine><itemref idref=\"ch1\"/></spine>", "</package>",
+      ]),
+    ),
+    (
+      "OEBPS/nav.xhtml",
+      @util.join_nl([
+        "<?xml version=\"1.0\"?>", "<html xmlns=\"http://www.w3.org/1999/xhtml\" xmlns:epub=\"http://www.idpf.org/2007/ops\">",
+        "<body><nav epub:type=\"toc\"><ol>", "  <li><a href=\"ch1.xhtml#top\">章首</a></li>",
+        "  <li><a href=\"ch1.xhtml#sec2\">第 30 段</a></li>", "</ol></nav></body></html>",
+      ]),
+    ),
+    (
+      "OEBPS/ch1.xhtml",
+      @util.join_nl([
+        "<?xml version=\"1.0\"?>", "<html xmlns=\"http://www.w3.org/1999/xhtml\"><head><title>锚点</title></head><body>",
+        "<h1 id=\"top\">第一章</h1>", body, "<h2 id=\"sec2\">第二节</h2>",
+        body, "</body></html>",
+      ]),
+    ),
+  ])
+  match
+    @core.open_book(a, @config.default_config(), empty_rules(), @render.Null) {
+    Ok(b) => b
+    Err(_) => panic()
+  }
+}
+
+///|
+/// B5：目录带片段时能跳到章内具体小节，而不是永远停在章首。
+test "B5 目录片段定位到章内页，并能识别当前小节" {
+  let b = anchored_book()
+  let cp = match @core.render_chapter(b, 0) {
+    Err(_) => panic()
+    Ok(v) => v
+  }
+  assert_true(
+    cp.paginated.pages.length() > 1,
+    msg="测试前提：本章应分页成多页：" +
+      cp.paginated.pages.length().to_string(),
+  )
+  let p_top = @core.page_of_anchor(cp, "top")
+  let p_sec2 = @core.page_of_anchor(cp, "sec2")
+  assert_true(p_top == 0, msg="章首锚点在第 0 页：" + p_top.to_string())
+  assert_true(
+    p_sec2 > 0,
+    msg="第二节锚点应落在后面的页：" + p_sec2.to_string(),
+  )
+  // 查无锚点返回 -1，而不是伪装成章首。
+  assert_true(
+    @core.page_of_anchor(cp, "no-such-id") == -1,
+    msg="查无锚点返回 -1",
+  )
+  // 百分号编码的片段同样要能定位（URL 里的中文 id）。
+  let enc = "%E4%B8%8D%E5%AD%98%E5%9C%A8"
+  assert_true(@core.page_of_anchor(cp, enc) == -1, msg="解码后查无")
+  // 当前小节：第 p_sec2 页应报「第二节」，而不是章标题。
+  match @core.current_section(b, cp, p_sec2) {
+    None => panic()
+    Some(it) =>
+      assert_true(it.fragment == "sec2", msg="当前小节：" + it.fragment)
+  }
+  // 早于该锚点的页仍是章级目录项（没有更靠前的小节）。
+  assert_true(
+    match @core.current_section(b, cp, 0) {
+      Some(it) => it.fragment == "top"
+      None => false
+    },
+    msg="第 0 页对应章首目录项",
+  )
+}
+
+///|
+/// B5：`open_target` 是统一跳转入口——路径 + 片段，且片段查无时落章首并告警。
+test "B5 open_target 按片段落页，查无片段落章首并告警" {
+  let b = anchored_book()
+  match @core.open_target(b, "OEBPS/ch1.xhtml", "sec2") {
+    Err(_) => panic()
+    Ok((cp, page)) => {
+      assert_true(page > 0, msg="落点页：" + page.to_string())
+      assert_true(page < cp.paginated.pages.length(), msg="页号在范围内")
+    }
+  }
+  match @core.open_target(b, "OEBPS/ch1.xhtml", "missing") {
+    Err(_) => panic()
+    Ok((cp, page)) => {
+      assert_true(page == 0, msg="查无片段落章首：" + page.to_string())
+      let mut warned = false
+      for w in cp.warnings {
+        if @util.contains(w, "missing") {
+          warned = true
+        }
+      }
+      assert_true(warned, msg="应留下锚点缺失告警")
+    }
+  }
+}
+
+///|
+/// 用指定字号打开同一本书（模拟「调字号重排」）。
+fn anchored_book_with_font(pt : Double) -> @core.Book {
+  let base = anchored_book()
+  let c = @config.default_config()
+  let cfg = @config.Config::{
+    version: c.version,
+    theme: c.theme,
+    typography: @config.Typography::{
+      font_family: c.typography.font_family,
+      font_size_pt: pt,
+      line_height: c.typography.line_height,
+      paragraph_spacing_em: c.typography.paragraph_spacing_em,
+      justify: c.typography.justify,
+      hyphenate: c.typography.hyphenate,
+    },
+    page: c.page,
+    behavior: c.behavior,
+    storage: c.storage,
+  }
+  match @core.open_book(base.epub.archive, cfg, empty_rules(), @render.Null) {
+    Ok(b) => b
+    Err(_) => panic()
+  }
+}
+
+///|
+/// R9：进度必须记录内容锚点；改字号重排后按锚点回到同一处内容，
+/// 并如实标记为「夹取」而不是「精确」。
+test "R9 进度记录内容锚点，改字号后按内容重新定位" {
+  let small = anchored_book_with_font(12.0)
+  let cp_small = match @core.render_chapter(small, 0) {
+    Err(_) => panic()
+    Ok(v) => v
+  }
+  assert_true(
+    cp_small.paginated.pages.length() > 2,
+    msg="测试前提：小字号下多页",
+  )
+  let r = match @core.goto_chapter(@core.new_reader(small), 0) {
+    Err(_) => panic()
+    Ok(v) => v
+  }
+  let r2 = match @core.step(r, 1) {
+    Err(_) => panic()
+    Ok(v) => v
+  }
+  let p = @core.progress_of(r2, cp_small, "2026-11-30T00:00:00Z")
+  assert_true(
+    p.locator.anchor.length() > 0,
+    msg="页首块路径应作为锚点保存：" + p.locator.anchor,
+  )
+  let anchor = p.locator.anchor
+  // 换大字号：同一章页数显著变多，原页号不再对应同一段文字。
+  let large = anchored_book_with_font(24.0)
+  let cp_large = match @core.render_chapter(large, 0) {
+    Err(_) => panic()
+    Ok(v) => v
+  }
+  assert_true(
+    cp_large.paginated.pages.length() > cp_small.paginated.pages.length(),
+    msg="大字号页数应更多：小 " +
+      cp_small.paginated.pages.length().to_string() +
+      " 大 " +
+      cp_large.paginated.pages.length().to_string(),
+  )
+  match @core.restore_reader(@core.new_reader(large), p) {
+    @paginator.Rejected(_) => panic()
+    @paginator.Exact(loc) =>
+      assert_true(
+        @core.page_of_block(cp_large, anchor) == loc.page,
+        msg="精确恢复也必须落在锚点所在页",
+      )
+    @paginator.Clamped(loc, reason) => {
+      let want = @core.page_of_block(cp_large, anchor)
+      assert_true(want >= 0, msg="锚点在新排版里仍存在")
+      assert_true(
+        loc.page == want,
+        msg="应按锚点定位到 " + want.to_string(),
+      )
+      assert_true(
+        @util.contains(reason, "内容锚点"),
+        msg="夹取原因应说明按内容定位：" + reason,
+      )
+    }
+  }
+}
+
+///|
+/// R9：该章没有页 / 渲染失败必须如实报告，不能假装「存在第 1 页」。
+test "R9 零页与渲染失败分别返回实情" {
+  let b = anchored_book()
+  let p = @paginator.make_progress_at(
+    @core.book_key(b),
+    0,
+    0,
+    "html[0]/body[1]/p[0]",
+    1,
+    1,
+    "2026-11-30T00:00:00Z",
+  )
+  match @paginator.restore(p, 1, fn(_i : Int32) { 0 }) {
+    @paginator.Rejected(e) =>
+      assert_true(@util.contains(e, "没有页面"), msg="零页原因：" + e)
+    _ => panic()
+  }
+  match @paginator.restore(p, 1, fn(_i : Int32) { -1 }) {
+    @paginator.Rejected(e) =>
+      assert_true(
+        @util.contains(e, "无法读取"),
+        msg="渲染失败原因：" + e,
+      )
+    _ => panic()
+  }
+}
+
+// ---------------- R11：翻页复用已有分页结果 ----------------
+
+///|
+/// 造一本「两章、每章都有很多页」的书：翻页时只需知道页数，
+/// 不该把整章重排重分一遍。
+fn long_chapter_book() -> @core.Book {
+  let long_body = @util.join_nl([
+    "<?xml version=\"1.0\"?>", "<html xmlns=\"http://www.w3.org/1999/xhtml\"><head><title>长章</title></head>",
+    "<body>",
+  ])
+  let mut chapter1 = long_body
+  let mut i = 0
+  while i < 120 {
+    chapter1 = chapter1 +
+      "<p>第" +
+      i.to_string() +
+      "段：这一段用来把章节撑到很多页，好让翻页必须知道页数。</p>\n"
+    i = i + 1
+  }
+  chapter1 = chapter1 + "</body></html>"
+  let items : Array[(String, String)] = [
+    (
+      "META-INF/container.xml",
+      @util.join_nl([
+        "<?xml version=\"1.0\"?>", "<container version=\"1.0\" xmlns=\"urn:oasis:names:tc:opendocument:xmlns:container\">",
+        "<rootfiles><rootfile full-path=\"OEBPS/content.opf\" media-type=\"application/oebps-package+xml\"/></rootfiles>",
+        "</container>",
+      ]),
+    ),
+    (
+      "OEBPS/content.opf",
+      @util.join_nl([
+        "<?xml version=\"1.0\"?>", "<package xmlns=\"http://www.idpf.org/2007/opf\" version=\"3.0\" unique-identifier=\"uid\">",
+        "  <metadata xmlns:dc=\"http://purl.org/dc/elements/1.1/\">", "    <dc:identifier id=\"uid\">urn:uuid:long-book</dc:identifier>",
+        "    <dc:title>长章书</dc:title><dc:language>zh</dc:language>", "    <meta property=\"dcterms:modified\">2026-11-19T00:00:00Z</meta>",
+        "  </metadata>", "  <manifest>", "    <item id=\"ch1\" href=\"ch1.xhtml\" media-type=\"application/xhtml+xml\"/>",
+        "    <item id=\"ch2\" href=\"ch2.xhtml\" media-type=\"application/xhtml+xml\"/>",
+        "  </manifest>", "  <spine><itemref idref=\"ch1\"/><itemref idref=\"ch2\"/></spine>",
+        "</package>",
+      ]),
+    ),
+    ("OEBPS/ch1.xhtml", chapter1),
+    ("OEBPS/ch2.xhtml", chapter1),
+  ]
+  match
+    @core.open_book(
+      @container.archive("long.epub", items),
+      @config.default_config(),
+      empty_rules(),
+      @render.Null,
+    ) {
+    Ok(b) => b
+    Err(_) => panic()
+  }
+}
+
+///|
+/// R11：同一章内连续翻页不得重复整章分页。
+///
+/// 旧实现 `step` 每次都调用 `pages_in_chapter` → `render_chapter`，
+/// 也就是每按一次键就把整章解析、度量、分页重跑一遍。
+test "R11 同章内翻页复用分页结果，不重复整章分页" {
+  let b = long_chapter_book()
+  let r0 = @core.new_reader(b)
+  let cp = match @core.render_chapter(b, 0) {
+    Err(e) => fail("首章应能渲染：" + e)
+    Ok(v) => v
+  }
+  let pages = @core.pages_in_chapter(r0, 0)
+  let total = match pages {
+    Err(e) => fail("页数：" + e)
+    Ok(n) => n
+  }
+  assert_true(
+    total > 3,
+    msg="这本书的章应当有多页，实际 " + total.to_string(),
+  )
+
+  let (renders_after_first, hits_after_first) = @core.pagination_stats(b)
+  assert_true(hits_after_first >= 1, msg="页数应当来自缓存")
+
+  // 连续翻 3 页：每一次都要知道页数，但不该再有整章分页。
+  let mut r = r0
+  let mut i = 0
+  while i < 3 {
+    r = match @core.step(r, 1) {
+      Err(e) => fail("翻页应成功：" + e)
+      Ok(v) => v
+    }
+    i = i + 1
+  }
+  assert_true(r.chapter == 0 && r.page == 3, msg="落点应为第 4 页")
+  let (renders_after_steps, hits_after_steps) = @core.pagination_stats(b)
+  assert_true(
+    renders_after_steps == renders_after_first,
+    msg="同章翻页不应再整章分页：" +
+      renders_after_first.to_string() +
+      " → " +
+      renders_after_steps.to_string(),
+  )
+  assert_true(
+    hits_after_steps >= hits_after_first + 3,
+    msg="每次翻页都应命中缓存",
+  )
+  // 缓存不能改变语义：页数、块数、最后一页都应与重新渲染一致。
+  let fresh = match @core.render_chapter(b, 0) {
+    Err(e) => fail("重渲染：" + e)
+    Ok(v) => v
+  }
+  assert_true(
+    @paginate.page_count(fresh.paginated) == total,
+    msg="缓存页数必须与重新分页一致",
+  )
+  assert_true(cp.blocks.length() == fresh.blocks.length(), msg="块数一致")
+}

@@ -122,7 +122,27 @@ pub fn load_rules_json(root : @jsonio.Json) -> Result[RuleSet, String] {
       while i < items.length() {
         match parse_rule(items[i], i) {
           Err(e) => return Err(e)
-          Ok(r) => out.push(r)
+          Ok(r) => {
+            // 规则 ID 是命中统计与调试输出的键：重复会让两条规则的计数合并，
+            // 「第 3 条命中 0 次」这类结论直接失真（U6）。
+            let mut dup = false
+            for prev in out {
+              if prev.id == r.id {
+                dup = true
+                break
+              }
+            }
+            if dup {
+              return Err(
+                "$.rules[" +
+                i.to_string() +
+                "].id 与前面的规则重复：'" +
+                r.id +
+                "'",
+              )
+            }
+            out.push(r)
+          }
         }
         i = i + 1
       }
@@ -140,7 +160,12 @@ fn parse_rule(v : @jsonio.Json, index : Int32) -> Result[Rule, String] {
       let id = match @jsonio.obj_get(v, "id") {
         Some(x) =>
           match @jsonio.as_str(x) {
-            Some(s) => s
+            Some(s) =>
+              if s.trim().length() == 0 {
+                return Err(fallback_id + ".id 不能是空字符串")
+              } else {
+                s
+              }
             None => return Err(fallback_id + ".id 必须是字符串")
           }
         None => fallback_id
@@ -168,6 +193,49 @@ fn parse_rule(v : @jsonio.Json, index : Int32) -> Result[Rule, String] {
 }
 
 ///|
+/// 按「引号外、方括号外」的逗号切选择器列表。
+fn split_selector_list(s : String) -> Array[String] {
+  let cs = @util.to_chars(s)
+  let out : Array[String] = []
+  let mut cur : Array[Char] = []
+  let mut quote : Char? = None
+  let mut in_bracket = false
+  let mut i = 0
+  while i < cs.length() {
+    let c = cs[i]
+    match quote {
+      Some(q) => {
+        cur.push(c)
+        if c == q {
+          quote = None
+        }
+        i = i + 1
+        continue
+      }
+      None => ()
+    }
+    if c == '"' || c == '\'' {
+      quote = Some(c)
+      cur.push(c)
+    } else if c == '[' {
+      in_bracket = true
+      cur.push(c)
+    } else if c == ']' {
+      in_bracket = false
+      cur.push(c)
+    } else if c == ',' && !in_bracket {
+      out.push(@util.from_chars(cur))
+      cur = []
+    } else {
+      cur.push(c)
+    }
+    i = i + 1
+  }
+  out.push(@util.from_chars(cur))
+  out
+}
+
+///|
 fn parse_match(v : @jsonio.Json, path : String) -> Result[RuleMatch, String] {
   match @jsonio.reject_unknown_fields(v, match_fields, path + ".match") {
     Err(e) => return Err(e)
@@ -181,7 +249,9 @@ fn parse_match(v : @jsonio.Json, path : String) -> Result[RuleMatch, String] {
           }
       }
       let selectors : Array[Selector] = []
-      for part in @util.split_char(sel, ',') {
+      // 逗号分隔的选择器列表：引号内与方括号内的逗号属于属性值，不是分隔符
+      // （`[data-x="a,b"]` 是一个选择器）。
+      for part in split_selector_list(sel) {
         let t = @util.trim(part)
         if t.length() == 0 {
           continue
@@ -342,8 +412,7 @@ priv struct SelParser {
 ///|
 /// 这样组合关系（Child / Descendant）与选择器本体分离，状态机不会互相纠缠。
 fn tokenize_selector(text : String) -> Result[Selector, String] {
-  let spaced = @util.replace_all(text, ">", " > ")
-  let tokens = split_on_space(spaced)
+  let tokens = split_selector_tokens(text)
   let parts : Array[Compound] = []
   let combinators : Array[Combinator] = []
   let mut pending_child = false
@@ -353,11 +422,14 @@ fn tokenize_selector(text : String) -> Result[Selector, String] {
       if !have_prev {
         return Err("选择器以 '>' 开头")
       }
+      if pending_child {
+        return Err("选择器含重复的组合符 '>'")
+      }
       pending_child = true
     } else {
       let c = match parse_compound(t) {
-        Ok(__try_v_2) => __try_v_2
-        Err(__try_e_2) => return Err(__try_e_2)
+        Ok(v) => v
+        Err(e) => return Err(e)
       }
       if have_prev {
         combinators.push(if pending_child { Child } else { Descendant })
@@ -367,6 +439,11 @@ fn tokenize_selector(text : String) -> Result[Selector, String] {
       parts.push(c)
     }
   }
+  // 尾部组合符（`p >`）与重复组合符（`p >> q`）都必须拒绝：
+  // 旧实现只是把它们静默吞掉，加载「成功」的选择器语义与作者预期不符（U1）。
+  if pending_child {
+    return Err("选择器以 '>' 结尾")
+  }
   if parts.length() == 0 {
     return Err("选择器为空")
   }
@@ -374,14 +451,46 @@ fn tokenize_selector(text : String) -> Result[Selector, String] {
 }
 
 ///|
-fn split_on_space(s : String) -> Array[String] {
-  let out : Array[String] = []
+/// 按「引号外、方括号外」的空白与 `>` 切 token。
+///
+/// 旧实现先把 `>` 两侧补空格，再按空白硬切，于是
+/// `[role="a b"]` 被切成两个 token、选择器整个加载失败（U1）。
+fn split_selector_tokens(s : String) -> Array[String] {
   let cs = @util.to_chars(s)
+  let out : Array[String] = []
   let mut cur : Array[Char] = []
+  let mut quote : Char? = None
+  let mut in_bracket = false
   let mut i = 0
   while i < cs.length() {
     let c = cs[i]
-    if c == ' ' || c == '\t' || c == '\n' || c == '\r' {
+    match quote {
+      Some(q) => {
+        cur.push(c)
+        if c == q {
+          quote = None
+        }
+        i = i + 1
+        continue
+      }
+      None => ()
+    }
+    if c == '"' || c == '\'' {
+      quote = Some(c)
+      cur.push(c)
+    } else if c == '[' {
+      in_bracket = true
+      cur.push(c)
+    } else if c == ']' {
+      in_bracket = false
+      cur.push(c)
+    } else if c == '>' && !in_bracket {
+      if cur.length() > 0 {
+        out.push(@util.from_chars(cur))
+        cur = []
+      }
+      out.push(">")
+    } else if @util.is_xml_space(c) && !in_bracket {
       if cur.length() > 0 {
         out.push(@util.from_chars(cur))
         cur = []
@@ -400,6 +509,8 @@ fn split_on_space(s : String) -> Array[String] {
 ///|
 fn parse_compound(token : String) -> Result[Compound, String] {
   let p = SelParser::{ src: @util.to_chars(token), pos: 0, }
+  // `*` 是「任意元素」的显式写法：它不是空选择器片段（U1）。
+  let has_star = p.src.length() > 0 && p.src[0] == '*'
   let tag : String? = read_tag(p)
   let ids : Array[String] = []
   let classes : Array[String] = []
@@ -462,6 +573,7 @@ fn parse_compound(token : String) -> Result[Compound, String] {
     }
   }
   if tag == None &&
+    !has_star &&
     ids.length() == 0 &&
     classes.length() == 0 &&
     attrs.length() == 0 &&
@@ -549,25 +661,30 @@ fn parse_attr(
     p.pos = p.pos + 1
     return Ok((name, "exists", ""))
   }
-  let op_start = p.pos
-  let op = if p.src[op_start] == '=' {
+  // 运算符有两种长度：`=` 一位，`^=` / `$=` / `*=` / `~=` 两位。
+  // 旧实现无条件先吃掉一个字符再要求下一个是 `=`，于是最常用的
+  // `[role=note]` 反而报「缺少 '='」（U1）。
+  let op_char = p.src[p.pos]
+  let op = if op_char == '=' {
+    p.pos = p.pos + 1
     "="
-  } else if p.src[op_start] == '^' {
+  } else if op_char == '^' {
     "^="
-  } else if p.src[op_start] == '$' {
+  } else if op_char == '$' {
     "$="
-  } else if p.src[op_start] == '*' {
+  } else if op_char == '*' {
     "*="
-  } else if p.src[op_start] == '~' {
+  } else if op_char == '~' {
     "~="
   } else {
     return Err("'" + token + "' 的属性选择器含意外字符")
   }
-  p.pos = p.pos + 1
-  if p.pos >= p.src.length() || p.src[p.pos] != '=' {
-    return Err("'" + token + "' 的属性选择器缺少 '='")
+  if op_char != '=' {
+    if p.pos + 1 >= p.src.length() || p.src[p.pos + 1] != '=' {
+      return Err("'" + token + "' 的属性选择器缺少 '='")
+    }
+    p.pos = p.pos + 2
   }
-  p.pos = p.pos + 1
   let value = match read_attr_value_text(p, token) {
     Ok(__try_v_7) => __try_v_7
     Err(__try_e_7) => return Err(__try_e_7)
