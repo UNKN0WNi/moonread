@@ -320,6 +320,75 @@ test "B12 base64 预算按解码字节计" {
 }
 
 ///|
+/// B12：`%FF`（1 字节 0xFF）与 `%25FF`（3 字节 `%FF`）必须通过公开接口
+/// 返回不同的 Inline 载荷；合法 UTF-8 文本仍可读，但 `%` 被转义以保持单射。
+test "B12 内嵌载荷保留源字节" {
+  let ff = match @resource.resolve("OEBPS/ch1.xhtml", "data:image/png,%FF") {
+    Inline(_, payload, is_b64) => {
+      assert_true(!is_b64, msg="非 base64")
+      payload
+    }
+    _ => panic()
+  }
+  let quoted = match @resource.resolve("OEBPS/ch1.xhtml", "data:image/png,%25FF") {
+    Inline(_, payload, is_b64) => {
+      assert_true(!is_b64, msg="非 base64")
+      payload
+    }
+    _ => panic()
+  }
+  assert_true(
+    ff != quoted,
+    msg="两种源字节不得折叠：" + ff + " / " + quoted,
+  )
+  assert_true(ff == "%FF", msg="二进制规范串：" + ff)
+  assert_true(quoted == "%25FF", msg="文本规范串：" + quoted)
+  match
+    @resource.resolve("OEBPS/ch1.xhtml", "data:text/plain,%E4%B8%AD%25FF") {
+    Inline(_, payload, _) =>
+      assert_true(payload == "中%25FF", msg="UTF-8 文本：" + payload)
+    _ => panic()
+  }
+}
+
+///|
+/// B12：base64 字符的百分号编码应先解为字节；`QQ==` 与 `QQ%3D%3D`
+/// 同为 1 字节，且在 1 字节预算下都应通过。
+test "B12 base64 百分号编码等价" {
+  let policy = @resource.RemotePolicy::{
+    allow_remote: false,
+    allow_inline: true,
+    inline_budget_bytes: 1,
+  }
+  let plain = match
+    @resource.resolve_with(
+      "OEBPS/ch1.xhtml",
+      "data:application/octet-stream;base64,QQ==",
+      policy,
+    ) {
+    Inline(_, payload, is_b64) => {
+      assert_true(is_b64, msg="base64 标记")
+      payload
+    }
+    _ => panic()
+  }
+  let quoted = match
+    @resource.resolve_with(
+      "OEBPS/ch1.xhtml",
+      "data:application/octet-stream;base64,QQ%3D%3D",
+      policy,
+    ) {
+    Inline(_, payload, is_b64) => {
+      assert_true(is_b64, msg="base64 标记")
+      payload
+    }
+    _ => panic()
+  }
+  assert_true(plain == "QQ==", msg="规范 base64：" + plain)
+  assert_true(quoted == plain, msg="百分号编码应等价：" + quoted)
+}
+
+///|
 /// B12：相对引用里的查询串不是文件名的一部分；恢复出路径的同时留下诊断。
 test "B12 相对引用的查询串被忽略并留下诊断" {
   let (r, notes) = @resource.resolve_reported(

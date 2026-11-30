@@ -650,6 +650,16 @@ fn count_leading_zeros(cs : Array[Char], from : Int32, to : Int32) -> Int32 {
 ///|
 /// 输出按 UTF-8 解码；非法转义或非法 UTF-8 序列返回 Err，不 panic。
 pub fn percent_decode(s : String) -> Result[String, String] {
+  match percent_decode_bytes(s) {
+    Ok(bytes) => utf8_decode(bytes)
+    Err(e) => Err(e)
+  }
+}
+
+///|
+/// 百分号解码到**原始字节**，不做 UTF-8 校验。data URL 的图片载荷常常
+/// 不是合法 UTF-8，必须先按字节处理，再用规范形式区分 `%FF` 与 `%25FF`（B12）。
+pub fn percent_decode_bytes(s : String) -> Result[Array[Int32], String] {
   let cs = to_chars(s)
   let bytes : Array[Int32] = []
   let mut i = 0
@@ -685,7 +695,7 @@ pub fn percent_decode(s : String) -> Result[String, String] {
       i = i + 1
     }
   }
-  utf8_decode(bytes)
+  Ok(bytes)
 }
 
 ///|

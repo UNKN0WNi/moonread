@@ -224,13 +224,71 @@ pub fn fragment(href : String) -> String {
 }
 
 ///|
+/// 大写十六进制字符；越界返回 `'0'`。
+fn hex_upper(v : Int32) -> Char {
+  if v < 0 || v > 15 {
+    '0'
+  } else if v < 10 {
+    match @util.codepoint_to_char(@util.char_to_int('0') + v) {
+      Some(c) => c
+      None => '0'
+    }
+  } else {
+    match @util.codepoint_to_char(@util.char_to_int('A') + v - 10) {
+      Some(c) => c
+      None => '0'
+    }
+  }
+}
+
+///|
+/// 字节序列 -> 可逆的规范载荷串：`%` 一律写成 `%25`，可打印 ASCII 原样保留，
+/// 其余字节写成 `%XX`（大写十六进制）。这样 `%FF`（1 字节 0xFF）与
+/// `%25FF`（3 字节 `%FF`）得到不同载荷，宿主可据此还原原始字节（B12）。
+fn canonical_bytes_payload(bytes : Array[Int32]) -> String {
+  let mut out = ""
+  for b in bytes {
+    if b == 0x25 {
+      out = out + "%25"
+    } else if b >= 0x20 && b < 0x7f {
+      match @util.codepoint_to_char(b) {
+        Some(c) => out = out + @util.char_to_string(c)
+        None => ()
+      }
+    } else {
+      let hi = @util.char_to_string(hex_upper((b >> 4) & 0xf))
+      let lo = @util.char_to_string(hex_upper(b & 0xf))
+      out = out + "%" + hi + lo
+    }
+  }
+  out
+}
+
+///|
+/// 合法 UTF-8 载荷仍以文本形式交给宿主，只把 `%` 写成 `%25`：
+/// 这样文本分支永远产生不了二进制分支的 `%XX` 形态，两者不会碰撞（B12）。
+fn canonical_text_payload(text : String) -> String {
+  let mut out = ""
+  for c in text {
+    if c == '%' {
+      out = out + "%25"
+    } else {
+      out = out + @util.char_to_string(c)
+    }
+  }
+  out
+}
+
+///|
 /// `data:` 内嵌资源。
 ///
-/// 三条旧实现的错误（B12）：
+/// 旧实现的错误（B12）：
 /// 1. `allow_inline=false` 时仍然返回 `Inline`——策略形同虚设；
 /// 2. 非 base64 的二进制载荷被 `percent_decode` 的 UTF-8 校验判成失败，
 ///    合法的 `data:image/png,...` 直接变成 `Invalid`；
-/// 3. base64 预算按**编码后字符数**比较，实际允许的字节数虚高 4/3。
+/// 3. 载荷按字符串处理，`%FF` 与 `%25FF` 折叠成同一个 `Inline`；
+/// 4. base64 预算按**编码后字符数**比较，实际允许的字节数虚高 4/3，
+///    且 `QQ%3D%3D` 没有被当成 `QQ==`。
 fn decode_data_uri(href : String, policy : RemotePolicy) -> ResourceRef {
   let rest = @util.slice_string(href, 5, @util.to_chars(href).length())
   match @util.index_of(rest, ",") {
@@ -256,13 +314,22 @@ fn decode_data_uri(href : String, policy : RemotePolicy) -> ResourceRef {
         return Invalid("策略不允许 data: 内嵌资源（" + mt + "）")
       }
       if is_b64 {
-        // base64 载荷在内核里不解码成二进制：只登记**解码后**的字节预算，
-        // 交由渲染层取用。4 个编码字符 → 3 字节，尾部 `=` 各减一字节。
-        let chars = @util.to_chars(payload).length()
+        // data URI 里的 base64 字符本身也可能被百分号编码：先解到字节，
+        // 再按真实的 base64 文本核对解码后字节数（B12）。4 个编码字符 →
+        // 3 字节，尾部 `=` 各减一字节。
+        let b64 = match @util.percent_decode_bytes(payload) {
+          Ok(bytes) =>
+            match @util.utf8_decode(bytes) {
+              Ok(text) => text
+              Err(_) => payload
+            }
+          Err(_) => payload
+        }
+        let chars = @util.to_chars(b64).length()
         let mut pad = 0
         let mut k = chars
         while k > 0 && pad < 2 {
-          if @util.char_at(payload, k - 1) == Some('=') {
+          if @util.char_at(b64, k - 1) == Some('=') {
             pad = pad + 1
             k = k - 1
           } else {
@@ -279,20 +346,35 @@ fn decode_data_uri(href : String, policy : RemotePolicy) -> ResourceRef {
             " 字节）",
           )
         }
-        Inline(mt, payload, true)
+        Inline(mt, b64, true)
       } else {
         // 非 base64 载荷是百分号编码的字节序列，未必是 UTF-8（图片很常见）。
-        // 解码失败时保留原文而不是判为非法：文本调用方本来就会自己校验编码。
-        match @util.percent_decode(payload) {
-          Err(_) => Inline(mt, payload, false)
-          Ok(text) =>
-            if @util.utf8_len(text) > policy.inline_budget_bytes {
+        // 先解到字节，再核对预算；载荷用规范形式回传，保证源字节不丢失。
+        match @util.percent_decode_bytes(payload) {
+          Err(_) =>
+            // 畸形转义保留原文，但仍走同一套规范形式，避免与二进制载荷碰撞。
+            if @util.utf8_len(payload) > policy.inline_budget_bytes {
               Invalid(
                 "data: 内嵌超出字节预算 " +
                 policy.inline_budget_bytes.to_string(),
               )
             } else {
-              Inline(mt, text, false)
+              Inline(mt, canonical_text_payload(payload), false)
+            }
+          Ok(bytes) =>
+            if bytes.length() > policy.inline_budget_bytes {
+              Invalid(
+                "data: 内嵌超出字节预算 " +
+                policy.inline_budget_bytes.to_string() +
+                "（解码后 " +
+                bytes.length().to_string() +
+                " 字节）",
+              )
+            } else {
+              match @util.utf8_decode(bytes) {
+                Ok(text) => Inline(mt, canonical_text_payload(text), false)
+                Err(_) => Inline(mt, canonical_bytes_payload(bytes), false)
+              }
             }
         }
       }

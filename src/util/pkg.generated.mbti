@@ -66,6 +66,8 @@ pub fn path_normalize(String, String) -> String
 
 pub fn percent_decode(String) -> Result[String, String]
 
+pub fn percent_decode_bytes(String) -> Result[Array[Int32], String]
+
 pub fn replace_all(String, String, String) -> String
 
 pub fn scheme_of(String) -> String
