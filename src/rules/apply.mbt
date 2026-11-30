@@ -303,41 +303,69 @@ fn rebuild(
     index: my_index,
     siblings: my_siblings,
   })
-  // 1) 先递归重建子元素；被 Remove 的子树在父层丢弃
+  // 1) 先在本元素上按序施加规则：每条都拿到上一条改写后的 DOM。
+  //    同时把更新后的元素放进栈里，后代规则也能看到父级的注记/样式（U3）。
+  let mut work = el
+  for r in set.rules {
+    let st = with_top(stack, work)
+    if rule_matches(r, st) {
+      effects.fired.push(r.id)
+      work = apply_one(r, my_path, work, effects)
+    }
+  }
+  if contains_path(effects.removed, my_path) {
+    return work
+  }
+  let child_stack = with_top(stack, work)
+  // 2) 再递归重建子元素。路径按**原始**元素序号记录（effects 要能换算），
+  //    但 :first-child / :last-child 用删除后的实时序号判定（U3/U4）。
+  let orig_elems : Array[(String, Int32)] = []
+  {
+    let mut k = 0
+    for c in el.children {
+      match c {
+        @xml.EElement(e) => {
+          orig_elems.push((e.tag, k))
+          k = k + 1
+        }
+        _ => ()
+      }
+    }
+  }
+  let live_count = count_element_children(work)
   let children : Array[@xml.Node] = []
-  let sib = count_element_children(el)
-  let mut idx = 0
-  for c in el.children {
+  let mut oi = 0
+  let mut li = 0
+  for c in work.children {
     match c {
       @xml.EPi(a, b) => children.push(@xml.EPi(a, b))
       @xml.EText(t) => children.push(@xml.EText(t))
       @xml.EElement(child) => {
-        let cp = @xml.child_path(my_path, child.tag, idx)
-        let child_index = idx
-        idx = idx + 1
-        let kept = rebuild(child, cp, stack, child_index, sib, set, effects)
+        while oi < orig_elems.length() &&
+              contains_path(
+                effects.removed,
+                @xml.child_path(my_path, orig_elems[oi].0, orig_elems[oi].1),
+              ) {
+          oi = oi + 1
+        }
+        if oi >= orig_elems.length() {
+          continue
+        }
+        let orig = orig_elems[oi]
+        let cp = @xml.child_path(my_path, orig.0, orig.1)
+        let live_index = li
+        li = li + 1
+        oi = oi + 1
+        let kept = rebuild(
+          child, cp, child_stack, live_index, live_count, set, effects,
+        )
         if !contains_path(effects.removed, cp) {
           children.push(@xml.EElement(kept))
         }
       }
     }
   }
-  let mut out = @xml.Element::{
-    tag: el.tag,
-    attrs: el.attrs,
-    children,
-    ns: el.ns,
-  }
-  // 2) 再对本元素施加规则（顺序即 的数组顺序）。
-  //    每次匹配都用**当前**的 `out` 换掉栈顶，规则才能看到前一条的结果（U3）。
-  for r in set.rules {
-    let st = with_top(stack, out)
-    if rule_matches(r, st) {
-      effects.fired.push(r.id)
-      out = apply_one(r, my_path, out, effects)
-    }
-  }
-  out
+  @xml.Element::{ tag: work.tag, attrs: work.attrs, children, ns: work.ns, }
 }
 
 ///|
@@ -399,7 +427,9 @@ fn map_path(orig : String, removed : Array[String]) -> String? {
   }
   let segs = @util.split_char(orig, '/')
   let out : Array[String] = []
-  let mut prefix = ""
+  // 查被删兄弟必须用**原始**父路径：父层自己已经位移后，拿新路径去查
+  // 会把下一层兄弟的序号再减一次（U4）。
+  let mut orig_prefix = ""
   for seg in segs {
     let (tag, k) = match split_seg(seg) {
       Some(v) => v
@@ -407,13 +437,18 @@ fn map_path(orig : String, removed : Array[String]) -> String? {
     }
     let mut shift = 0
     for r in removed {
-      match child_index_of(r, prefix) {
+      match child_index_of(r, orig_prefix) {
         Some(j) => if j < k { shift = shift + 1 }
         None => ()
       }
     }
     let seg2 = tag + "[" + (k - shift).to_string() + "]"
-    prefix = if prefix.length() == 0 { seg2 } else { prefix + "/" + seg2 }
+    let orig_seg = tag + "[" + k.to_string() + "]"
+    orig_prefix = if orig_prefix.length() == 0 {
+      orig_seg
+    } else {
+      orig_prefix + "/" + orig_seg
+    }
     out.push(seg2)
   }
   Some(join_slash(out))
@@ -595,6 +630,11 @@ fn apply_one(
       set_attr(el, "data-moonread-note", label)
     }
     Redirect(target) => {
+      // schema 禁止空 target；即便规则由代码构造，也不能把有效链接改空（U6）。
+      if @util.trim(target).length() == 0 {
+        effects.notes.push("重定向目标为空，已忽略：" + path)
+        return el
+      }
       let href = match @xml.attr_ci(el, "href") {
         Some(v) => v
         None => ""

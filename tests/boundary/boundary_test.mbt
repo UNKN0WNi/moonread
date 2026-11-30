@@ -238,3 +238,16 @@ test "U6 嵌套深度上限仍生效" {
       }
   }
 }
+
+///|
+/// U6：配置 schema 的 font_family / data_dir 都有 minLength:1。
+test "U6 配置空串字段被拒绝" {
+  match @config.from_json_text("{\"typography\":{\"font_family\":\"\"}}") {
+    Err(_) => ()
+    Ok(_) => panic()
+  }
+  match @config.from_json_text("{\"storage\":{\"data_dir\":\"\"}}") {
+    Err(_) => ()
+    Ok(_) => panic()
+  }
+}

@@ -461,10 +461,10 @@ fn parse_typography(
     Ok(_) => {
       let ff = match @jsonio.obj_get(v, "font_family") {
         None => "serif"
-        Some(x) =>
-          match @jsonio.as_str(x) {
-            Some(s) => s
-            None => return Err(path + ".font_family 必须是字符串")
+        Some(_) =>
+          match @jsonio.require_nonempty_str(v, "font_family", path) {
+            Ok(s) => s
+            Err(e) => return Err(e)
           }
       }
       Ok(Typography::{
@@ -623,10 +623,10 @@ fn parse_storage(v : @jsonio.Json, path : String) -> Result[Storage, String] {
       }
       let dir = match @jsonio.obj_get(v, "data_dir") {
         None => "~/.local/share/moonread"
-        Some(x) =>
-          match @jsonio.as_str(x) {
-            Some(s) => s
-            None => return Err(path + ".data_dir 必须是字符串")
+        Some(_) =>
+          match @jsonio.require_nonempty_str(v, "data_dir", path) {
+            Ok(s) => s
+            Err(e) => return Err(e)
           }
       }
       Ok(Storage::{

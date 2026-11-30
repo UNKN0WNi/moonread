@@ -54,6 +54,8 @@ pub fn require_field(Json, String, String) -> Result[Json, String]
 
 pub fn require_int(Json, String, String) -> Result[Int32, String]
 
+pub fn require_nonempty_str(Json, String, String) -> Result[String, String]
+
 pub fn require_obj(Json, String, String) -> Result[Json, String]
 
 pub fn require_str(Json, String, String) -> Result[String, String]

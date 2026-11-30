@@ -244,7 +244,12 @@ fn parse_match(v : @jsonio.Json, path : String) -> Result[RuleMatch, String] {
         None => return Err(path + ".match 缺少 selector")
         Some(x) =>
           match @jsonio.as_str(x) {
-            Some(s) => s
+            Some(s) =>
+              if @util.trim(s).length() == 0 {
+                return Err(path + ".match.selector 不能是空字符串")
+              } else {
+                s
+              }
             None => return Err(path + ".match.selector 必须是字符串")
           }
       }
@@ -318,7 +323,8 @@ fn parse_action(
       } else if typ == "page_break_after" {
         Ok(PageBreakAfter)
       } else if typ == "replace_text" {
-        let f = match @jsonio.require_str(v, "find", path + ".action") {
+        let f = match
+          @jsonio.require_nonempty_str(v, "find", path + ".action") {
           Err(e) => return Err(e)
           Ok(s) => s
         }
@@ -328,12 +334,12 @@ fn parse_action(
         }
         Ok(ReplaceText(f, r))
       } else if typ == "annotate" {
-        match @jsonio.require_str(v, "label", path + ".action") {
+        match @jsonio.require_nonempty_str(v, "label", path + ".action") {
           Err(e) => return Err(e)
           Ok(s) => Ok(Annotate(s))
         }
       } else if typ == "redirect" {
-        match @jsonio.require_str(v, "target", path + ".action") {
+        match @jsonio.require_nonempty_str(v, "target", path + ".action") {
           Err(e) => return Err(e)
           Ok(s) => Ok(Redirect(s))
         }
@@ -647,6 +653,9 @@ fn parse_attr(
   p : SelParser,
   token : String,
 ) -> Result[(String, String, String), String] {
+  // CSS 选择器允许运算符两侧出现空白：`[role = note]` 与 `[role=note]`
+  // 语义相同。旧实现把空白算进属性名/值，于是规则能载入却匹配 0 个元素（U1）。
+  skip_sel_ws(p)
   let name = match read_until_equals(p) {
     Ok(__try_v_6) => __try_v_6
     Err(__try_e_6) => return Err(__try_e_6)
@@ -685,11 +694,22 @@ fn parse_attr(
     }
     p.pos = p.pos + 2
   }
+  skip_sel_ws(p)
   let value = match read_attr_value_text(p, token) {
     Ok(__try_v_7) => __try_v_7
     Err(__try_e_7) => return Err(__try_e_7)
   }
   Ok((name, op, value))
+}
+
+///|
+
+///|
+/// 跳过选择器内部的 XML 空白（U1）。
+fn skip_sel_ws(p : SelParser) -> Unit {
+  while p.pos < p.src.length() && @util.is_xml_space(p.src[p.pos]) {
+    p.pos = p.pos + 1
+  }
 }
 
 ///|
@@ -703,7 +723,11 @@ fn read_until_equals(p : SelParser) -> Result[String, String] {
     }
     p.pos = p.pos + 1
   }
-  Ok(@util.from_chars(@util.slice_chars(p.src, start, p.pos)))
+  let mut end = p.pos
+  while end > start && @util.is_xml_space(p.src[end - 1]) {
+    end = end - 1
+  }
+  Ok(@util.from_chars(@util.slice_chars(p.src, start, end)))
 }
 
 ///|
@@ -744,7 +768,11 @@ fn read_attr_value_text(
     if p.pos >= p.src.length() {
       return Err("'" + token + "' 的属性选择器缺少 ']'")
     }
-    let v = @util.from_chars(@util.slice_chars(p.src, start, p.pos))
+    let mut end = p.pos
+    while end > start && @util.is_xml_space(p.src[end - 1]) {
+      end = end - 1
+    }
+    let v = @util.from_chars(@util.slice_chars(p.src, start, end))
     p.pos = p.pos + 1
     Ok(v)
   }

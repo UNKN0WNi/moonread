@@ -477,3 +477,112 @@ test "U4 删除前序兄弟后断页仍落在目标段落" {
     msg="剩余首段是 Target",
   )
 }
+
+///|
+/// U4：父层自己因删除而位移后，子层兄弟的换算仍要用原始父路径，
+/// 否则断页会落到 Other 而不是 Target。
+test "U4 嵌套兄弟删除后断页仍落在 Target" {
+  let d = doc(
+    "<html><body><div>广告</div><section><p>广告</p><p>Target</p><p>Other</p></section></body></html>",
+  )
+  let set = rules(
+    "{\"version\":1,\"rules\":[" +
+    "{\"id\":\"ad\",\"match\":{\"selector\":\"div,p\",\"text_regex\":\"广告\"},\"action\":{\"type\":\"remove\"}}," +
+    "{\"id\":\"brk\",\"match\":{\"selector\":\"p\",\"text_regex\":\"Target\"},\"action\":{\"type\":\"page_break_after\"}}" +
+    "]}",
+  )
+  let applied = @rules.apply_rules(d, set)
+  let body = match @xml.find_descendant(applied.doc, "body") {
+    None => panic()
+    Some(b) => b
+  }
+  assert_true(
+    @xml.child_elements(body).length() == 1,
+    msg="body 层广告已删",
+  )
+  assert_true(
+    applied.effects.breaks_after.length() == 1,
+    msg="一条断页意图",
+  )
+  assert_true(
+    applied.effects.breaks_after[0] == "body[0]/section[0]/p[0]",
+    msg="断页应落在 Target 的最终路径，实际 " +
+      applied.effects.breaks_after[0],
+  )
+  let sec = match @xml.find_descendant(applied.doc, "section") {
+    None => panic()
+    Some(s) => s
+  }
+  assert_true(
+    @xml.text_content(@xml.child_elements(sec)[0]) == "Target",
+    msg="section 首段是 Target",
+  )
+}
+
+///|
+/// U1：属性选择器运算符两侧允许空白；`[role = note]` 与 `[role=note]` 等价。
+test "U1 属性选择器运算符两侧空白" {
+  let d = doc(
+    "<html><body><p role=\"note\">甲</p><p role=\"aside\">乙</p></body></html>",
+  )
+  let set = rules(
+    "{\"version\":1,\"rules\":[" +
+    "{\"id\":\"marked\",\"match\":{\"selector\":\"[role = note]\"},\"action\":{\"type\":\"annotate\",\"label\":\"note\"}}" +
+    "]}",
+  )
+  let applied = @rules.apply_rules(d, set)
+  assert_true(
+    applied.effects.fired.length() == 1,
+    msg="带空白的运算符应命中一次，实际 " +
+      applied.effects.fired.length().to_string(),
+  )
+  assert_true(
+    applied.effects.annotations.length() == 1 &&
+    applied.effects.annotations[0].1 == "note",
+    msg="注记落在 role=note 的段落",
+  )
+}
+
+///|
+/// U3：前一条规则给 section 加注记后，后一条规则要能在**后代**上看到
+/// 更新后的整棵树，而不是原始 DOM。
+test "U3 后代规则看到祖先的注记" {
+  let d = doc("<html><body><section><p>Target</p></section></body></html>")
+  let set = rules(
+    "{\"version\":1,\"rules\":[" +
+    "{\"id\":\"mark\",\"match\":{\"selector\":\"section\"},\"action\":{\"type\":\"annotate\",\"label\":\"marked\"}}," +
+    "{\"id\":\"brk\",\"match\":{\"selector\":\"[data-moonread-note] p\",\"text_regex\":\"Target\"},\"action\":{\"type\":\"page_break_after\"}}" +
+    "]}",
+  )
+  let applied = @rules.apply_rules(d, set)
+  assert_true(
+    applied.effects.breaks_after.length() == 1,
+    msg="后代规则应命中注记后的 section，实际 " +
+      applied.effects.breaks_after.length().to_string(),
+  )
+}
+
+///|
+/// U6：schema 标了 minLength:1 的字段，严格加载必须拒绝空串；
+/// 代码构造的空 target 也不能把有效链接改空。
+test "U6 空串字段按 schema 拒绝" {
+  let base = "{\"version\":1,\"rules\":[{\"id\":\"r\",\"match\":{\"selector\":\"a\"},\"action\":{"
+  let cases : Array[String] = [
+    base + "\"type\":\"redirect\",\"target\":\"\"}}]}",
+    base + "\"type\":\"replace_text\",\"find\":\"\",\"replace\":\"x\"}}]}",
+    base + "\"type\":\"annotate\",\"label\":\"\"}}]}",
+  ]
+  for text in cases {
+    match @rules.load_rules(text) {
+      Err(_) => ()
+      Ok(_) => panic()
+    }
+  }
+  match
+    @rules.load_rules(
+      "{\"version\":1,\"rules\":[{\"id\":\"r\",\"match\":{\"selector\":\"\"},\"action\":{\"type\":\"remove\"}}]}",
+    ) {
+    Err(_) => ()
+    Ok(_) => panic()
+  }
+}

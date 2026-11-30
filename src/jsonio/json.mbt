@@ -740,6 +740,24 @@ pub fn require_str(
 }
 
 ///|
+/// 与 schema 的 `minLength: 1` 对齐的字符串字段读取（U6）。
+pub fn require_nonempty_str(
+  j : Json,
+  key : String,
+  path : String,
+) -> Result[String, String] {
+  match require_str(j, key, path) {
+    Err(e) => Err(e)
+    Ok(s) =>
+      if @util.trim(s).length() == 0 {
+        Err(path + "." + key + " 不能是空字符串")
+      } else {
+        Ok(s)
+      }
+  }
+}
+
+///|
 pub fn require_int(
   j : Json,
   key : String,
