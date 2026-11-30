@@ -2800,29 +2800,46 @@ pub fn find_all_child(el : Element, tag : String) -> Array[Element] {
 }
 
 ///|
+/// 按文档顺序拼接标签内容：字符数据原样保留，`img`/`image` 用 `alt`
+/// 顶替，`title` 取自身文字。这样 `Plate [图 alt=XII]. Illustration`
+/// 得到 `Plate XII. Illustration`，不再丢掉 XII（B2）。
+fn append_label_node(n : Node, out : String) -> String {
+  match n {
+    EText(t) => out + t
+    EPi(_, _) => out
+    EElement(e) =>
+      if tag_is(e, "img") || tag_is(e, "image") {
+        match attr_ci(e, "alt") {
+          Some(v) => out + v
+          None => out
+        }
+      } else if tag_is(e, "title") {
+        out + text_content(e)
+      } else {
+        let mut acc = out
+        for c in e.children {
+          acc = append_label_node(c, acc)
+        }
+        acc
+      }
+  }
+}
+
+///|
 /// 元素作为**标签/标题**呈现时的文字（nav 项、NCX navLabel、目录项）。
 ///
 /// 内容模型允许把可见内容做成嵌入资源：`<a href="…"><img alt="插图"/></a>`
 /// 没有任何字符数据，只按 `text_content` 取就会得到空标签（B2）。按
-/// HTML-AAM 的顺序退到 `alt` → 后代 `<title>` → `aria-label`。
+/// HTML-AAM 的顺序把文字、`alt`、后代 `<title>` 按内容位置合并，
+/// 全为空时才退到 `aria-label`。
 pub fn label_text(el : Element) -> String {
-  let direct = @util.trim(text_content(el))
-  if direct.length() > 0 {
-    return direct
+  let mut acc = ""
+  for c in el.children {
+    acc = append_label_node(c, acc)
   }
-  for d in descendants(el) {
-    if tag_is(d, "img") || tag_is(d, "image") {
-      match attr_ci(d, "alt") {
-        Some(v) => if @util.trim(v).length() > 0 { return @util.trim(v) }
-        None => ()
-      }
-    }
-    if tag_is(d, "title") {
-      let t = @util.trim(text_content(d))
-      if t.length() > 0 {
-        return t
-      }
-    }
+  let merged = @util.trim(acc)
+  if merged.length() > 0 {
+    return merged
   }
   match attr_ci(el, "aria-label") {
     Some(v) => @util.trim(v)

@@ -241,9 +241,150 @@ pub fn page_of_anchor(cp : ChapterPages, anchor : String) -> Int32 {
   if !found {
     return -1
   }
-  let block_id = block_for_path(cp, target)
+  let mut block_id = block_for_path(cp, target)
+  if block_id.length() == 0 {
+    // 空标记（如 <span epub:type="pagebreak" id="p6"/>）没有自己的块，
+    // 它标记的是紧随其后的内容：取文档顺序里的下一个块（B5）。
+    block_id = block_after_path(cp, target)
+  }
   if block_id.length() == 0 {
     return -1
+  }
+  page_of_block_at(cp, block_id, anchor_offset_in_block(cp, block_id, target))
+}
+
+///|
+/// 收集 `el` 中位于 `stop` 路径之前的字符数据。
+/// 返回 `(文本, 是否已到达 stop)`；到达后立刻短路，避免把后续内容算进来。
+fn prefix_before(
+  el : @xml.Element,
+  stop : String,
+  my_path : String,
+) -> (String, Bool) {
+  let mut out = ""
+  let mut idx = 0
+  for c in el.children {
+    match c {
+      @xml.EText(t) => out = out + t
+      @xml.EPi(_, _) => ()
+      @xml.EElement(child) => {
+        let cp = @xml.child_path(my_path, child.tag, idx)
+        idx = idx + 1
+        if cp == stop {
+          return (out, true)
+        }
+        let (sub, found) = prefix_before(child, stop, cp)
+        out = out + sub
+        if found {
+          return (out, true)
+        }
+      }
+    }
+  }
+  (out, false)
+}
+
+///|
+/// 锚点元素在所属块可见文本中的字符偏移（文档顺序）。
+fn anchor_offset_in_block(
+  cp : ChapterPages,
+  block_path : String,
+  target : String,
+) -> Int32 {
+  let all : Array[(String, @xml.Element)] = []
+  @xml.walk_paths(cp.doc, "", all)
+  for kv in all {
+    if kv.0 == block_path {
+      let (prefix, _) = prefix_before(kv.1, target, block_path)
+      return @util.utf8_len(@util.trim(prefix))
+    }
+  }
+  0
+}
+
+///|
+/// 文档顺序里 `target` 之后的第一个块；用于没有可见内容的空标记。
+fn block_after_path(cp : ChapterPages, target : String) -> String {
+  let all : Array[(String, @xml.Element)] = []
+  @xml.walk_paths(cp.doc, "", all)
+  let mut pos = -1
+  let mut i = 0
+  while i < all.length() {
+    if all[i].0 == target {
+      pos = i
+      break
+    }
+    i = i + 1
+  }
+  if pos < 0 {
+    return ""
+  }
+  let mut best = ""
+  let mut best_pos = all.length() + 1
+  for b in cp.blocks {
+    let mut j = 0
+    while j < all.length() {
+      if all[j].0 == b.id {
+        if j > pos && j < best_pos {
+          best_pos = j
+          best = b.id
+        }
+        break
+      }
+      j = j + 1
+    }
+  }
+  best
+}
+
+///|
+/// 块内偏移映射到页：按各片段实际高度占比定位。
+/// 跨页段落末尾的锚点要落到末页，而不是该段第一次出现的页（B5）。
+fn page_of_block_at(
+  cp : ChapterPages,
+  block_id : String,
+  offset : Int32,
+) -> Int32 {
+  let mut total_chars = 0
+  for b in cp.blocks {
+    if b.id == block_id {
+      total_chars = @util.utf8_len(b.text)
+      break
+    }
+  }
+  if total_chars <= 0 {
+    return page_of_block(cp, block_id)
+  }
+  let mut total_height = 0.0
+  for pg in cp.paginated.pages {
+    for f in pg.fragments {
+      if f.block_id == block_id {
+        total_height = total_height + f.height
+      }
+    }
+  }
+  if total_height <= 0.0 {
+    return page_of_block(cp, block_id)
+  }
+  // 页首偏移恰好落在上一页片段的末端时，不能算在上一页；用严格小于。
+  // 段末偏移则收敛到最后一页，而不是退回块首次出现的页。
+  let want = if offset >= total_chars {
+    total_height - 0.000001
+  } else {
+    offset.to_double() / total_chars.to_double() * total_height
+  }
+  let mut acc = 0.0
+  let mut pi = 0
+  while pi < cp.paginated.pages.length() {
+    for f in cp.paginated.pages[pi].fragments {
+      if f.block_id == block_id {
+        acc = acc + f.height
+        if want < acc {
+          return pi
+        }
+      }
+    }
+    pi = pi + 1
   }
   page_of_block(cp, block_id)
 }
@@ -680,15 +821,59 @@ pub fn progress_of(
   // 已经不是同一段文字，恢复会跳到无关位置（R9）。
   let ids = block_ids_on_page(cp, r.page)
   let anchor = if ids.length() > 0 { ids[0] } else { "" }
-  @paginator.make_progress_at(
+  @paginator.make_progress_at_offset(
     book_key(r.book),
     r.chapter,
     r.page,
     anchor,
+    anchor_offset_on_page(cp, r.page, anchor),
     cp.paginated.pages.length(),
     chapter_count(r.book),
     updated,
   )
+}
+
+///|
+/// 页首在该块内的字符偏移：按该块此前各页片段的高度占比折算。
+/// 一个跨页段落的每一页都记着同一个块路径，只有偏移能区分它们（R9）。
+pub fn anchor_offset_on_page(
+  cp : ChapterPages,
+  page_index : Int32,
+  block_id : String,
+) -> Int32 {
+  let mut total_height = 0.0
+  let mut before = 0.0
+  let mut i = 0
+  while i < cp.paginated.pages.length() {
+    for f in cp.paginated.pages[i].fragments {
+      if f.block_id == block_id {
+        total_height = total_height + f.height
+        if i < page_index {
+          before = before + f.height
+        }
+      }
+    }
+    i = i + 1
+  }
+  if total_height <= 0.0 {
+    return 0
+  }
+  let mut chars = 0
+  for b in cp.blocks {
+    if b.id == block_id {
+      chars = @util.utf8_len(b.text)
+      break
+    }
+  }
+  // 向上取整：页首偏移必须严格大于此前各页的高度折算值，
+  // 否则严格小于比较会把它算回上一页。
+  let raw = before / total_height * chars.to_double()
+  let floor = raw.to_int()
+  if raw > floor.to_double() {
+    floor + 1
+  } else {
+    floor
+  }
 }
 
 ///|
@@ -709,6 +894,21 @@ pub fn book_key(b : Book) -> String {
 }
 
 ///|
+/// 旧版以首条 `dc:identifier` 作书键；升级后 `unique-identifier` 指向另一条，
+/// 老档的键仍能在本书的标识集合里找到。用它核对并迁移，避免读者丢进度（R8）。
+fn is_legacy_book_key(b : Book, old_key : String) -> Bool {
+  if old_key.length() == 0 {
+    return false
+  }
+  for kv in b.epub.metadata.identifiers {
+    if kv.1 == old_key {
+      return true
+    }
+  }
+  false
+}
+
+///|
 /// 恢复进度。内容变化时按 `paginator.restore` 的规则夹取。
 pub fn restore_reader(
   r : Reader,
@@ -716,19 +916,31 @@ pub fn restore_reader(
 ) -> @paginator.Restore {
   // 进度带书键：来自另一本书的进度不能被当成「精确恢复」（R8）。
   let key = book_key(r.book)
+  let mut effective = p
   if p.book_key.length() > 0 && p.book_key != key {
-    return @paginator.Rejected(
-      "进度属于另一本书（进度：" +
-      p.book_key +
-      "，本书：" +
-      key +
-      "）",
-    )
+    if is_legacy_book_key(r.book, p.book_key) {
+      // 键命中本书的旧标识：迁到当前键，宿主下次保存即写入新值。
+      effective = @paginator.Progress::{
+        book_key: key,
+        locator: p.locator,
+        ratio_permille: p.ratio_permille,
+        total_chapters: p.total_chapters,
+        updated: p.updated,
+      }
+    } else {
+      return @paginator.Rejected(
+        "进度属于另一本书（进度：" +
+        p.book_key +
+        "，本书：" +
+        key +
+        "）",
+      )
+    }
   }
   // 读取/渲染失败用 -1 表达「不知道」，与「本章 0 页」区分开：
   // 旧实现两者都返回 0，恢复逻辑据此报「存在第 1 页」（R9）。
   @paginator.restore_anchored(
-    p,
+    effective,
     chapter_count(r.book),
     fn(index : Int32) -> Int32 {
       match render_chapter(r.book, index) {
@@ -738,9 +950,9 @@ pub fn restore_reader(
     },
     // 锚点是**块路径**（`render` 的结构路径），不是 XHTML id：
     // 重排只改变块落在哪一页，不改变块路径，所以按块路径就能回到同一段文字。
-    fn(index : Int32, anchor : String) -> Int32 {
+    fn(index : Int32, anchor : String, offset : Int32) -> Int32 {
       match render_chapter(r.book, index) {
-        Ok(cp) => page_of_block(cp, anchor)
+        Ok(cp) => page_of_block_at(cp, anchor, offset)
         Err(_) => -1
       }
     },

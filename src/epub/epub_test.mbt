@@ -1037,6 +1037,51 @@ test "B2 nav：图片替代文本作标签，base href 改写解析基址" {
 }
 
 ///|
+/// B2：文件型 `<base href="Text/ch.xhtml">` 下，纯锚点指向 ch.xhtml，
+/// 相对链接相对 Text/ 解析，不能拼成 ch.xhtml/appendix.xhtml。
+test "B2 文件型 base href 的锚点与相对路径" {
+  let nav = @util.join_nl([
+    "<?xml version=\"1.0\"?>", "<html xmlns=\"http://www.w3.org/1999/xhtml\" xmlns:epub=\"http://www.idpf.org/2007/ops\">",
+    "<head><title>Book</title><base href=\"Text/ch.xhtml\"/></head><body>", "<nav epub:type=\"toc\"><ol>",
+    "  <li><a href=\"#entry\">Entry</a></li>", "  <li><a href=\"appendix.xhtml\">Appendix</a></li>",
+    "</ol></nav></body></html>",
+  ])
+  match @epub.parse_nav("OPS/nav.xhtml", nav) {
+    Err(e) => assert_true(false, msg="nav 应解析成功：" + e)
+    Ok((points, _)) => {
+      assert_true(points.length() == 2, msg="两项目录")
+      assert_true(
+        points[0].path == "OPS/Text/ch.xhtml",
+        msg="纯锚点按文件基址：" + points[0].path,
+      )
+      assert_true(points[0].fragment == "entry", msg="片段保留")
+      assert_true(
+        points[1].path == "OPS/Text/appendix.xhtml",
+        msg="相对路径按基址目录：" + points[1].path,
+      )
+    }
+  }
+}
+
+///|
+/// B2：图文混排标签按内容顺序合并文字与 img 的替代文本。
+test "B2 图文混排标签保留替代文本" {
+  let nav = @util.join_nl([
+    "<?xml version=\"1.0\"?>", "<html xmlns=\"http://www.w3.org/1999/xhtml\" xmlns:epub=\"http://www.idpf.org/2007/ops\">",
+    "<body><nav epub:type=\"toc\"><ol>", "  <li><a href=\"plate.xhtml\">Plate <img alt=\"XII\"/> Illustration</a></li>",
+    "</ol></nav></body></html>",
+  ])
+  match @epub.parse_nav("OPS/nav.xhtml", nav) {
+    Err(e) => assert_true(false, msg="nav 应解析成功：" + e)
+    Ok((points, _)) =>
+      assert_true(
+        points[0].label == "Plate XII Illustration",
+        msg="顺序合并：" + points[0].label,
+      )
+  }
+}
+
+///|
 /// B3：`properties` / `fallback` / `epub:type` 都是空白分隔列表，空白可以是
 /// 字符引用写出的 TAB（`nav&#x9;svg`）。旧实现只按空格切，整份 nav 消失。
 test "B3 properties 里的字符引用空白同样分词" {
@@ -1234,6 +1279,55 @@ test "B4 nav 分类型列表：page-list 与 landmarks 不丢" {
       let marks = @epub.nav_section_of(sections, "landmarks")
       assert_true(marks.length() == 1, msg="地标一项")
       assert_true(marks[0].href == "ch1.xhtml", msg="地标保留原始 href")
+      assert_true(
+        marks[0].purpose == "bodymatter",
+        msg="地标链接自身的用途：" + marks[0].purpose,
+      )
+    }
+  }
+}
+
+///|
+/// B4：landmarks 的用途写在链接自己身上；NCX 同一条目可带多种语言的标签，
+/// 语言按 navLabel -> navPoint -> 文档 继承。
+test "B4 地标用途与 NCX 多语言标签" {
+  let nav = @util.join_nl([
+    "<?xml version=\"1.0\"?>", "<html xmlns=\"http://www.w3.org/1999/xhtml\" xmlns:epub=\"http://www.idpf.org/2007/ops\">",
+    "<body><nav epub:type=\"landmarks\"><ol>", "  <li><a epub:type=\"cover bodymatter\" xml:lang=\"de\" href=\"ch1.xhtml\">Start</a></li>",
+    "</ol></nav></body></html>",
+  ])
+  match @epub.parse_nav_sections("OEBPS/nav.xhtml", nav) {
+    Err(e) => assert_true(false, msg=e)
+    Ok((sections, _)) => {
+      let marks = @epub.nav_section_of(sections, "landmarks")
+      assert_true(marks.length() == 1, msg="一项地标")
+      assert_true(
+        marks[0].purpose == "cover bodymatter",
+        msg="链接用途：" + marks[0].purpose,
+      )
+      assert_true(
+        marks[0].labels[0].lang == "de",
+        msg="链接语言：" + marks[0].labels[0].lang,
+      )
+    }
+  }
+  let ncx = @util.join_nl([
+    "<?xml version=\"1.0\"?>", "<ncx xmlns=\"http://www.daisy.org/z3986/2005/ncx/\" version=\"2005-1\" xml:lang=\"en\">",
+    "<navMap><navPoint id=\"n1\">", "  <navLabel xml:lang=\"en\"><text>Chapter</text></navLabel>",
+    "  <navLabel xml:lang=\"fr\"><text>Chapitre</text></navLabel>", "  <content src=\"ch1.xhtml\"/>",
+    "</navPoint></navMap></ncx>",
+  ])
+  match @epub.parse_ncx_sections("OEBPS/toc.ncx", ncx) {
+    Err(e) => assert_true(false, msg=e)
+    Ok((sections, _)) => {
+      let map = @epub.nav_section_of(sections, "navMap")
+      assert_true(map.length() == 1, msg="一项目录")
+      assert_true(map[0].label == "Chapter", msg="首选标签")
+      assert_true(map[0].labels.length() == 2, msg="两种语言都保留")
+      assert_true(
+        map[0].labels[0].lang == "en" && map[0].labels[1].lang == "fr",
+        msg="语言保留：" + map[0].labels[1].lang,
+      )
     }
   }
 }
@@ -1450,6 +1544,42 @@ test "B8 DC 记录：多语言 / dir / id / 空白折叠 / 语言继承" {
 }
 
 ///|
+/// B8：EPUB 2 的 OPF 命名空间前缀改名后限定属性仍要命中；
+/// `package/@dir=rtl` 要沿继承链传给未单独标注的元数据。
+test "B8 OPF2 前缀改名与 package@dir 继承" {
+  let opf = @util.join_nl([
+    "<?xml version=\"1.0\"?>", "<o:package xmlns:o=\"http://www.idpf.org/2007/opf\" version=\"2.0\" unique-identifier=\"uid\" dir=\"rtl\">",
+    "  <o:metadata xmlns:dc=\"http://purl.org/dc/elements/1.1/\">", "    <dc:identifier id=\"uid\">urn:uuid:b8</dc:identifier>",
+    "    <dc:title>前缀</dc:title><dc:language>zh</dc:language>", "    <dc:creator o:role=\"ill\" o:file-as=\"Plate, XII\">插画师</dc:creator>",
+    "    <o:meta name=\"cover\" content=\"cover\"/>", "  </o:metadata>", "  <o:manifest><o:item id=\"ch1\" href=\"ch1.xhtml\" media-type=\"application/xhtml+xml\"/></o:manifest>",
+    "  <o:spine><o:itemref idref=\"ch1\"/></o:spine>", "</o:package>",
+  ])
+  match @epub.parse_opf("OEBPS/content.opf", opf, true) {
+    Err(e) => assert_true(false, msg="OPF2 应可解析：" + e)
+    Ok(info) => {
+      let creators = @epub.dc_records(info.metadata, "creator")
+      assert_true(creators.length() == 1, msg="一位 creator")
+      assert_true(
+        creators[0].role == "ill",
+        msg="别名前缀的 role：" + creators[0].role,
+      )
+      assert_true(
+        creators[0].file_as == "Plate, XII",
+        msg="别名前缀的 file-as：" + creators[0].file_as,
+      )
+      assert_true(
+        creators[0].dir == "rtl",
+        msg="继承包方向：" + creators[0].dir,
+      )
+      assert_true(
+        info.metadata.metas.length() > 0 && info.metadata.metas[0].dir == "rtl",
+        msg="meta 同样继承方向",
+      )
+    }
+  }
+}
+
+///|
 /// B9：`role` 的词表身份按 URI 判定，合法别名前缀与无 scheme 写法都要生效。
 test "B9 role：无 scheme 与别名前缀都按 MARC relators 解析" {
   let opf = @util.join_nl([
@@ -1477,6 +1607,33 @@ test "B9 role：无 scheme 与别名前缀都按 MARC relators 解析" {
   assert_true(
     contrib[0].role == "trl",
     msg="contributor 的 MARC 角色：" + contrib[0].role,
+  )
+}
+
+///|
+/// B9：大写前缀必须原样保留才能按 EPUB 词汇映射展开；同名 XML 命名空间
+/// 与 `package@prefix` 共存时以 EPUB 词汇为准。
+test "B9 大写 MARC 前缀与同名前缀共存" {
+  let opf = @util.join_nl([
+    "<?xml version=\"1.0\"?>", "<package xmlns=\"http://www.idpf.org/2007/opf\" version=\"3.0\" unique-identifier=\"uid\" prefix=\"M: http://id.loc.gov/vocabulary/\">",
+    "  <metadata xmlns:dc=\"http://purl.org/dc/elements/1.1/\" xmlns:M=\"urn:foreign\">",
+    "    <dc:identifier id=\"uid\">urn:uuid:b9upper</dc:identifier>", "    <dc:title>角色</dc:title><dc:language>zh</dc:language>",
+    "    <dc:creator id=\"a1\">作者</dc:creator>", "    <dc:creator id=\"a2\">插画师</dc:creator>",
+    "    <meta refines=\"#a2\" property=\"role\" scheme=\"M:relators\">ill</meta>",
+    "  </metadata>", "  <manifest>", "    <item id=\"ch1\" href=\"ch1.xhtml\" media-type=\"application/xhtml+xml\"/>",
+    "  </manifest>", "  <spine><itemref idref=\"ch1\"/></spine>", "</package>",
+  ])
+  let md = open_custom("b9-upper.epub", opf, []).metadata
+  let creators = @epub.dc_records(md, "creator")
+  assert_true(creators.length() == 2, msg="两位 creator")
+  assert_true(
+    creators[0].role != "ill",
+    msg="未声明角色的作者不应继承插画师角色：" +
+      creators[0].role,
+  )
+  assert_true(
+    creators[1].role == "ill",
+    msg="大写前缀的插画师不能被写成 aut：" + creators[1].role,
   )
 }
 
@@ -1535,6 +1692,39 @@ test "B10 通用 meta/link 与清单属性保真" {
   assert_true(
     b.spine[0].properties[0] == "page-spread-left",
     msg="page-spread token",
+  )
+}
+
+///|
+/// B10：`sc:` 是 `schema:` 的等价前缀；通用记录保留属性值的原始大小写；
+/// `<link hreflang>` 描述目标语言，不能被包语言覆盖。
+test "B10 等价前缀、大小写保真与 hreflang" {
+  let opf = @util.join_nl([
+    "<?xml version=\"1.0\"?>", "<package xmlns=\"http://www.idpf.org/2007/opf\" version=\"3.0\" unique-identifier=\"uid\" xml:lang=\"en\" prefix=\"sc: http://schema.org/\">",
+    "  <metadata xmlns:dc=\"http://purl.org/dc/elements/1.1/\">", "    <dc:identifier id=\"uid\">urn:uuid:b10alias</dc:identifier>",
+    "    <dc:title>别名</dc:title><dc:language>en</dc:language>", "    <meta property=\"sc:accessibilitySummary\">With images.</meta>",
+    "    <meta property=\"sc:accessibilityFeature\">alternativeText</meta>", "    <link rel=\"record\" href=\"record.xhtml\" hreflang=\"de\"/>",
+    "  </metadata>", "  <manifest>", "    <item id=\"ch1\" href=\"ch1.xhtml\" media-type=\"application/xhtml+xml\"/>",
+    "  </manifest>", "  <spine><itemref idref=\"ch1\"/></spine>", "</package>",
+  ])
+  let md = open_custom("b10-alias.epub", opf, []).metadata
+  assert_true(
+    @epub.accessibility_summary(md) == "With images.",
+    msg="sc: 别名命中快捷查询：" + @epub.accessibility_summary(md),
+  )
+  assert_true(
+    @epub.accessibility_features(md).length() == 1,
+    msg="sc: 别名命中多值查询",
+  )
+  assert_true(
+    md.metas.length() > 0 && md.metas[0].property == "sc:accessibilitySummary",
+    msg="通用记录保留原始大小写：" +
+      (if md.metas.length() > 0 { md.metas[0].property } else { "" }),
+  )
+  assert_true(md.links.length() == 1, msg="一条关联记录")
+  assert_true(
+    md.links[0].lang == "de",
+    msg="目标语言保留 hreflang：" + md.links[0].lang,
   )
 }
 

@@ -1,4 +1,31 @@
 ///|
+/// R8：旧版以首条 dc:identifier 作书键；升级后 unique-identifier 指向另一条，
+/// 老档的键仍能在本书标识里核对到，必须迁移而不是拒绝。
+test "R8 旧辅助标识书键可迁移" {
+  let b = book_with_uid_second()
+  let r = @core.new_reader(b)
+  let p = match @core.render_chapter(b, 0) {
+    Err(_) => panic()
+    Ok(cp) => @core.progress_of(r, cp, "2026-11-30T00:00:00Z")
+  }
+  let legacy = @paginator.Progress::{
+    book_key: "urn:isbn:0000000000",
+    locator: p.locator,
+    ratio_permille: p.ratio_permille,
+    total_chapters: p.total_chapters,
+    updated: p.updated,
+  }
+  match @core.restore_reader(r, legacy) {
+    @paginator.Rejected(e) =>
+      assert_true(false, msg="旧键属本书，不应拒绝：" + e)
+    @paginator.Exact(loc) =>
+      assert_true(loc.page == p.locator.page, msg="迁移后位置不变")
+    @paginator.Clamped(_, why) =>
+      assert_true(false, msg="同布局不应夹取：" + why)
+  }
+}
+
+///|
 /// 内核端到端冒烟测试：EPUB -> 规则 -> 度量 -> 分页 -> 翻页 -> 进度恢复。
 ///
 /// 这是 数据流的可执行版本，也是「当前实现范围 出口条件」在当前构建
@@ -1003,4 +1030,217 @@ test "R11 同章内翻页复用分页结果，不重复整章分页" {
     msg="缓存页数必须与重新分页一致",
   )
   assert_true(cp.blocks.length() == fresh.blocks.length(), msg="块数一致")
+}
+
+///|
+/// B5：用自定义章节正文构造一本书，验证锚点落页。
+fn b5_book(chapter_body : String) -> @core.Book raise {
+  let a = @container.archive("b5.epub", [
+    ("mimetype", "application/epub+zip"),
+    (
+      "META-INF/container.xml",
+      @util.join_nl([
+        "<?xml version=\"1.0\"?>", "<container version=\"1.0\" xmlns=\"urn:oasis:names:tc:opendocument:xmlns:container\">",
+        "<rootfiles><rootfile full-path=\"OEBPS/content.opf\" media-type=\"application/oebps-package+xml\"/></rootfiles>",
+        "</container>",
+      ]),
+    ),
+    (
+      "OEBPS/content.opf",
+      @util.join_nl([
+        "<?xml version=\"1.0\"?>", "<package xmlns=\"http://www.idpf.org/2007/opf\" version=\"3.0\" unique-identifier=\"uid\">",
+        "  <metadata xmlns:dc=\"http://purl.org/dc/elements/1.1/\">", "    <dc:identifier id=\"uid\">urn:uuid:b5</dc:identifier>",
+        "    <dc:title>锚点书</dc:title><dc:language>zh</dc:language>", "  </metadata>",
+        "  <manifest>", "    <item id=\"nav\" href=\"nav.xhtml\" media-type=\"application/xhtml+xml\" properties=\"nav\"/>",
+        "    <item id=\"ch1\" href=\"ch1.xhtml\" media-type=\"application/xhtml+xml\"/>",
+        "  </manifest>", "  <spine><itemref idref=\"ch1\"/></spine>", "</package>",
+      ]),
+    ),
+    (
+      "OEBPS/nav.xhtml",
+      @util.join_nl([
+        "<?xml version=\"1.0\"?>", "<html xmlns=\"http://www.w3.org/1999/xhtml\" xmlns:epub=\"http://www.idpf.org/2007/ops\">",
+        "<body><nav epub:type=\"toc\"><ol><li><a href=\"ch1.xhtml\">正文</a></li></ol></nav></body></html>",
+      ]),
+    ),
+    (
+      "OEBPS/ch1.xhtml",
+      "<?xml version=\"1.0\"?><html xmlns=\"http://www.w3.org/1999/xhtml\"><head><title>正文</title></head><body>" +
+      chapter_body +
+      "</body></html>",
+    ),
+  ])
+  match
+    @core.open_book(a, @config.default_config(), empty_rules(), @render.Null) {
+    Ok(b) => b
+    Err(e) => fail("B5 测试书打开失败：" + e)
+  }
+}
+
+///|
+/// B5：空 pagebreak 标记自身没有可见文本，旧实现返回 -1 让 open_target
+/// 退回章首；它应落在紧随其后的标题所在页。
+test "B5 空 pagebreak 标记锚点落在后续标题页" {
+  let paras : Array[String] = []
+  let mut i = 0
+  while i < 50 {
+    paras.push(
+      "<p>第 " + i.to_string() + " 段正文用于撑高页面。</p>",
+    )
+    i = i + 1
+  }
+  let body = @util.join_nl(paras) +
+    "<span epub:type=\"pagebreak\" id=\"p6\"/><h2 id=\"title6\">第六页</h2>"
+  let b = b5_book(body)
+  let cp = match @core.render_chapter(b, 0) {
+    Err(e) => fail(e)
+    Ok(v) => v
+  }
+  let marker = @core.page_of_anchor(cp, "p6")
+  let title = @core.page_of_anchor(cp, "title6")
+  assert_true(
+    marker >= 0,
+    msg="空标记不能返回 -1：" + marker.to_string(),
+  )
+  assert_true(
+    marker == title,
+    msg="标记与后续标题同页：" +
+      marker.to_string() +
+      " / " +
+      title.to_string(),
+  )
+  assert_true(
+    marker > 0,
+    msg="标记应落在后面的页：" + marker.to_string(),
+  )
+}
+
+///|
+/// B5：段末锚点在跨 3 页的段落里应落末页，而不是段落第一次出现的页。
+test "B5 段末锚点落在跨页段落末页" {
+  let parts : Array[String] = [
+    "<span id=\"head\">起</span><p>这是一段很长的正文，",
+  ]
+  let mut i = 0
+  while i < 180 {
+    parts.push("用来把同一个段落撑到三页以上，")
+    i = i + 1
+  }
+  parts.push("<span id=\"tail\">末</span></p>")
+  let b = b5_book(@util.join_nl(parts))
+  let cp = match @core.render_chapter(b, 0) {
+    Err(e) => fail(e)
+    Ok(v) => v
+  }
+  let total = @paginate.page_count(cp.paginated)
+  assert_true(
+    total >= 3,
+    msg="前提：至少三页，实际 " + total.to_string(),
+  )
+  let tail = @core.page_of_anchor(cp, "tail")
+  assert_true(
+    tail == total - 1,
+    msg="段末锚点应在末页：" +
+      tail.to_string() +
+      " / " +
+      total.to_string(),
+  )
+  let head = @core.page_of_anchor(cp, "head")
+  assert_true(
+    head == 0,
+    msg="段首锚点仍在第 0 页：" + head.to_string(),
+  )
+}
+
+///|
+/// R9：一个段落跨多页时，每页的块路径相同；进度必须连同块内偏移恢复，
+/// 否则重开后 total_pages 没变也会从第 1 页开始。
+test "R9 跨页单段按块内偏移恢复到原页" {
+  let parts : Array[String] = ["<p>"]
+  let mut i = 0
+  while i < 180 {
+    parts.push("用来把同一个段落撑到三页以上，")
+    i = i + 1
+  }
+  parts.push("</p>")
+  let b = b5_book(@util.join_nl(parts))
+  let cp = match @core.render_chapter(b, 0) {
+    Err(e) => fail(e)
+    Ok(v) => v
+  }
+  assert_true(
+    @paginate.page_count(cp.paginated) >= 3,
+    msg="前提：至少三页",
+  )
+  let mut r = match @core.goto_chapter(@core.new_reader(b), 0) {
+    Err(_) => panic()
+    Ok(v) => v
+  }
+  let mut k = 0
+  while k < 3 {
+    r = match @core.step(r, 1) {
+      Err(_) => panic()
+      Ok(v) => v
+    }
+    k = k + 1
+  }
+  assert_true(r.page == 3, msg="前进三页：" + r.page.to_string())
+  let p = @core.progress_of(r, cp, "2026-11-30T00:00:00Z")
+  assert_true(
+    p.locator.anchor_offset > 0,
+    msg="应记录块内偏移：" + p.locator.anchor_offset.to_string(),
+  )
+  match @core.restore_reader(@core.new_reader(b), p) {
+    @paginator.Exact(loc) =>
+      assert_true(
+        loc.page == 3,
+        msg="恢复到原页：" + loc.page.to_string(),
+      )
+    @paginator.Clamped(loc, _) =>
+      assert_true(
+        loc.page == 3,
+        msg="按锚点纠偏后仍应回原页：" + loc.page.to_string(),
+      )
+    @paginator.Rejected(e) => fail("不应拒绝：" + e)
+  }
+}
+
+///|
+/// R9：旧进度文件没有 anchor_offset，仍按 0 读取，不影响老存档。
+test "R9 旧存档缺 anchor_offset 时按 0 处理" {
+  let old = "{\"book_key\":\"k\",\"chapter\":0,\"page\":2,\"total_pages\":10,\"anchor\":\"html[0]/body[1]/p[0]\",\"ratio_permille\":200,\"total_chapters\":1,\"updated\":\"t\"}"
+  match @paginator.progress_from_json(old) {
+    Err(e) => fail("旧存档应可读：" + e)
+    Ok(p) => {
+      assert_true(p.locator.anchor_offset == 0, msg="缺省偏移为 0")
+      let json = @paginator.progress_to_json(p)
+      assert_true(
+        @util.contains(json, "\"anchor_offset\":0"),
+        msg="新存档写出偏移字段：" + json,
+      )
+    }
+  }
+}
+
+///|
+/// R9：章序号越界时，夹取到末章要写末章真实页数，不能写死 1。
+test "R9 章序号越界保留末章真实页数" {
+  let p = @paginator.make_progress("k", 99, 0, 10, 3, "2026-11-30T00:00:00Z")
+  match
+    @paginator.restore(p, 2, fn(index : Int32) {
+      if index == 1 {
+        7
+      } else {
+        5
+      }
+    }) {
+    @paginator.Clamped(loc, _) => {
+      assert_true(loc.chapter == 1, msg="夹到末章")
+      assert_true(
+        loc.total_pages == 7,
+        msg="末章七页：" + loc.total_pages.to_string(),
+      )
+    }
+    _ => panic()
+  }
 }

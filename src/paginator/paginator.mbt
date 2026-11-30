@@ -14,11 +14,15 @@ pub(all) struct Locator {
   total_pages : Int32
   /// 页内首个片段的块路径（`src/render` 的结构路径），用于精确恢复。
   anchor : String
+  /// 页首在该块可见文本中的字符偏移。一个段落可能跨 17 页，每页的
+  /// anchor 都是同一个块路径；只有连同块内偏移才能回到原处（R9）。
+  /// 旧存档没有该字段，读取时按 0 处理。
+  anchor_offset : Int32
 }
 
 ///|
 pub fn locator(chapter : Int32, page : Int32, total_pages : Int32) -> Locator {
-  Locator::{ chapter, page, total_pages, anchor: "", }
+  Locator::{ chapter, page, total_pages, anchor: "", anchor_offset: 0, }
 }
 
 ///|
@@ -28,7 +32,29 @@ pub fn locator_at(
   total_pages : Int32,
   anchor : String,
 ) -> Locator {
-  Locator::{ chapter, page, total_pages, anchor, }
+  Locator::{ chapter, page, total_pages, anchor, anchor_offset: 0, }
+}
+
+///|
+/// 带块内偏移的定位符（R9）。
+pub fn locator_at_offset(
+  chapter : Int32,
+  page : Int32,
+  total_pages : Int32,
+  anchor : String,
+  anchor_offset : Int32,
+) -> Locator {
+  Locator::{
+    chapter,
+    page,
+    total_pages,
+    anchor,
+    anchor_offset: if anchor_offset < 0 {
+      0
+    } else {
+      anchor_offset
+    },
+  }
 }
 
 ///|
@@ -142,9 +168,28 @@ pub fn make_progress_at(
   total_chapters : Int32,
   updated : String,
 ) -> Progress {
+  make_progress_at_offset(
+    book_key, chapter, page, anchor, 0, pages_in_chapter, total_chapters, updated,
+  )
+}
+
+///|
+/// 带块内偏移的进度：同一段跨多页时，靠 offset 区分页首位置（R9）。
+pub fn make_progress_at_offset(
+  book_key : String,
+  chapter : Int32,
+  page : Int32,
+  anchor : String,
+  anchor_offset : Int32,
+  pages_in_chapter : Int32,
+  total_chapters : Int32,
+  updated : String,
+) -> Progress {
   Progress::{
     book_key,
-    locator: locator_at(chapter, page, pages_in_chapter, anchor),
+    locator: locator_at_offset(
+      chapter, page, pages_in_chapter, anchor, anchor_offset,
+    ),
     ratio_permille: permille(chapter, page, pages_in_chapter, total_chapters),
     total_chapters,
     updated,
@@ -161,6 +206,7 @@ pub fn progress_to_json(p : Progress) -> String {
   parts.push("\"page\":" + p.locator.page.to_string())
   parts.push("\"total_pages\":" + p.locator.total_pages.to_string())
   parts.push("\"anchor\":" + @jsonio.encode_string_literal(p.locator.anchor))
+  parts.push("\"anchor_offset\":" + p.locator.anchor_offset.to_string())
   parts.push("\"ratio_permille\":" + p.ratio_permille.to_string())
   parts.push("\"total_chapters\":" + p.total_chapters.to_string())
   parts.push("\"updated\":" + @jsonio.encode_string_literal(p.updated))
@@ -185,8 +231,8 @@ pub fn progress_from_json(text : String) -> Result[Progress, String] {
         @jsonio.reject_unknown_fields(
           root,
           [
-            "book_key", "chapter", "page", "total_pages", "anchor", "ratio_permille",
-            "total_chapters", "updated",
+            "book_key", "chapter", "page", "total_pages", "anchor", "anchor_offset",
+            "ratio_permille", "total_chapters", "updated",
           ],
           "$",
         ) {
@@ -213,6 +259,15 @@ pub fn progress_from_json(text : String) -> Result[Progress, String] {
             Ok(__try_v_5) => __try_v_5
             Err(__try_e_5) => return Err(__try_e_5)
           }
+          // 旧存档没有 anchor_offset：缺省 0，仍按块首恢复。
+          let anchor_offset = match @jsonio.obj_get(root, "anchor_offset") {
+            Some(v) =>
+              match @jsonio.as_int(v) {
+                Some(n) => if n < 0 { 0 } else { n }
+                None => 0
+              }
+            None => 0
+          }
           let ratio = match @jsonio.require_int(root, "ratio_permille", "$") {
             Ok(__try_v_6) => __try_v_6
             Err(__try_e_6) => return Err(__try_e_6)
@@ -236,7 +291,9 @@ pub fn progress_from_json(text : String) -> Result[Progress, String] {
           }
           Ok(Progress::{
             book_key,
-            locator: locator_at(chapter, page, total_pages, anchor),
+            locator: locator_at_offset(
+              chapter, page, total_pages, anchor, anchor_offset,
+            ),
             ratio_permille: ratio,
             total_chapters,
             updated,
@@ -262,7 +319,11 @@ pub fn restore(
   total_chapters : Int32,
   pages_of : (Int32) -> Int32,
 ) -> Restore {
-  restore_anchored(p, total_chapters, pages_of, fn(_ch : Int32, _a : String) {
+  restore_anchored(p, total_chapters, pages_of, fn(
+    _ch : Int32,
+    _a : String,
+    _off : Int32,
+  ) {
     -1
   })
 }
@@ -277,14 +338,18 @@ pub fn restore_anchored(
   p : Progress,
   total_chapters : Int32,
   pages_of : (Int32) -> Int32,
-  page_of_anchor : (Int32, String) -> Int32,
+  page_of_anchor : (Int32, String, Int32) -> Int32,
 ) -> Restore {
   let loc = p.locator
   if total_chapters <= 0 {
     return Rejected("本书没有可定位的章节")
   }
   if loc.chapter >= total_chapters {
-    let fixed = locator(total_chapters - 1, 0, 1)
+    // 章序号越界时也要如实带上末章的真实页数：旧实现写死 1，
+    // 明明还有 7 页却记成「第 1 页 / 共 1 页」（R9）。
+    let last = total_chapters - 1
+    let last_pages = pages_of(last)
+    let fixed = locator(last, 0, if last_pages > 0 { last_pages } else { 1 })
     return Clamped(
       fixed,
       "章序号 " +
@@ -311,13 +376,21 @@ pub fn restore_anchored(
   }
   // 1) 内容锚点：重排后回到同一段文字所在页。
   if loc.anchor.length() > 0 {
-    let at = page_of_anchor(loc.chapter, loc.anchor)
+    let at = page_of_anchor(loc.chapter, loc.anchor, loc.anchor_offset)
     if at >= 0 && at < pages {
       if at == loc.page {
-        return Exact(locator_at(loc.chapter, at, pages, loc.anchor))
+        return Exact(
+          locator_at_offset(
+            loc.chapter,
+            at,
+            pages,
+            loc.anchor,
+            loc.anchor_offset,
+          ),
+        )
       }
       return Clamped(
-        locator_at(loc.chapter, at, pages, loc.anchor),
+        locator_at_offset(loc.chapter, at, pages, loc.anchor, loc.anchor_offset),
         "按内容锚点重新定位：第 " +
         (loc.page + 1).to_string() +
         " 页 → 第 " +
@@ -338,7 +411,15 @@ pub fn restore_anchored(
       " 页",
     )
   }
-  Exact(locator_at(loc.chapter, loc.page, pages, loc.anchor))
+  Exact(
+    locator_at_offset(
+      loc.chapter,
+      loc.page,
+      pages,
+      loc.anchor,
+      loc.anchor_offset,
+    ),
+  )
 }
 
 ///|

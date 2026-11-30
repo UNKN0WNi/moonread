@@ -207,9 +207,12 @@ pub fn parse_opf(
       for kv in parse_prefix_attr(@xml.attr_or_empty(metadata_el, "prefix")) {
         vocab_prefixes.push(kv)
       }
+      let default_dir = @util.ascii_lower(
+        @util.trim(@xml.attr_or_empty(root, "dir")),
+      )
       let md = parse_metadata(
-        opf_path, metadata_el, manifest_el, unique_id, default_lang, package_version,
-        vocab_prefixes, warnings,
+        opf_path, metadata_el, manifest_el, unique_id, default_lang, default_dir,
+        package_version, vocab_prefixes, warnings,
       )
       let manifest = parse_manifest(opf_path, manifest_el, warnings)
       let spine = parse_spine(spine_el, manifest, warnings)
@@ -265,17 +268,15 @@ fn resolve_scheme_uri(
     None => ""
     Some(i) => {
       let prefix = @util.slice_string(scheme, 0, i)
-      // 先看 XML 命名空间绑定（`xmlns:m="…"`），再看 OPF 的 `prefix` 映射。
-      let by_ns = @xml.ns_uri(el, prefix)
-      if by_ns.length() > 0 {
-        return by_ns
-      }
+      // EPUB 3.3 §7.2：`scheme` 的前缀按 `package@prefix` / `metadata@prefix`
+      // 解析，优先于同名的 XML 命名空间绑定；否则「同名但 URI 不同」时会
+      // 取到外来词表，插画师退化成作者（B9）。前缀大小写敏感，逐字匹配。
       for kv in vocab_prefixes {
         if kv.0 == prefix {
           return kv.1
         }
       }
-      ""
+      @xml.ns_uri(el, prefix)
     }
   }
 }
@@ -337,7 +338,7 @@ fn role_is_marc(r : RefineInfo) -> Bool {
   }
   let lname = local_scheme_name(r.scheme)
   @util.ascii_lower(r.scheme) == "marc:relators" ||
-  (lname == "relators" && is_marc_relators_uri(r.scheme_uri))
+  (@util.ascii_lower(lname) == "relators" && is_marc_relators_uri(r.scheme_uri))
 }
 
 ///|
@@ -411,6 +412,7 @@ fn dc_record_of(
   name : String,
   el : @xml.Element,
   parent_lang : String,
+  parent_dir : String,
   md : Metadata,
 ) -> DcRecord {
   let id = @util.trim(@xml.attr_or_empty(el, "id"))
@@ -443,7 +445,7 @@ fn dc_record_of(
     // EPUB 3.3 §5.5：DC 值内部连续空白视作一个空格。
     value: @util.collapse_ws(@xml.text_content(el)),
     lang: inherit_lang(el, parent_lang),
-    dir: @util.ascii_lower(@util.trim(@xml.attr_or_empty(el, "dir"))),
+    dir: inherit_dir(el, parent_dir),
     id,
     scheme: @util.trim(legacy_attr(el, "scheme")),
     event: @util.ascii_lower(@util.trim(legacy_attr(el, "event"))),
@@ -454,8 +456,18 @@ fn dc_record_of(
 }
 
 ///|
-/// EPUB 2 的 `opf:X` 属性优先，其次无前缀 `X`（`role` / `scheme` / `event`）。
+/// EPUB 2 的限定属性按**命名空间 URI**识别：前缀从 `opf` 改成 `o` 后
+/// `role` / `scheme` / `event` / `file-as` 不应一起丢失（B8）。
 fn legacy_attr(el : @xml.Element, name : String) -> String {
+  for kv in el.ns {
+    if kv.1 == @xml.OPF_NS && kv.0.length() > 0 {
+      match @xml.attr_ci(el, kv.0 + ":" + name) {
+        Some(v) => if @util.trim(v).length() > 0 { return v }
+        None => ()
+      }
+    }
+  }
+  // 没有 xmlns 声明却写了 opf: 前缀的历史语料仍按字面兼容。
   match @xml.attr_ci(el, "opf:" + name) {
     Some(v) => if @util.trim(v).length() > 0 { return v }
     None => ()
@@ -466,11 +478,33 @@ fn legacy_attr(el : @xml.Element, name : String) -> String {
 ///|
 /// EPUB 2 的 `opf:file-as`（带前缀）优先，其次无前缀 `file-as`。
 fn inline_file_as(el : @xml.Element) -> String {
-  match @xml.attr_ci(el, "opf:file-as") {
-    Some(v) => if @util.trim(v).length() > 0 { return @util.trim(v) }
-    None => ()
+  @util.trim(legacy_attr(el, "file-as"))
+}
+
+///|
+/// `<link>` 的语言：HTML 的 `hreflang` 描述**目标资源**的语言，
+/// 比 `xml:lang`（元素自身语言）更贴近关联记录，必须单独保留（B10）。
+fn link_lang(el : @xml.Element, parent : String) -> String {
+  match @xml.attr_ci(el, "hreflang") {
+    Some(v) =>
+      if @util.trim(v).length() > 0 {
+        @util.trim(v)
+      } else {
+        inherit_lang(el, parent)
+      }
+    None => inherit_lang(el, parent)
   }
-  @util.trim(@xml.attr_or_empty(el, "file-as"))
+}
+
+///|
+/// `dir` 沿元素继承：`package/@dir=rtl` 对未单独标注的元数据生效（B8）。
+fn inherit_dir(el : @xml.Element, parent : String) -> String {
+  let v = @util.trim(@xml.attr_or_empty(el, "dir"))
+  if v.length() > 0 {
+    @util.ascii_lower(v)
+  } else {
+    parent
+  }
 }
 
 ///|
@@ -654,6 +688,7 @@ fn parse_metadata(
   manifest_el : @xml.Element,
   unique_id : String,
   default_lang : String,
+  default_dir : String,
   package_version : String,
   vocab_prefixes : Array[(String, String)],
   warnings : Array[String],
@@ -682,7 +717,9 @@ fn parse_metadata(
     } else {
       ref_raw
     }
-    let scheme = @util.ascii_lower(@util.trim(legacy_attr(c, "scheme")))
+    // 前缀大小写敏感（`M:relators` ≠ `m:relators`），必须原样保留，
+    // 只在判定词表身份时做大小写无关比较（B9）。
+    let scheme = @util.trim(legacy_attr(c, "scheme"))
     md.refines.push(RefineInfo::{
       target,
       property: @util.ascii_lower(@xml.attr_or_empty(c, "property")),
@@ -695,6 +732,7 @@ fn parse_metadata(
   // `default_lang` 由 parse_opf 从 package/@xml:lang 取得（见 §5.3.7）；
   // `metadata/@xml:lang` 更近一层，dc 元素自身还可再覆盖（B8）。
   let meta_lang = inherit_lang(el, default_lang)
+  let meta_dir = inherit_dir(el, default_dir)
   for c in metadata_children(el) {
     let name = @util.ascii_lower(@xml.local_name(c.tag))
     // Dublin Core 词汇只在 DC 命名空间下生效（未声明前缀的历史语料兼容）。
@@ -724,7 +762,7 @@ fn parse_metadata(
       }
       // 关联元数据（record / 无障碍 / dcterms:relation …）必须保真（B10）。
       md.links.push(LinkRecord::{
-        rel: @util.ascii_lower(@util.trim(@xml.attr_or_empty(c, "rel"))),
+        rel: @util.trim(@xml.attr_or_empty(c, "rel")),
         href: @util.trim(@xml.attr_or_empty(c, "href")),
         media_type: @util.ascii_lower(
           @util.trim(@xml.attr_or_empty(c, "media-type")),
@@ -734,30 +772,34 @@ fn parse_metadata(
         ),
         refines: refine_target(c),
         id: @util.trim(@xml.attr_or_empty(c, "id")),
-        lang: inherit_lang(c, meta_lang),
+        lang: link_lang(c, meta_lang),
       })
       continue
     }
     if dc_vocabulary(name) {
-      let rec = dc_record_of(name, c, meta_lang, md)
+      let rec = dc_record_of(name, c, meta_lang, meta_dir, md)
       md.records.push(rec)
       apply_dc_record(md, rec, warnings)
     } else if name == "meta" {
-      let prop = @util.ascii_lower(@xml.attr_or_empty(c, "property"))
-      let mname = @util.ascii_lower(@xml.attr_or_empty(c, "name"))
+      // 属性值原样保留：宿主做通用元数据展示时要看到作者写的大小写，
+      // 内核自己的分支判断另用小写副本（B10）。
+      let prop = @util.trim(@xml.attr_or_empty(c, "property"))
+      let prop_l = @util.ascii_lower(prop)
+      let mname = @util.trim(@xml.attr_or_empty(c, "name"))
+      let mname_l = @util.ascii_lower(mname)
       let body = @util.collapse_ws(@xml.text_content(c))
       md.metas.push(MetaRecord::{
         property: prop,
         value: body,
         name: mname,
         content: @util.trim(@xml.attr_or_empty(c, "content")),
-        scheme: @util.ascii_lower(@util.trim(@xml.attr_or_empty(c, "scheme"))),
+        scheme: @util.trim(@xml.attr_or_empty(c, "scheme")),
         lang: inherit_lang(c, meta_lang),
-        dir: @util.ascii_lower(@util.trim(@xml.attr_or_empty(c, "dir"))),
+        dir: inherit_dir(c, meta_dir),
         id: @util.trim(@xml.attr_or_empty(c, "id")),
         refines: refine_target(c),
       })
-      if prop == "dcterms:modified" {
+      if prop_l == "dcterms:modified" {
         // 只认**未带 refines** 的全书时间：`<meta refines="#ch1"
         // property="dcterms:modified">` 是该章的修改时间，先写它不该抢走
         // 全书时间（B13）。
@@ -765,16 +807,17 @@ fn parse_metadata(
         if refines.length() == 0 && md.modified.length() == 0 {
           md.modified = body
         }
-      } else if mname == "cover" {
+      } else if mname_l == "cover" {
         // EPUB2/OPF2 的遗留写法是 `<meta name="cover" content="ITEM-ID"/>`；
         // 内容不是封面 id，读元素文本会取到空串并让第一张图冒充封面。
         match @xml.attr_ci(c, "content") {
           Some(id) => cover_id.push(@util.trim(id))
           None => ()
         }
-      } else if prop == "rendition:layout" && md.rendition_layout.length() == 0 {
+      } else if prop_l == "rendition:layout" &&
+        md.rendition_layout.length() == 0 {
         md.rendition_layout = body
-      } else if prop == "rendition:flow" && md.rendition_flow.length() == 0 {
+      } else if prop_l == "rendition:flow" && md.rendition_flow.length() == 0 {
         md.rendition_flow = body
       }
     }
@@ -1383,6 +1426,19 @@ fn epub_type_tokens(
 }
 
 ///|
+/// 空白分隔的语义 token 列表。
+fn space_join(items : Array[String]) -> String {
+  let mut acc = ""
+  for s in items {
+    if acc.length() > 0 {
+      acc = acc + " "
+    }
+    acc = acc + s
+  }
+  acc
+}
+
+///|
 /// 一份 `<nav>` 的人类可读标题：`aria-label` → 首个 `h1`–`h6`。
 fn nav_label(el : @xml.Element) -> String {
   match @xml.attr_ci(el, "aria-label") {
@@ -1432,7 +1488,7 @@ pub fn parse_nav_sections(
       }
       // XHTML 允许 `<base href="Text/"/>`：相对引用要按**文档有效基址**
       // 解析，否则 `appendix.xhtml` 会被算到 nav 所在目录（B2）。
-      let nav_base = effective_base_dir(root, nav_doc_path)
+      let nav_base = effective_base(root, nav_doc_path)
       let sections : Array[NavSection] = []
       for (n, prefixes) in navs {
         let points = match find_first_list(n) {
@@ -1442,7 +1498,7 @@ pub fn parse_nav_sections(
             )
             []
           }
-          Some(list) => parse_nav_list(nav_base, nav_doc_path, list, warnings)
+          Some(list) => parse_nav_list(nav_base, prefixes, list, warnings)
         }
         let label = nav_label(n)
         let tokens = epub_type_tokens(n, prefixes)
@@ -1503,24 +1559,38 @@ pub fn parse_nav(
 }
 
 ///|
-/// 文档的**有效基址目录**：`<base href>` 存在时相对文档路径解析（HTML 只认第一个），
-/// 否则取文档所在目录。链接相对它解析。
-fn effective_base_dir(root : @xml.Element, doc_path : String) -> String {
+/// 文档的有效基址。HTML 只认第一个 `<base href>`，且要区分两种形态：
+/// - 以 `/` 结尾是**目录基址**：相对链接接在它后面，纯锚点仍指文档自身；
+/// - 否则是**文件基址**：相对链接相对其所在目录，纯锚点指向该文件（B2）。
+priv struct EffectiveBase {
+  /// 纯 `#fragment` 引用指向的文档。
+  doc : String
+  /// 相对链接的解析目录。
+  dir : String
+}
+
+///|
+fn effective_base(root : @xml.Element, doc_path : String) -> EffectiveBase {
   for d in @xml.descendants(root) {
     if @xml.tag_is(d, "base") {
       match @xml.attr_ci(d, "href") {
         Some(h) =>
           if @util.trim(h).length() > 0 {
-            return match @resource.resolve_path(doc_path, h) {
-              Ok(p) => p
-              Err(_) => @util.path_dirname(doc_path)
+            match @resource.resolve_path(doc_path, h) {
+              Ok(p) =>
+                if @util.ends_with(@util.trim(h), "/") {
+                  return EffectiveBase::{ doc: doc_path, dir: p, }
+                } else {
+                  return EffectiveBase::{ doc: p, dir: @util.path_dirname(p), }
+                }
+              Err(_) => ()
             }
           }
         None => ()
       }
     }
   }
-  @util.path_dirname(doc_path)
+  EffectiveBase::{ doc: doc_path, dir: @util.path_dirname(doc_path), }
 }
 
 ///|
@@ -1537,8 +1607,8 @@ fn find_first_list(nav : @xml.Element) -> @xml.Element? {
 
 ///|
 fn parse_nav_list(
-  base : String,
-  doc_path : String,
+  base : EffectiveBase,
+  prefixes : Array[String],
   list : @xml.Element,
   warnings : Array[String],
 ) -> Array[NavPoint] {
@@ -1564,28 +1634,45 @@ fn parse_nav_list(
         let label = @xml.label_text(child)
         let trimmed_href = @util.trim(href)
         let path = if @util.starts_with(trimmed_href, "#") {
-          // 纯锚点：按 HTML URL 规则指向 nav 文档自身，不是「解析失败」。
-          doc_path
+          // 纯锚点：按 HTML URL 规则指向有效基址文档；文件型 base 下
+          // 它可能是 ch.xhtml，而不是 nav.xhtml 自身（B2）。
+          base.doc
         } else {
-          let r = @resource.resolve_dir(base, href)
+          let r = @resource.resolve_dir(base.dir, href)
           ref_to_path(r, "nav 项 '" + label + "'", warnings)
+        }
+        // landmarks 的用途写在链接自身的 epub:type 上；导航区的 epub:type
+        // 表示列表类型，两者不能混为一谈（B4）。
+        let purpose = space_join(epub_type_tokens(child, prefixes))
+        let lang = match lang_attr(child) {
+          Some(v) => v
+          None => ""
         }
         point = Some(NavPoint::{
           label,
           path,
           fragment: @resource.fragment(href),
           children: [],
+          purpose,
+          labels: [LocalizedLabel::{ text: label, lang, }],
           is_group: false,
           hidden: is_hidden,
           href,
         })
       } else if @xml.tag_is(child, "span") {
         // span 分组标题：文字保留为 label，path 为空，is_group 标记供 UI 区分。
+        let text = @xml.label_text(child)
+        let lang = match lang_attr(child) {
+          Some(v) => v
+          None => ""
+        }
         point = Some(NavPoint::{
-          label: @xml.label_text(child),
+          label: text,
           path: "",
           fragment: "",
           children: [],
+          purpose: "",
+          labels: [LocalizedLabel::{ text, lang, }],
           is_group: true,
           hidden: is_hidden,
           href: "",
@@ -1595,12 +1682,14 @@ fn parse_nav_list(
     let sub = find_first_list(li)
     match (point, sub) {
       (Some(p), Some(list2)) => {
-        let kids = parse_nav_list(base, doc_path, list2, warnings)
+        let kids = parse_nav_list(base, prefixes, list2, warnings)
         out.push(NavPoint::{
           label: p.label,
           path: p.path,
           fragment: p.fragment,
           children: kids,
+          purpose: p.purpose,
+          labels: p.labels,
           is_group: p.is_group,
           hidden: p.hidden,
           href: p.href,
@@ -1609,7 +1698,7 @@ fn parse_nav_list(
       (Some(p), None) => out.push(p)
       (None, Some(list2)) =>
         // 没有首元素（脏数据）但有子列表：把子项提升到当前层级。
-        for k in parse_nav_list(base, doc_path, list2, warnings) {
+        for k in parse_nav_list(base, prefixes, list2, warnings) {
           out.push(k)
         }
       (None, None) =>
@@ -1653,6 +1742,10 @@ pub fn parse_ncx_sections(
         )
       }
       let sections : Array[NavSection] = []
+      let doc_lang = match lang_attr(root) {
+        Some(v) => v
+        None => ""
+      }
       // navMap 是必需项；pageList / navList 可选且可重复。
       for name in (["navMap", "pageList", "navList"] : Array[String]) {
         for d in @xml.descendants(root) {
@@ -1660,7 +1753,7 @@ pub fn parse_ncx_sections(
             continue
           }
           let label = ncx_list_label(d)
-          let points = parse_ncx_list(ncx_path, d, name, warnings)
+          let points = parse_ncx_list(ncx_path, d, name, doc_lang, warnings)
           sections.push(NavSection::{
             typ: name,
             label,
@@ -1724,6 +1817,7 @@ fn parse_ncx_list(
   base : String,
   map : @xml.Element,
   kind : String,
+  doc_lang : String,
   warnings : Array[String],
 ) -> Array[NavPoint] {
   let out : Array[NavPoint] = []
@@ -1733,10 +1827,19 @@ fn parse_ncx_list(
     if !@xml.tag_is(np, child_tag) && !@xml.tag_is(np, alt_tag) {
       continue
     }
-    let label = match @xml.find_child(np, "navLabel") {
-      None => ""
-      Some(l) => ncx_label_text(l)
+    // 同一条目可有多个 navLabel（英/法等）。全部保留，语言按
+    // navLabel -> navPoint -> 文档 的 xml:lang 继承链取值（B4）。
+    let labels : Array[LocalizedLabel] = []
+    for l in @xml.child_elements(np) {
+      if @xml.tag_is(l, "navLabel") {
+        let text = ncx_label_text(l)
+        if text.length() > 0 {
+          let lang = inherit_lang(l, inherit_lang(np, doc_lang))
+          labels.push(LocalizedLabel::{ text, lang, })
+        }
+      }
     }
+    let label = if labels.length() > 0 { labels[0].text } else { "" }
     let src = match @xml.find_child(np, "content") {
       None => {
         push_warning(
@@ -1752,12 +1855,14 @@ fn parse_ncx_list(
     }
     let r = @resource.resolve(base, src)
     let path = ref_to_path(r, "NCX " + child_tag + " '" + label + "'", warnings)
-    let kids = parse_ncx_list(base, np, kind, warnings)
+    let kids = parse_ncx_list(base, np, kind, doc_lang, warnings)
     out.push(NavPoint::{
       label,
       path,
       fragment: @resource.fragment(src),
       children: kids,
+      purpose: "",
+      labels,
       is_group: false,
       hidden: false,
       href: src,

@@ -212,11 +212,25 @@ pub fn empty_metadata() -> Metadata {
 
 ///|
 /// 某个 `<meta property="…">` 的全部值（保序）；没有返回空数组。
+
+///|
+/// EPUB 词表前缀的等价写法：`sc:` 与 `schema:` 都指向 schema.org，
+/// 快捷查询（accessibility_summary 等）必须两者都能命中（B10）。
+fn canonical_property(property : String) -> String {
+  let lower = @util.ascii_lower(@util.trim(property))
+  if @util.starts_with(lower, "sc:") {
+    "schema:" + @util.slice_string(lower, 3, @util.to_chars(lower).length())
+  } else {
+    lower
+  }
+}
+
+///|
 pub fn meta_values(m : Metadata, property : String) -> Array[String] {
-  let want = @util.ascii_lower(property)
+  let want = canonical_property(property)
   let out : Array[String] = []
   for r in m.metas {
-    if @util.ascii_lower(r.property) == want && r.refines.length() == 0 {
+    if canonical_property(r.property) == want && r.refines.length() == 0 {
       out.push(r.value)
     }
   }
@@ -394,9 +408,18 @@ pub(all) struct SpineItem {
   properties : Array[String]
 }
 
-///| 目录节点（nav.xhtml 的 `epub:type=toc` 子树，或 NCX 的 `navMap`）。
+///|
+/// 带语言的标签文本。同一目录条目可以给出多种语言（NCX 多个 `navLabel`）。
+#derive(Debug, Eq)
+pub(all) struct LocalizedLabel {
+  text : String
+  /// 空串表示继承文档/包语言后仍未指定。
+  lang : String
+}
 
 ///|
+/// 目录节点（nav.xhtml 的 `epub:type=toc` 子树，或 NCX 的 `navMap`）。
+///
 /// 递归结构；`children` 保序即目录顺序。
 #derive(Debug, Eq)
 pub(all) struct NavPoint {
@@ -404,6 +427,11 @@ pub(all) struct NavPoint {
   path : String
   fragment : String
   children : Array[NavPoint]
+  /// `<a epub:type>` / landmarks 链接自身的语义 token，空白分隔。
+  /// 导航区自身的 `epub:type` 由 `NavSection.typ` 表达，两者不能互相替代（B4）。
+  purpose : String
+  /// 该条目的全部语言标签（保序）。第一项与 `label` 相同。
+  labels : Array[LocalizedLabel]
   /// EPUB 3.3 nav 内容模型允许 `li` 首元素是 `span`（分组标题，无 href）。
   /// true 表示这是分组标签而非可跳转链接，`path` 通常为空。
   is_group : Bool
@@ -423,6 +451,8 @@ pub fn nav_point(label : String, path : String, fragment : String) -> NavPoint {
     path,
     fragment,
     children: [],
+    purpose: "",
+    labels: [LocalizedLabel::{ text: label, lang: "", }],
     is_group: false,
     hidden: false,
     href: "",
@@ -437,6 +467,8 @@ pub fn nav_group(label : String) -> NavPoint {
     path: "",
     fragment: "",
     children: [],
+    purpose: "",
+    labels: [LocalizedLabel::{ text: label, lang: "", }],
     is_group: true,
     hidden: false,
     href: "",
