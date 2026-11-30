@@ -19,6 +19,20 @@
       },
       "check": {
         "expect": "valid"
+      },
+      "verify": {
+        "attrs": [
+          [
+            "p",
+            "title",
+            "a default"
+          ]
+        ],
+        "chapter_text": [
+          [
+            "Body"
+          ]
+        ]
       }
     },
     {
@@ -35,6 +49,14 @@
       },
       "check": {
         "expect": "valid"
+      },
+      "verify": {
+        "toc_targets": [
+          "OPS/Text/appendix.xhtml#%E6%B3%A8"
+        ],
+        "toc_labels": [
+          "Appendix"
+        ]
       }
     },
     {
@@ -51,6 +73,11 @@
       },
       "check": {
         "expect": "valid"
+      },
+      "verify": {
+        "chapter_text_exact": [
+          "A\nB"
+        ]
       }
     },
     {
@@ -67,6 +94,14 @@
       },
       "check": {
         "expect": "valid"
+      },
+      "verify": {
+        "title_equals": "Independent",
+        "chapter_text": [
+          [
+            "ReadExample"
+          ]
+        ]
       }
     },
     {
@@ -83,6 +118,16 @@
       },
       "check": {
         "expect": "valid"
+      },
+      "verify": {
+        "chapter_text": [
+          [
+            "Café © 2008"
+          ]
+        ],
+        "toc_labels": [
+          "Wanted"
+        ]
       }
     },
     {
@@ -99,6 +144,11 @@
       },
       "check": {
         "expect": "valid"
+      },
+      "verify": {
+        "toc_labels": [
+          "Wanted"
+        ]
       }
     },
     {
@@ -116,6 +166,16 @@
       },
       "check": {
         "expect": "valid"
+      },
+      "verify": {
+        "chapter_text": [
+          [
+            "Temperature plot"
+          ]
+        ],
+        "toc_labels": [
+          "Reading"
+        ]
       }
     },
     {
@@ -134,6 +194,14 @@
       },
       "check": {
         "expect": "valid"
+      },
+      "verify": {
+        "title_equals": "Part One",
+        "chapter_text": [
+          [
+            "Chapter text."
+          ]
+        ]
       }
     },
     {
@@ -151,6 +219,9 @@
       },
       "check": {
         "expect": "valid"
+      },
+      "verify": {
+        "modified_equals": "2024-01-01T00:00:00Z"
       }
     },
     {
@@ -167,6 +238,15 @@
       },
       "check": {
         "expect": "valid"
+      },
+      "verify": {
+        "attrs": [
+          [
+            "h1",
+            "title",
+            "1 < 2"
+          ]
+        ]
       }
     },
     {
@@ -183,6 +263,16 @@
       },
       "check": {
         "expect": "valid"
+      },
+      "verify": {
+        "chapter_text": [
+          [
+            "ReadExample"
+          ]
+        ],
+        "toc_targets": [
+          "EPUB/read"
+        ]
       }
     },
     {
@@ -200,6 +290,16 @@
       },
       "check": {
         "expect": "valid"
+      },
+      "verify": {
+        "chapter_text": [
+          [
+            "Hello from MoonBit."
+          ],
+          [
+            "第二章"
+          ]
+        ]
       }
     },
     {
@@ -217,6 +317,16 @@
       },
       "check": {
         "expect": "valid"
+      },
+      "verify": {
+        "chapter_text": [
+          [
+            "Hello from MoonBit."
+          ],
+          [
+            "第二章"
+          ]
+        ]
       }
     },
     {
@@ -233,6 +343,11 @@
       },
       "check": {
         "expect": "valid"
+      },
+      "verify": {
+        "toc_targets": [
+          "OPS/Text/appendix.xhtml#%E6%B3%A8"
+        ]
       }
     },
     {
@@ -249,6 +364,17 @@
       },
       "check": {
         "expect": "valid"
+      },
+      "verify": {
+        "nodes": [
+          [
+            "strong",
+            "Bold"
+          ]
+        ],
+        "chapter_text_exact": [
+          "Bold"
+        ]
       }
     },
     {
@@ -265,6 +391,17 @@
       },
       "check": {
         "expect": "valid"
+      },
+      "verify": {
+        "nodes": [
+          [
+            "ol",
+            "ABCD"
+          ]
+        ],
+        "chapter_text_exact": [
+          "ABCD"
+        ]
       }
     },
     {
@@ -281,6 +418,19 @@
       },
       "check": {
         "expect": "valid"
+      },
+      "verify": {
+        "chapter_text": [
+          [
+            "Keep\nGap",
+            "Lost item",
+            "Lost cell",
+            "Lost subheading"
+          ]
+        ],
+        "toc_labels": [
+          "Chapter one"
+        ]
       }
     },
     {
@@ -297,6 +447,11 @@
       },
       "check": {
         "expect": "valid"
+      },
+      "verify": {
+        "toc_labels": [
+          "Illustrations"
+        ]
       }
     },
     {
@@ -313,6 +468,14 @@
       },
       "check": {
         "expect": "valid"
+      },
+      "verify": {
+        "toc_targets": [
+          "EPUB/answers.xhtml"
+        ],
+        "toc_labels": [
+          "Answers"
+        ]
       }
     },
     {
@@ -329,6 +492,13 @@
       },
       "check": {
         "expect": "valid"
+      },
+      "verify": {
+        "chapter_text": [
+          [
+            "Body"
+          ]
+        ]
       }
     },
     {
@@ -345,6 +515,16 @@
       },
       "check": {
         "expect": "valid"
+      },
+      "verify": {
+        "chapter_text": [
+          [
+            "Body"
+          ]
+        ],
+        "toc_labels": [
+          "Appendix"
+        ]
       }
     },
     {
@@ -361,6 +541,9 @@
       },
       "check": {
         "expect": "valid"
+      },
+      "verify": {
+        "title_equals": "Moon"
       }
     },
     {
@@ -377,6 +560,13 @@
       },
       "check": {
         "expect": "valid"
+      },
+      "verify": {
+        "chapter_text": [
+          [
+            "Body"
+          ]
+        ]
       }
     },
     {
@@ -393,6 +583,16 @@
       },
       "check": {
         "expect": "valid"
+      },
+      "verify": {
+        "chapter_text": [
+          [
+            "Body"
+          ]
+        ],
+        "toc_targets": [
+          "~Book/Text/appendix.xhtml#%E6%B3%A8"
+        ]
       }
     },
     {
@@ -409,6 +609,11 @@
       },
       "check": {
         "expect": "valid"
+      },
+      "verify": {
+        "chapter_titles": [
+          "Read"
+        ]
       }
     },
     {
@@ -425,6 +630,14 @@
       },
       "check": {
         "expect": "valid"
+      },
+      "verify": {
+        "title_equals": "Independent",
+        "chapter_text": [
+          [
+            "ReadExample"
+          ]
+        ]
       }
     },
     {
@@ -442,6 +655,13 @@
       },
       "check": {
         "expect": "valid"
+      },
+      "verify": {
+        "chapter_text": [
+          [
+            "Hello from MoonBit."
+          ]
+        ]
       }
     },
     {
@@ -458,6 +678,13 @@
       },
       "check": {
         "expect": "valid"
+      },
+      "verify": {
+        "chapter_text": [
+          [
+            "ReadExample"
+          ]
+        ]
       }
     },
     {
@@ -474,6 +701,13 @@
       },
       "check": {
         "expect": "valid"
+      },
+      "verify": {
+        "min_blocks": [
+          0,
+          1
+        ],
+        "min_pages_total": 1
       }
     },
     {
@@ -490,6 +724,16 @@
       },
       "check": {
         "expect": "valid"
+      },
+      "verify": {
+        "chapter_text": [
+          [
+            "Body"
+          ]
+        ],
+        "toc_labels": [
+          "Appendix"
+        ]
       }
     }
   ]

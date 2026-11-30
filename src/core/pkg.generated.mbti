@@ -67,6 +67,8 @@ pub fn restore_reader(Reader, @paginator.Progress) -> @paginator.Restore
 
 pub fn step(Reader, Int32) -> Result[Reader, String]
 
+pub fn with_config(Book, @config.Config) -> Book
+
 // Errors
 
 // Types and methods
@@ -101,6 +103,9 @@ pub(all) struct PageHint {
   mut valid : Bool
   mut renders : Int32
   mut hits : Int32
+  mut config : @config.Config
+  mut backend : @render.Backend
+  mut rules : @rules.RuleSet
 }
 
 #derive(Eq, @debug.Debug)

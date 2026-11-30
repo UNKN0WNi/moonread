@@ -47,7 +47,7 @@ jobs:
         run: python tools/validate_json.py
 
       - name: Corpus manifest and kernel reconciliation
-        run: python tools/corpus_check.py --require-manifest --require-probe
+        run: python tools/corpus_check.py --require-manifest --require-probe --self-test
 
   test:
     name: test / ${{ matrix.target }}

@@ -929,72 +929,172 @@ pub fn void_tag_names() -> Array[String] {
 }
 
 ///|
-/// 内容层不变式：有序可见文字必须**按顺序连续**出现在度量块里。
+/// 内容层不变式：块的可见文字必须**完整且有序**地等于源文档可见文字。
 ///
-/// 旧实现只比对「每个非空白字符在结果里至少出现同样多次」。这挡不住
-/// 错序（A 在 B 前变成 B 在 A 前）、重复（A、B 变成 A、A）和整块替换——
-/// 三种情况的字符计数完全相同（T3）。
+/// 旧实现只要求「每个非空白字符在结果里至少出现同样多次」，于是
+/// First/Middle/Last 删掉 Middle 仍通过，删光全部输出也通过（T3）。
+/// 中间版本改成「每块文本是当前游标之后的连续子串」，能挡住错序与
+/// 等高替换，但仍不检查**尾部遗漏**：删掉中段、删光输出照样通过。
 ///
-/// 现在的判定：对每个**普通**块，它的规范化文本必须是源文档可见文字里
-/// 从当前位置起**连续出现**的一段；匹配成功后游标前移。于是
-/// - 错序：后一个块的文字在当前游标之后找不到 → 失败；
-/// - 重复：同一段文字第二次找时已经越过 → 失败；
-/// - 替换：等高的另一段文字在源里不存在 → 失败。
-///
-/// 列表块被排除在外：`ol`/`li` 的渲染文字带有生成的序号标记（`1. `），
-/// 不是源文档里的字符，按同样规则比对会误报。
+/// 现在按完整内容核对：源侧用与度量侧相同的可见性规则生成期望串，
+/// 输出侧按块顺序拼接；两边统一折叠空白后必须**逐字相等**。
+/// 这一口径明确建模三类「源里没有、渲染才出现」的内容：
+/// - 图片：`alt` 是它进入可见文本的唯一表示（`text_of` / `measure_one` 共用）；
+/// - `<br>` / `<pre>` 换行：只作为内容分隔符，折叠为单个空格；
+/// - 列表序号：不属于 `Block.text`，由 `list_ordered` / `list_index` 承载，
+///   另按 `start` / `value` / `reversed` 从 DOM 独立重算后比对。
 pub fn invariant_visible_text_preserved(
   doc : @xml.Element,
   blocks : Array[MeasuredBlock],
 ) -> Bool {
-  let source = normalize_ws(text_of(find_body(doc)), false)
-  let src = @util.to_chars(source)
-  let mut cursor = 0
+  let body = find_body(doc)
+  let expected = canonical_content(text_of(body))
+  let mut joined = ""
   for b in blocks {
-    if b.block.list_ordered || b.block.list_depth > 0 {
-      continue
+    joined = joined + b.block.text
+  }
+  if canonical_content(joined) != expected {
+    return false
+  }
+  list_indices_preserved(body, blocks)
+}
+
+///|
+/// 空白统一折叠：`<br>` 与 `<pre>` 的换行都只是内容分隔，不参与内容比对。
+/// 这样「可见文字是否丢」与「硬换行是否保住」（由 `lines_of` 与 R4 测试
+/// 单独负责）两种语义不会互相误报。
+fn canonical_content(raw : String) -> String {
+  let cs = @util.to_chars(raw)
+  let out : Array[Char] = []
+  let mut pending_space = false
+  let mut i = 0
+  while i < cs.length() {
+    let c = cs[i]
+    if c == BR_MARK || @util.is_xml_space(c) {
+      pending_space = true
+    } else {
+      if pending_space {
+        out.push(' ')
+        pending_space = false
+      }
+      out.push(c)
     }
-    let piece = @util.to_chars(normalize_ws(b.block.text, false))
-    if piece.length() == 0 {
-      continue
+    i = i + 1
+  }
+  @util.from_chars(out)
+}
+
+///|
+/// 生成序号也要保真：`ol@start`、`li@value`、`reversed` 与嵌套层级都在
+/// DOM 里，块侧只留 `list_ordered` / `list_index`。两边按同一顺序比对，
+/// 序号被压平或复制时不能靠正文文字蒙混过去。
+fn list_indices_preserved(
+  body : @xml.Element,
+  blocks : Array[MeasuredBlock],
+) -> Bool {
+  let want : Array[Int32] = []
+  collect_list_indices(body, want)
+  let got : Array[Int32] = []
+  for b in blocks {
+    if b.block.list_ordered && b.block.list_index > 0 {
+      got.push(b.block.list_index)
     }
-    match find_chars_from(src, piece, cursor) {
-      None => return false
-      Some(at) => cursor = at + piece.length()
+  }
+  if want.length() != got.length() {
+    return false
+  }
+  let mut i = 0
+  while i < want.length() {
+    if want[i] != got[i] {
+      return false
     }
+    i = i + 1
   }
   true
 }
 
 ///|
-/// 在 `hay` 的 `from` 位置起查找连续子序列 `needle`；找到返回起始下标。
-fn find_chars_from(
-  hay : Array[Char],
-  needle : Array[Char],
-  from : Int32,
-) -> Int32? {
-  let n = hay.length()
-  let m = needle.length()
-  if m == 0 {
-    return Some(from)
+/// 按渲染器的 `collect_list` / `emit_list_item` 顺序重算应出现的序号。
+/// 只有首个片段（`emit_list_item` 的 `seg == 0`）带标记，因此首段为空的
+/// `li`（只有嵌套列表）不登记序号。
+fn collect_list_indices(el : @xml.Element, out : Array[Int32]) -> Unit {
+  if is_hidden_element(el) {
+    return
   }
-  let mut i = from
-  while i + m <= n {
-    if hay[i] == needle[0] {
-      let mut j = 1
-      let mut ok = true
-      while j < m {
-        if hay[i + j] != needle[j] {
-          ok = false
-          break
-        }
-        j = j + 1
-      }
-      if ok {
-        return Some(i)
+  let tag = @util.ascii_lower(@xml.local_name(el.tag))
+  if tag == "ol" {
+    let items : Array[@xml.Element] = []
+    for c in el.children {
+      match c {
+        @xml.EElement(li) =>
+          if @util.ascii_lower(@xml.local_name(li.tag)) == "li" {
+            items.push(li)
+          }
+        @xml.EText(_) => ()
+        @xml.EPi(_, _) => ()
       }
     }
-    i = i + 1
+    let reversed = @xml.attr_ci(el, "reversed") is Some(_)
+    let fallback = if reversed { items.length() } else { 1 }
+    let start = match @xml.attr_ci(el, "start") {
+      Some(v) =>
+        match @util.parse_int(@util.trim(v)) {
+          Some(n) => n
+          None => fallback
+        }
+      None => fallback
+    }
+    let mut item = start
+    for li in items {
+      if !is_hidden_element(li) && list_first_segment_has_text(li) {
+        let li_item = match @xml.attr_ci(li, "value") {
+          Some(v) =>
+            match @util.parse_int(@util.trim(v)) {
+              Some(n) => n
+              None => item
+            }
+          None => item
+        }
+        out.push(li_item)
+        item = if reversed { li_item - 1 } else { li_item + 1 }
+      }
+    }
   }
-  None
+  for c in el.children {
+    match c {
+      @xml.EElement(child) => collect_list_indices(child, out)
+      @xml.EText(_) => ()
+      @xml.EPi(_, _) => ()
+    }
+  }
+}
+
+///|
+/// 与 `emit_list_item` 的首段收集保持一致：遇到嵌套列表即停，
+/// 图片取 alt、`<br>` 取硬换行占位符，隐藏子树跳过。
+fn list_first_segment_has_text(li : @xml.Element) -> Bool {
+  let mut buf = ""
+  for c in li.children {
+    match c {
+      @xml.EText(t) => buf = buf + t
+      @xml.EPi(_, _) => ()
+      @xml.EElement(child) => {
+        if is_hidden_element(child) {
+          continue
+        }
+        if is_list_tag(child.tag) {
+          break
+        }
+        let tag = @util.ascii_lower(@xml.local_name(child.tag))
+        if tag == "br" {
+          buf = buf + BR_MARK.to_string()
+        } else if tag == "img" {
+          buf = buf + alt_text(child)
+        } else {
+          buf = buf + text_of(child)
+        }
+      }
+    }
+  }
+  @util.trim(normalize_ws(buf, false)).length() > 0
 }

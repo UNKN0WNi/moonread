@@ -29,7 +29,7 @@ step "严格 JSON 自检"
 python3 tools/validate_json.py
 
 step "语料 manifest 自检与内核对账"
-python3 tools/corpus_check.py --corpus tests/corpus,tests/fixtures,tests/review-cases --require-manifest --require-probe
+python3 tools/corpus_check.py --corpus tests/corpus,tests/fixtures,tests/review-cases --require-manifest --require-probe --self-test
 
 step "语料合法性（EPUBCheck，需要 Java 11+ 与 epubcheck 5.3.0）"
 # 没装检查器时这一步打印 SKIP 并以 0 退出（不带 --require），装了就必须过：

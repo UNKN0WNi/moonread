@@ -335,3 +335,80 @@ test "R4 私用字符 U+E000 不被当作硬换行" {
     msg="合法字符应原样保留",
   )
 }
+
+///|
+/// T3：完整性。三段 First/Middle/Last 去掉中段、或删光全部输出，
+/// 都必须让可见内容不变式失败；只检查「输出可在源中按序找到」会漏掉。
+test "T3 删中段或删光输出时可见文字不变式失败" {
+  let src = "<html><body><p>First</p><p>Middle</p><p>Last</p></body></html>"
+  let doc = match @xml.parse_document(src) {
+    Err(_) => panic()
+    Ok(d) => d
+  }
+  let good = measure_doc(src)
+  assert_true(
+    @render.invariant_visible_text_preserved(doc, good),
+    msg="完整输出应通过",
+  )
+  let without_middle = [good[0], good[2]]
+  assert_true(
+    !@render.invariant_visible_text_preserved(doc, without_middle),
+    msg="删掉中段必须失败",
+  )
+  let empty : Array[@render.MeasuredBlock] = []
+  assert_true(
+    !@render.invariant_visible_text_preserved(doc, empty),
+    msg="删光输出必须失败",
+  )
+}
+
+///|
+/// T3：显式建模替代文字与 <br>。直接图片、段内 br 都是源文档可见内容，
+/// 不应被新的一致性口径误报为「丢失」。
+test "T3 图片替代文字与 br 不误报" {
+  let src = "<html><body><p>A<br/>B</p><img alt=\"diagram\"/><p><img alt=\"inline\"/></p></body></html>"
+  let doc = match @xml.parse_document(src) {
+    Err(_) => panic()
+    Ok(d) => d
+  }
+  let blocks = measure_doc(src)
+  assert_true(
+    @render.invariant_visible_text_preserved(doc, blocks),
+    msg="替代文字与硬换行都应计入",
+  )
+  let missing_alt = [blocks[0], blocks[1]]
+  assert_true(
+    !@render.invariant_visible_text_preserved(doc, missing_alt),
+    msg="漏掉行内图片替代文字必须失败",
+  )
+}
+
+///|
+/// T3：列表序号不是源文档字符，但属于渲染后的可见内容。
+/// 把 7、8 改成 7、7 时正文不变，只有独立重算的序号能发现。
+test "T3 有序列表序号被复制时不变式失败" {
+  let src = "<html><body><ol start=\"7\"><li>甲</li><li>乙</li></ol></body></html>"
+  let doc = match @xml.parse_document(src) {
+    Err(_) => panic()
+    Ok(d) => d
+  }
+  let good = measure_doc(src)
+  assert_true(
+    @render.invariant_visible_text_preserved(doc, good),
+    msg="start=7 的两个条目应通过",
+  )
+  let dup = [
+    good[0],
+    @render.MeasuredBlock::{
+      path: good[1].path,
+      block: @paginate.with_text(
+        @paginate.list_block(good[1].block.id, "乙", 1, 20.0, true, 0, 7),
+        "乙",
+      ),
+    },
+  ]
+  assert_true(
+    !@render.invariant_visible_text_preserved(doc, dup),
+    msg="序号 7、7 必须失败",
+  )
+}

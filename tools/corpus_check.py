@@ -24,6 +24,120 @@ ROOT = Path(__file__).resolve().parent.parent
 REQUIRED = ["file", "license", "source", "expect"]
 REQUIRED_EXPECT = ["title", "chapters", "toc_items", "resources"]
 
+# 定向断言：每本关键样本保留一条能区分「读者真看到」与「计数碰巧对上」的证据。
+# 期望值写在 manifest 的 verify 段，实际值由 tools/probe 从内核导出。
+VERIFY_FIELDS = (
+    "chapter_text",
+    "chapter_text_exact",
+    "chapter_titles",
+    "toc_labels",
+    "toc_targets",
+    "nodes",
+    "attrs",
+    "title_equals",
+    "modified_equals",
+    "open_error_contains",
+    "min_blocks",
+    "min_pages_total",
+)
+
+
+def verify_self_test():
+    """用「删中段」「删光输出」两条负例检验定向断言本身能区分对错。"""
+    good = {
+        "title": "T",
+        "modified": "m",
+        "pages_total": 1,
+        "chapter_texts": ["FirstMiddleLast", ""],
+        "chapter_nodes": [[["strong", "Bold"]]],
+        "open_error": "OPF 解析失败",
+    }
+    cases = [
+        ({"chapter_text": [["First", "Middle", "Last"]]}, good, True),
+        ({"chapter_text": [["First", "Middle", "Last"]]},
+         {**good, "chapter_texts": ["FirstLast", ""]}, False),  # 删中段
+        ({"chapter_text": [["First", "Middle", "Last"]]},
+         {**good, "chapter_texts": ["", ""]}, False),  # 删光输出
+        ({"chapter_text": [["Last", "First"]]}, good, False),  # 错序
+        ({"nodes": [["strong", "Bold"]]}, good, True),
+        ({"nodes": [["strong", "Bold"]]}, {**good, "chapter_nodes": [[]]}, False),
+        ({"open_error_contains": "OPF"}, good, True),
+        ({"open_error_contains": "OPF"}, {**good, "open_error": ""}, False),
+    ]
+    for spec, evidence, expected in cases:
+        results = verify_checks(spec, evidence)
+        passed = bool(results) and all(ok for _, ok in results)
+        if passed != expected:
+            raise AssertionError(f"断言自检失败：{spec!r} / {evidence!r}")
+    print("== 断言自检：删中段 / 删光输出 / 丢节点 / 空错误均可被检出 ==")
+
+
+def verify_checks(spec, got):
+    """返回 [(断言名, 是否通过)]；空 list 表示这本书没有定向断言。"""
+    out = []
+    if not isinstance(spec, dict) or not spec:
+        return out
+
+    def add(name, ok):
+        out.append((name, bool(ok)))
+
+    texts = got.get("chapter_texts", []) or []
+    nodes = got.get("chapter_nodes", []) or []
+    attrs = got.get("chapter_attrs", []) or []
+    labels = got.get("toc_labels", []) or []
+    targets = got.get("toc_targets", []) or []
+    pages = got.get("chapter_pages", []) or []
+
+    for field in VERIFY_FIELDS:
+        if field not in spec:
+            continue
+        want = spec[field]
+        if field == "chapter_text":
+            for i, needles in enumerate(want):
+                text = texts[i] if i < len(texts) else ""
+                cursor = 0
+                for needle in needles:
+                    at = text.find(needle, cursor)
+                    add(f"chapter_text[{i}]~{needle}", at >= 0)
+                    cursor = at + len(needle) if at >= 0 else cursor
+        elif field == "chapter_text_exact":
+            for i, needle in enumerate(want):
+                text = texts[i].strip() if i < len(texts) else ""
+                add(f"chapter_text_exact[{i}]={needle}", text == needle)
+        elif field == "chapter_titles":
+            for i, needle in enumerate(want):
+                title = got.get("chapter_titles", [])[i] if i < len(got.get("chapter_titles", [])) else ""
+                add(f"chapter_titles[{i}]={needle}", title == needle)
+        elif field in ("toc_labels", "toc_targets"):
+            pool = labels if field == "toc_labels" else targets
+            for needle in want:
+                if field == "toc_labels":
+                    ok = any(needle in str(v) for v in pool)
+                else:
+                    ok = needle in pool
+                add(f"{field}~{needle}", ok)
+        elif field == "nodes":
+            flat = [pair for chapter in nodes for pair in chapter]
+            for pair in want:
+                add(f"nodes={pair}", pair in flat)
+        elif field == "attrs":
+            flat = [triple for chapter in attrs for triple in chapter]
+            for triple in want:
+                add(f"attrs={triple}", triple in flat)
+        elif field == "title_equals":
+            add(f"title={want}", got.get("title") == want)
+        elif field == "modified_equals":
+            add(f"modified={want}", got.get("modified") == want)
+        elif field == "open_error_contains":
+            add(f"open_error~{want}", want in got.get("open_error", ""))
+        elif field == "min_blocks":
+            i, n = want
+            blocks = pages[i].get("blocks", 0) if i < len(pages) else 0
+            add(f"min_blocks[{i}]>={n}", blocks >= n)
+        elif field == "min_pages_total":
+            add(f"min_pages_total>={want}", got.get("pages_total", 0) >= want)
+    return out
+
 
 def load_strict(p: Path):
     return json.loads(p.read_text(encoding="utf-8"))
@@ -93,19 +207,32 @@ def main() -> int:
     )
     ap.add_argument("--skip-missing-books", action="store_true")
     ap.add_argument(
+        "--self-test",
+        action="store_true",
+        help="先检验定向断言本身能否发现删中段/删光输出等退化",
+    )
+    ap.add_argument(
         "--require-probe",
         action="store_true",
         help="要求内核对账真正执行；探针缺失或期望值不符即失败（CI 必开）",
     )
     args = ap.parse_args()
+    if args.self_test:
+        verify_self_test()
 
-    dirs = [ROOT / p.strip() for p in args.corpus.split(",") if p.strip()]
-    dirs = [d for d in dirs if d.exists()]
+    requested = [ROOT / p.strip() for p in args.corpus.split(",") if p.strip()]
+    problems = []
+    missing_dirs = [d for d in requested if not d.exists()]
+    if missing_dirs:
+        for d in missing_dirs:
+            problems.append(f"显式指定的语料目录不存在 {d.relative_to(ROOT)}")
+    dirs = [d for d in requested if d.exists()]
     if not dirs:
         print("没有找到任何语料目录")
         return 1 if args.require_manifest else 0
 
-    entries, problems = check_manifests(dirs)
+    entries, found_problems = check_manifests(dirs)
+    problems.extend(found_problems)
     print(f"== manifest 自检：{len(entries)} 本 ==")
 
     missing_books = [t for t, d, b in entries if not (d / b["file"]).exists()]
@@ -142,6 +269,9 @@ def main() -> int:
     else:
         print("== 内核对账 ==")
         bad = 0
+        verify_ok = 0
+        verify_failed = 0
+        verify_fields_failed = 0
         for tag, _d, b in entries:
             got = probe.get(b["file"])
             if got is None:
@@ -172,7 +302,26 @@ def main() -> int:
                 if got.get("pages_total", 0) == 0:
                     print(f"  FAIL {tag}: 整本 0 页")
                     bad += 1
+            # 定向断言：按书统计通过数，同时保留失败字段数（T2）。
+            checks = verify_checks(b.get("verify"), got)
+            if checks:
+                failed_here = 0
+                for name, ok in checks:
+                    if not ok:
+                        print(f"  FAIL {tag}.verify.{name}")
+                        failed_here += 1
+                if failed_here:
+                    verify_failed += 1
+                    verify_fields_failed += failed_here
+                    bad += 1
+                else:
+                    verify_ok += 1
         print(f"  已对账 {len(entries) - bad}/{len(entries)} 本")
+        if verify_ok or verify_failed:
+            print(
+                f"  定向断言：{verify_ok} 本通过 / {verify_failed} 本失败，"
+                f"失败字段 {verify_fields_failed} 个"
+            )
         if bad:
             return 1
 

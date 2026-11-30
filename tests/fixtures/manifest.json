@@ -263,6 +263,9 @@
           "OPF-001",
           "RSC-016"
         ]
+      },
+      "verify": {
+        "open_error_contains": "OPF 解析失败"
       }
     },
     {

@@ -11,6 +11,7 @@ import {
   "moonread/moonread/src/render",
   "moonread/moonread/src/rules",
   "moonread/moonread/src/toc",
+  "moonread/moonread/src/xml",
   "moonread/moonread/src/util",
   "moonread/moonread/src/zipio",
   "moonbitlang/x/fs",

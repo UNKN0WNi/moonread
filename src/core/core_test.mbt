@@ -1244,3 +1244,66 @@ test "R9 章序号越界保留末章真实页数" {
     _ => panic()
   }
 }
+
+///|
+/// N2：宿主用结构体更新改字号时，`pages_hint` 作为 mut 对象会被两个 Book
+/// 共享。旧页数必须失效，重排后的真实页数不能被旧配置缓存盖掉。
+test "N2 改字号后页数缓存失效" {
+  let b = long_chapter_book()
+  let small = match @core.pages_in_chapter(@core.new_reader(b), 0) {
+    Err(e) => fail(e)
+    Ok(n) => n
+  }
+  let cfg = match
+    @config.from_json_text("{\"typography\":{\"font_size_pt\":24}}") {
+    Err(e) => fail(e)
+    Ok(c) => c
+  }
+  let larger = @core.Book::{ ..b, config: cfg, }
+  let cached = match @core.pages_in_chapter(@core.new_reader(larger), 0) {
+    Err(e) => fail(e)
+    Ok(n) => n
+  }
+  let actual = match @core.render_chapter(larger, 0) {
+    Err(e) => fail(e)
+    Ok(cp) => @paginate.page_count(cp.paginated)
+  }
+  assert_true(
+    cached == actual,
+    msg="缓存应等于新排版页数：" +
+      cached.to_string() +
+      " / " +
+      actual.to_string(),
+  )
+  assert_true(
+    actual > small,
+    msg="24 pt 页数应更多：" +
+      small.to_string() +
+      " → " +
+      actual.to_string(),
+  )
+}
+
+///|
+/// N2：公开的换配置入口要给出独立缓存，原 Book 的命中统计不串味。
+test "N2 with_config 给出独立缓存" {
+  let b = long_chapter_book()
+  let _ = @core.pages_in_chapter(@core.new_reader(b), 0)
+  let (renders0, hits0) = @core.pagination_stats(b)
+  let cfg = match
+    @config.from_json_text("{\"typography\":{\"font_size_pt\":24}}") {
+    Err(e) => fail(e)
+    Ok(c) => c
+  }
+  let larger = @core.with_config(b, cfg)
+  let n = match @core.pages_in_chapter(@core.new_reader(larger), 0) {
+    Err(e) => fail(e)
+    Ok(v) => v
+  }
+  assert_true(n > 0, msg="新配置应有页数")
+  assert_true(
+    @core.pagination_stats(b).0 == renders0 &&
+    @core.pagination_stats(b).1 == hits0,
+    msg="原 Book 的缓存统计不应被新 Book 的渲染改写",
+  )
+}

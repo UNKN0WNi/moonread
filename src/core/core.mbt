@@ -43,11 +43,42 @@ pub(all) struct PageHint {
   /// 实际发生的整章分页次数与命中次数，供宿主观察成本（也用于回归测试）。
   mut renders : Int32
   mut hits : Int32
+  /// 产生该缓存的布局输入（N2）。`Book` 可用结构体更新复制，`pages_hint`
+  /// 作为 mut 对象会被两个副本共享；只按章号命中就会把 12 pt 的页数
+  /// 当成 24 pt 的页数。把输入一并记下，配置/后端/规则任一变化即失效。
+  mut config : @config.Config
+  mut backend : @render.Backend
+  mut rules : @rules.RuleSet
 }
 
 ///|
-fn new_page_hint() -> PageHint {
-  PageHint::{ chapter: -1, count: 0, valid: false, renders: 0, hits: 0, }
+fn new_page_hint(
+  cfg : @config.Config,
+  backend : @render.Backend,
+  rules : @rules.RuleSet,
+) -> PageHint {
+  PageHint::{
+    chapter: -1,
+    count: 0,
+    valid: false,
+    renders: 0,
+    hits: 0,
+    config: cfg,
+    backend,
+    rules,
+  }
+}
+
+///|
+/// 更换阅读配置的公开入口。它会给出**独立的**页数缓存，
+/// 不与原 `Book` 共享 mut 状态；直接用结构体更新语法改配置也会被
+/// `pages_in_chapter` 的输入核对挡住，不会命中旧页数（N2）。
+pub fn with_config(b : Book, cfg : @config.Config) -> Book {
+  Book::{
+    ..b,
+    config: cfg,
+    pages_hint: new_page_hint(cfg, b.backend, b.rules),
+  }
 }
 
 ///|
@@ -95,7 +126,7 @@ pub fn open_book(
         config: cfg,
         rules,
         backend,
-        pages_hint: new_page_hint(),
+        pages_hint: new_page_hint(cfg, backend, rules),
       })
     }
   }
@@ -590,7 +621,12 @@ fn render_at(
     )
   }
   // 记下页数：下一步翻页就不必把整章再分一遍（R11）。
+  // 连同布局输入一起记下：结构体更新复制出的 Book 共享这个 mut 对象，
+  // 配置变了必须按新输入重排（N2）。
   b.pages_hint.renders = b.pages_hint.renders + 1
+  b.pages_hint.config = b.config
+  b.pages_hint.backend = b.backend
+  b.pages_hint.rules = b.rules
   if index >= 0 {
     b.pages_hint.chapter = index
     b.pages_hint.count = @paginate.page_count(result)
@@ -681,7 +717,12 @@ pub fn reader_chapter_count(r : Reader) -> Int32 {
 /// 2000 字的章就是几十毫秒的翻页延迟（R11）。命中缓存时不会重新渲染。
 pub fn pages_in_chapter(r : Reader, index : Int32) -> Result[Int32, String] {
   let hint = r.book.pages_hint
-  if hint.valid && hint.chapter == index {
+  // 章号相同还不够：布局输入变化后旧页数必须失效（N2）。
+  if hint.valid &&
+    hint.chapter == index &&
+    hint.config == r.book.config &&
+    hint.backend == r.book.backend &&
+    hint.rules == r.book.rules {
     hint.hits = hint.hits + 1
     return Ok(hint.count)
   }

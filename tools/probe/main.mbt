@@ -24,6 +24,71 @@ fn toc_count(b : @epub.EpubBook) -> Int32 {
 }
 
 ///|
+/// 可见文字的对接面：把每章的块文字按序拼接。定向断言核对的是读者真正
+/// 看到的顺序，不是「章节数 / 页数」这类可以被空实现满足的计数。
+fn chapter_texts_of(cp : @core.ChapterPages) -> String {
+  let mut out = ""
+  for b in cp.blocks {
+    out = out + b.text
+  }
+  out
+}
+
+///|
+/// 章内 DOM 的 [local-name, text] 对。像 internalmarkup 的实体生成
+/// `<strong>Bold</strong>` 这类差异，只有节点证据能与字面标签区分。
+fn chapter_nodes_of(cp : @core.ChapterPages) -> Array[@jsonio.Json] {
+  let out : Array[@jsonio.Json] = []
+  for d in @xml.descendants(cp.doc) {
+    let text = @util.trim(@xml.text_content(d))
+    if text.length() > 0 {
+      out.push(
+        @jsonio.j_arr([
+          @jsonio.j_str(@xml.local_name(d.tag)),
+          @jsonio.j_str(text),
+        ]),
+      )
+    }
+  }
+  out
+}
+
+///|
+/// 目录的真实目标与标签。统计 toc_items 只能证明「有目录」，
+/// 点错文件或错锚点时计数完全一样（T2）。
+fn chapter_attrs_of(cp : @core.ChapterPages) -> Array[@jsonio.Json] {
+  let out : Array[@jsonio.Json] = []
+  for d in @xml.descendants(cp.doc) {
+    for kv in d.attrs {
+      out.push(
+        @jsonio.j_arr([
+          @jsonio.j_str(@xml.local_name(d.tag)),
+          @jsonio.j_str(kv.0),
+          @jsonio.j_str(kv.1),
+        ]),
+      )
+    }
+  }
+  out
+}
+
+///|
+fn toc_evidence(b : @core.Book) -> (Array[@jsonio.Json], Array[@jsonio.Json]) {
+  let labels : Array[@jsonio.Json] = []
+  let targets : Array[@jsonio.Json] = []
+  let toc = @toc.from_book(b.epub)
+  if toc.source != "spine-fallback" {
+    for it in @toc.depth_first(toc.items) {
+      labels.push(@jsonio.j_str(it.label))
+      let target = it.path +
+        (if it.fragment.length() > 0 { "#" + it.fragment } else { "" })
+      targets.push(@jsonio.j_str(target))
+    }
+  }
+  (labels, targets)
+}
+
+///|
 fn probe_file(path : String, key : String) -> (String, @jsonio.Json) {
   let raw = @fs.read_file_to_bytes(path) catch {
     _ => {
@@ -68,6 +133,13 @@ fn probe_file(path : String, key : String) -> (String, @jsonio.Json) {
         ("chapters_empty", @jsonio.j_int(0)),
         ("pages_total", @jsonio.j_int(0)),
         ("chapter_pages", @jsonio.j_arr([])),
+        ("chapter_texts", @jsonio.j_arr([])),
+        ("chapter_nodes", @jsonio.j_arr([])),
+        ("toc_labels", @jsonio.j_arr([])),
+        ("toc_targets", @jsonio.j_arr([])),
+        ("chapter_attrs", @jsonio.j_arr([])),
+        ("chapter_titles", @jsonio.j_arr([])),
+        ("modified", @jsonio.j_str("")),
         ("open_error", @jsonio.j_str(open_error)),
       ]
     Ok(b) => {
@@ -83,6 +155,10 @@ fn probe_file(path : String, key : String) -> (String, @jsonio.Json) {
       // 逐章真实读取 + 分页：只数 spine 会让「打开后 0 页」蒙混过关。
       let paths = @epub.chapter_paths(b.epub)
       let chapter_pages : Array[@jsonio.Json] = []
+      let chapter_texts : Array[@jsonio.Json] = []
+      let chapter_nodes : Array[@jsonio.Json] = []
+      let chapter_attrs : Array[@jsonio.Json] = []
+      let chapter_titles : Array[@jsonio.Json] = []
       let mut failed = 0
       let mut empty = 0
       let mut pages_total = 0
@@ -102,6 +178,10 @@ fn probe_file(path : String, key : String) -> (String, @jsonio.Json) {
                 ("pages", @jsonio.j_int(pages)),
               ]),
             )
+            chapter_texts.push(@jsonio.j_str(chapter_texts_of(cp)))
+            chapter_nodes.push(@jsonio.j_arr(chapter_nodes_of(cp)))
+            chapter_attrs.push(@jsonio.j_arr(chapter_attrs_of(cp)))
+            chapter_titles.push(@jsonio.j_str(@core.chapter_title(b, i)))
           }
           Err(e) => {
             failed = failed + 1
@@ -111,10 +191,15 @@ fn probe_file(path : String, key : String) -> (String, @jsonio.Json) {
                 ("error", @jsonio.j_str(e)),
               ]),
             )
+            chapter_texts.push(@jsonio.j_str(""))
+            chapter_nodes.push(@jsonio.j_arr([]))
+            chapter_attrs.push(@jsonio.j_arr([]))
+            chapter_titles.push(@jsonio.j_str(""))
           }
         }
         i = i + 1
       }
+      let (toc_labels, toc_targets) = toc_evidence(b)
       [
         ("title", @jsonio.j_str(b.epub.metadata.title)),
         ("chapters", @jsonio.j_int(paths.length())),
@@ -137,6 +222,13 @@ fn probe_file(path : String, key : String) -> (String, @jsonio.Json) {
         ("chapters_empty", @jsonio.j_int(empty)),
         ("pages_total", @jsonio.j_int(pages_total)),
         ("chapter_pages", @jsonio.j_arr(chapter_pages)),
+        ("chapter_texts", @jsonio.j_arr(chapter_texts)),
+        ("chapter_nodes", @jsonio.j_arr(chapter_nodes)),
+        ("toc_labels", @jsonio.j_arr(toc_labels)),
+        ("toc_targets", @jsonio.j_arr(toc_targets)),
+        ("chapter_attrs", @jsonio.j_arr(chapter_attrs)),
+        ("chapter_titles", @jsonio.j_arr(chapter_titles)),
+        ("modified", @jsonio.j_str(b.epub.metadata.modified)),
         ("open_error", @jsonio.j_str("")),
       ]
     }
