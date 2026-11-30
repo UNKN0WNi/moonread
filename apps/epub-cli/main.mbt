@@ -89,11 +89,14 @@ fn main {
   let mut i = 0
   let mut failed = 0
   let mut empty_pages = 0
-  let mut warn_total = 0
+  let mut total_pages = 0
+  // 书级告警同样是告警，摘要不能只数逐章的（H6）。
+  let mut warn_total = report.warnings.length() + book.epub.warnings.length()
   while i < chapters.length() {
     match @core.render_chapter(book, i) {
       Ok(cp) => {
         let pages = @paginate.page_count(cp.paginated)
+        total_pages = total_pages + pages
         println(
           (i + 1).to_string() +
           ". " +
@@ -133,15 +136,26 @@ fn main {
     )
     @env.exit(1)
   }
-  if empty_pages > 0 {
+  // 合法留白的一章可以是 0 页；只有「整本书一页都排不出来」才是失败。
+  // 反过来，完全没有可读 spine 也必须非零退出，不能打印成功（H6）。
+  if chapters.length() == 0 {
+    eprintln("失败：本书没有可读取的章节")
+    @env.exit(1)
+  }
+  if total_pages == 0 {
     eprintln(
-      "失败：" +
-      empty_pages.to_string() +
-      " 章没有可显示页面（共 " +
+      "失败：全部 " +
       chapters.length().to_string() +
-      " 章）",
+      " 章都没有可显示页面",
     )
     @env.exit(1)
+  }
+  if empty_pages > 0 {
+    println(
+      "提示：" +
+      empty_pages.to_string() +
+      " 章没有可见页面（合法留白）",
+    )
   }
   println(
     "验证通过：" +

@@ -53,9 +53,15 @@ SVG_TYPE = "image/svg+xml"
 # --------------------------------------------------------------------------
 
 def local_name(tag: str) -> str:
-    """去掉 `{uri}` 前缀，返回小写本地名。HTML/SVG 比较时大小写不敏感。"""
+    """去掉 `{uri}` 与 `prefix:` 前缀，返回小写本地名。
+
+    带前缀的合法 XHTML（`<xhtml:div>`）过去因整串不在 KEEP 里被拆成裸文字，
+    head/title 混进正文、相邻段落粘成一串（H2）。
+    """
     if "}" in tag:
         tag = tag.rsplit("}", 1)[1]
+    if ":" in tag:
+        tag = tag.rsplit(":", 1)[1]
     return tag.lower()
 
 
@@ -490,7 +496,7 @@ VOID = {"br", "hr", "img", "area", "base", "col", "embed", "input", "link",
         "meta", "param", "source", "track", "wbr"}
 
 DROP = {"script", "style", "head", "title", "meta", "link", "template",
-        "noscript", "iframe", "object", "audio", "video", "canvas", "svg"}
+        "noscript", "iframe", "object", "audio", "video", "canvas"}
 
 KEEP = {
     "h1", "h2", "h3", "h4", "h5", "h6", "p", "div", "blockquote", "pre",
@@ -525,15 +531,17 @@ class TreeBuilder(HTMLParser):
         self.stack = [self.root]
 
     def handle_starttag(self, tag, attrs):
+        tag = local_name(tag)
         node = Node(tag, attrs)
         self.stack[-1].children.append(node)
         if tag not in VOID:
             self.stack.append(node)
 
     def handle_startendtag(self, tag, attrs):
-        self.stack[-1].children.append(Node(tag, attrs))
+        self.stack[-1].children.append(Node(local_name(tag), attrs))
 
     def handle_endtag(self, tag):
+        tag = local_name(tag)
         for i in range(len(self.stack) - 1, 0, -1):
             if self.stack[i].tag == tag:
                 del self.stack[i:]
@@ -552,6 +560,21 @@ def is_hidden(node: Node) -> bool:
         return True
     style = a.get("style", "").replace(" ", "").lower()
     return "display:none" in style or "visibility:hidden" in style
+
+
+def raw_xml(node: Node) -> str:
+    """按原结构回写 SVG / MathML 子树，避免被拆成裸文字（H2）。
+
+    HTML5 原生支持两种词汇，保留元素与属性即可在浏览器里正确排版。
+    """
+    if node.tag == "#text":
+        return htmlescape(node.text)
+    attrs = "".join(
+        ' %s="%s"' % (k, htmlescape(v, quote=True))
+        for k, v in node.attrs.items()
+    )
+    body = "".join(raw_xml(c) for c in node.children)
+    return "<%s%s>%s</%s>" % (node.tag, attrs, body, node.tag)
 
 
 class Exporter:
@@ -577,6 +600,9 @@ class Exporter:
         alt = node.attrs.get("alt", "")
         path, _frag = resolve_href(self.base, src)
         label = htmlescape(alt or posixpath.basename(path) or "图片")
+        # 图片自身的 id 是目录锚点的目标，导出时必须保留（H3）。
+        ident = node.attrs.get("id", "").strip()
+        id_attr = ' id="%s"' % htmlescape(ident, quote=True) if ident else ""
         if self.embed_images and path in self.z.namelist():
             info = self.z.getinfo(path)
             if info.file_size <= self.budget:
@@ -584,8 +610,12 @@ class Exporter:
                 self.budget -= len(data)
                 mime = attr_simple(node, "media-type") or guess_mime(path)
                 b64 = base64.b64encode(data).decode("ascii")
-                return '<img alt="%s" src="data:%s;base64,%s">' % (label, mime, b64)
-        return '<span class="missing-image">［图片：%s］</span>' % label
+                return '<img%s alt="%s" src="data:%s;base64,%s">' % (
+                    id_attr, label, mime, b64,
+                )
+        return '<span%s class="missing-image">［图片：%s］</span>' % (
+            id_attr, label,
+        )
 
     def walk(self, node: Node, out: list[str]) -> None:
         tag = node.tag
@@ -597,6 +627,9 @@ class Exporter:
                 self.walk(c, out)
             return
         if tag in DROP or is_hidden(node):
+            return
+        if tag in ("svg", "math"):
+            out.append(raw_xml(node))
             return
         if tag == "br":
             out.append("<br>")
@@ -655,10 +688,13 @@ def text_of(node: Node) -> list[str]:
 
 
 def add_common(node: Node, attrs: list[str]) -> None:
-    for name in ("id", "lang", "dir", "class"):
+    # 列表编号、表头跨列等结构性属性同样属于语义，不能只留 class（H2）。
+    for name in ("id", "lang", "dir", "class", "start", "value", "colspan", "rowspan",
+                 "scope", "xml:lang"):
         v = node.attrs.get(name)
         if v:
-            attrs.append('%s="%s"' % (name, htmlescape(v, quote=True)))
+            key = "lang" if name == "xml:lang" else name
+            attrs.append('%s="%s"' % (key, htmlescape(v, quote=True)))
     for k, v in node.attrs.items():
         if k.startswith("xml:") and k != "xml:lang":
             continue
@@ -706,19 +742,26 @@ def node_label(node) -> str:
     return attr(node, "aria-label").strip()
 
 
-def doc_base_dir(root, path: str) -> str:
-    """文档有效基址目录：`<base href>` 存在时相对文档解析，否则取所在目录。"""
+def doc_base_dir(root, path: str) -> tuple[str, str]:
+    """返回 (相对链接的基址目录, 纯锚点指向的文档)。
+
+    `<base href>` 以 `/` 结尾是目录基址；否则是文件基址，纯 `#frag`
+    指向该文件而不是当前文档本身（H3）。
+    """
     for b in iter_all(root, "base"):
         href = attr(b, "href").strip()
         if href:
             p, _frag = resolve_href(posixpath.dirname(path), href)
-            return p
-    return posixpath.dirname(path)
+            if href.endswith("/"):
+                return p, path
+            return posixpath.dirname(p), p
+    d = posixpath.dirname(path)
+    return d, path
 
 
 def parse_nav(z: zipfile.ZipFile, path: str, base: str) -> list[dict]:
     root = xml_root(z.read(path))
-    base = doc_base_dir(root, path)
+    base, base_doc = doc_base_dir(root, path)
     nav = None
     for cand in iter_all(root, "nav"):
         etype = ""
@@ -744,7 +787,11 @@ def parse_nav(z: zipfile.ZipFile, path: str, base: str) -> list[dict]:
                     target = attr(c, "href")
                     break
             if label:
-                p, frag = resolve_href(base, target)
+                if target.strip().startswith("#"):
+                    # 纯锚点：文件型 base 下指向 base 文档，不是 nav 自身。
+                    p, frag = base_doc, unquote(target.strip()[1:])
+                else:
+                    p, frag = resolve_href(base, target)
                 out.append({"level": level, "title": label, "path": p, "frag": frag})
             for sub in kids(li, "ol"):
                 walk(sub, level + 1)
@@ -841,7 +888,9 @@ def build_chapters(z: zipfile.ZipFile, opf: dict, names: set[str]) -> tuple[list
             continue
         plan.append((entry, cur))
 
-    paths = [p["path"] for _e, p in plan]
+    # 路径表必须与成功加入的 chapters 一一对应：缺章被跳过时不能留下
+    # 错位索引，否则侧栏“第一章”会指向第二章（N3）。
+    paths = []
     exporter = Exporter(z, "", paths)
     chapters = []
     for entry, item in plan:
@@ -896,6 +945,7 @@ def build_chapters(z: zipfile.ZipFile, opf: dict, names: set[str]) -> tuple[list
                 exporter.walk(c, out)
             html = "".join(out)
         chapters.append({"title": title, "html": html, "lang": lang, "dir": direction})
+        paths.append(path)
     return chapters, paths, warnings
 
 
@@ -961,6 +1011,8 @@ body{
   padding:6px 12px; border-radius:6px;
 }
 .toc-item:hover{background:#f0e9db}
+.toc-group{cursor:default; font-weight:600; opacity:.8}
+.toc-group:hover{background:none}
 .toc-item.active{background:var(--accent); color:#fff}
 .toc-item.lv1{padding-left:26px; color:#555; font-size:12px}
 .toc-item.lv2{padding-left:40px; color:#777; font-size:12px}
@@ -1029,6 +1081,9 @@ function show(i, frag){
   if(!(i>=0 && i<chapters.length)) return;
   idx = i;
   var c = chapters[idx];
+  // 章节自身的 xml:lang / dir 要落到阅读容器上，阿文等 RTL 文档不再被当 LTR（H2）。
+  page.lang = c.lang || '';
+  page.dir = c.dir || '';
   var html = '';
   if(!c.titleHtml && c.title && !/^<h[1-3][\s>]/i.test((c.html||'').trim())) html += '<h2>' + esc(c.title) + '</h2>';
   html += c.html;
@@ -1058,7 +1113,15 @@ function buildToc(){
   }
   for (var i=0;i<toc.length;i++){
     var t = toc[i];
-    if (t.idx===null || t.idx===undefined) continue;
+    if (t.idx===null || t.idx===undefined){
+      // 无链接的分组标题也要留在侧栏，只是不可点击（H3）。
+      if (!t.title) continue;
+      var g = document.createElement('div');
+      g.className = 'toc-item toc-group' + (t.level>0?(' lv'+Math.min(t.level,2)):'');
+      g.textContent = t.title;
+      box.appendChild(g);
+      continue;
+    }
     var b = document.createElement('button');
     b.className = 'toc-item' + (t.level>0?(' lv'+Math.min(t.level,2)):'');
     b.textContent = t.title || ('第 '+(t.idx+1)+' 章');
@@ -1157,7 +1220,17 @@ def _chapter_paths(opf: dict) -> list[str]:
     return out
 
 
+class SameFileError(ValueError):
+    """输出与输入指向同一文件；写盘前必须拒绝，保留原书字节。"""
+
+
 def render(epub_path: Path, out_path: Path) -> dict:
+    # 同文件检查必须落在真正写盘的函数里：CLI 自己查过，但宿主直接
+    # 调用 render(path, path) 仍会覆盖原 EPUB（H1）。
+    if same_file(epub_path, out_path):
+        raise SameFileError(
+            "输出路径与输入 EPUB 是同一个文件，拒绝覆盖原书：%s" % out_path
+        )
     info = parse_epub(epub_path)
     lang = next((c["lang"] for c in info["chapters"] if c["lang"]), "zh-CN")
     doc = (
@@ -1223,6 +1296,9 @@ def main(argv=None) -> int:
 
     try:
         info = render(args.epub, out)
+    except SameFileError as exc:
+        print("错误：%s" % exc, file=sys.stderr)
+        return 4
     except (zipfile.BadZipFile, ValueError, ET.ParseError, KeyError) as exc:
         print("错误：解析 EPUB 失败：%s" % exc, file=sys.stderr)
         return 3
