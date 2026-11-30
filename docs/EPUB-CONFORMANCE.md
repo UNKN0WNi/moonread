@@ -369,7 +369,7 @@ E6（违反 EPUB MUST NOT）：`<!ENTITY % ext SYSTEM "http://evil/x.dtd">` → 
 
 实现位置：`src/xml/xml.mbt` 的 `parse_internal_subset` / `has_param_ref` / `has_param_ref_text` / `decl_end_index` / `skip_prolog` / `pi_target` / `skip_comment` / `read_entity_value`；EPUB 层：`src/epub/open.mbt` 的 `open`（strict 失败后 lenient 重试并记录告警）。
 
-## 2.11 测试语料的合法性边界（2026-12-01）
+## 2.11 测试语料的合法性边界（2026-11-30）
 
 「我们的解析器能读」不等于「这本书合法」。此前 27 本自建样书里有一批自称标准正例，
 却含 EPUBCheck 会直接判错的写法；这类漂移只有规范检查器能兜住，所以现在把边界写死：
