@@ -49,9 +49,13 @@ def find_checker(explicit: str | None) -> tuple[list[str], str] | None:
 
 
 def run_checker(cmd: list[str], epub: Path) -> tuple[list[dict], str]:
-    """跑一本；返回 (消息列表, 原始输出)。失败时抛 RuntimeError。"""
+    """跑一本；返回 (消息列表, 原始输出)。失败时抛 RuntimeError。
+
+    注意 `--json` 需要**一个值**：给 `-` 表示写标准输出。若把它写成
+    `--json <书>`，检查器会把书当成输出文件，报 "No file specified"。
+    """
     out = subprocess.run(
-        cmd + ["--json", str(epub)],
+        cmd + ["--json", "-", str(epub)],
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -70,11 +74,20 @@ def run_checker(cmd: list[str], epub: Path) -> tuple[list[dict], str]:
     return doc.get("messages", []), text
 
 
+def is_error(m: dict) -> bool:
+    """EPUBCheck 的 JSON 用大写 `ID` 字段，严重度为 ERROR / FATAL / WARNING / INFO。"""
+    return m.get("severity") in ("ERROR", "FATAL")
+
+
+def code_of(m: dict) -> str:
+    return m.get("ID") or m.get("id") or "?"
+
+
 def messages_to_codes(messages: list[dict]) -> list[str]:
     codes = []
     for m in messages:
-        if m.get("severity") == "ERROR":
-            cid = m.get("id", "?")
+        if is_error(m):
+            cid = code_of(m)
             if cid not in codes:
                 codes.append(cid)
     return sorted(codes)
@@ -124,14 +137,14 @@ def main() -> int:
             bad += 1
             continue
         codes = messages_to_codes(messages)
-        errors = [m for m in messages if m.get("severity") == "ERROR"]
+        errors = [m for m in messages if is_error(m)]
         if expect == "valid":
             if errors:
                 bad += 1
                 print(f"  FAIL {name}: 期望 0 错误，实际 {len(errors)} 个 {codes}")
                 if args.verbose:
                     for m in errors[:8]:
-                        print(f"        {m.get('id')} {m.get('message')} @ {m.get('locations')}")
+                        print(f"        {code_of(m)} {m.get('message')}")
             else:
                 print(f"  ok   {name}: 0 错误")
         else:

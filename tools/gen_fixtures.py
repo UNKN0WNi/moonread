@@ -92,8 +92,17 @@ def opf(title, creator, lang, chapters, epub3, with_nav, with_ncx, with_css,
         ]
     lang_attr = ' xml:lang="zh-Hant"' if variant == "package-lang" else ""
     ns_attr = ' xmlns:X="urn:foreign"' if variant == "namespace-foreign" else ""
+    # scheme 的值必须是 NMTOKEN / property，不能是 URL（否则 OPF-028 + RSC-005）。
+    # EPUB 3 的词汇前缀靠 package@prefix 声明（xmlns: 不算 CURIE 映射，
+    # EPUBCheck 仍会报 Undeclared prefix）。`xmarc:relators` 是合法 CURIE，
+    # 同时把 `marc:relators` 作为**子串**包含在内，仍然测「子串不算同一词汇表」。
+    scheme_ns = (
+        ' prefix="xmarc: https://example.org/vocab"'
+        if variant == "scheme-substring"
+        else ""
+    )
     lines += [
-        f'<package xmlns="http://www.idpf.org/2007/opf" version="{ver}"{lang_attr}{ns_attr} unique-identifier="uid">',
+        f'<package xmlns="http://www.idpf.org/2007/opf" version="{ver}"{lang_attr}{ns_attr}{scheme_ns} unique-identifier="uid">',
         '  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">',
         '    <dc:identifier id="uid">urn:uuid:moonread-sample</dc:identifier>',
     ]
@@ -126,7 +135,7 @@ def opf(title, creator, lang, chapters, epub3, with_nav, with_ncx, with_css,
         lines += [
             f"    <dc:title>{title}</dc:title>",
             f'    <dc:creator id="creator-main">{creator}</dc:creator>',
-            '    <meta refines="#creator-main" property="role" scheme="http://evil.example/marc:relators">xyz</meta>',
+            '    <meta refines="#creator-main" property="role" scheme="xmarc:relators">xyz</meta>',
         ]
     else:
         lines += [
@@ -211,13 +220,18 @@ def opf(title, creator, lang, chapters, epub3, with_nav, with_ncx, with_css,
 
 def nav_xhtml(chapters, rich_metadata=False, variant=""):
     if variant in ("nav-multivalue", "nav-prefix"):
-        items = "\n".join(f'<li><a href="{c}.xhtml">{t}</a></li>' for c, t in chapters)
         if variant == "nav-prefix":
             ns_decl = ' xmlns:o="http://www.idpf.org/2007/ops"'
             p = "o"
         else:
             ns_decl = ' xmlns:epub="http://www.idpf.org/2007/ops"'
             p = "epub"
+        # 这个 nav 同时承担 toc 与 landmarks；landmarks 里的每个链接**必须**
+        # 带 epub:type（EPUB 3.3 §3.4.4，否则 EPUBCheck 报 RSC-005）。
+        items = "\n".join(
+            f'<li><a {p}:type="bodymatter" href="{c}.xhtml">{t}</a></li>'
+            for c, t in chapters
+        )
         # 只保留**一个** nav 同时承担 toc 与 landmarks 两个角色（EPUB 3.3 允许一个
         # nav 带多个 epub:type token，但 landmarks 不许出现两份）。旧夹具另外还写了
         # 一个独立的 landmarks nav，EPUBCheck 报重复（T1）。
@@ -291,8 +305,27 @@ DELIBERATELY_INVALID = {
     "zero-chapters": "spine 为空：验证 0 章仍可打开",
     "no-nav": "EPUB 3 缺 nav 文档：验证回退到 spine 顺序",
     "missing-creator-lang": "缺 dc:creator / dc:language：验证元数据缺失不 panic",
-    "entity-title": "OPF 带 DOCTYPE，EPUB 3 禁止：验证内部实体解码",
-    "internal-entities": "OPF 带 DOCTYPE（EPUB 3 禁止）：验证合法 XML 1.0 的内部实体解析",
+    "semantic-namespace-foreign": (
+        "OPF 的 metadata / manifest / spine 内容模型**不允许**外来命名空间元素"
+        "（EPUBCheck 报 RSC-005 与 OPF-049）。这是刻意越界的敌意输入，"
+        "只用于验证内核忽略外来同名元素、不污染真实标题与阅读顺序"
+    ),
+}
+
+# 合法、但容易被误判成非法的写法：期望 0 错误，理由写进 note（检查器不读 note）。
+# EPUB 3.3 §3.9：基于 XML 的发布资源「MAY only specify a document type declaration
+# that references an external identifier ... or that omits external identifiers」，
+# 也就是说「只有内部子集、没有外部标识符」的 DOCTYPE 是允许的；同一条只禁止
+# 在内部子集里声明**外部实体**。
+VALID_BUT_SUBTLE = {
+    "entity-title": (
+        "OPF 的 DOCTYPE 只带内部子集、无外部标识符，EPUB 3.3 §3.9 允许（MAY）；"
+        "该条禁止的是内部子集里的外部实体声明"
+    ),
+    "internal-entities": (
+        "同上；`%book.defs;` 位于声明之间的 DeclSep 位置（XML 1.0 §2.8 允许），"
+        "实体本身是内部实体而非外部实体"
+    ),
 }
 
 
@@ -304,6 +337,8 @@ def check_for(name: str) -> dict:
     """
     if name in DELIBERATELY_INVALID:
         return {"expect": "invalid", "reason": DELIBERATELY_INVALID[name], "codes": []}
+    if name in VALID_BUT_SUBTLE:
+        return {"expect": "valid", "note": VALID_BUT_SUBTLE[name]}
     return {"expect": "valid"}
 
 

@@ -381,10 +381,11 @@ E6（违反 EPUB MUST NOT）：`<!ENTITY % ext SYSTEM "http://evil/x.dtd">` → 
 | `valid` | 必须 **0 错误**，任何一条 ERROR 都算回归 | `tools/epubcheck.py` |
 | `invalid` | 故意非法，必须**至少 1 个 ERROR**，`reason` 写明它服务于哪条容错测试 | 同上 |
 
-27 本里 16 本声明为 `valid`，11 本声明为 `invalid`（`malformed-opf`、`semantic-param-entity`、
-`mimetype-last`、`no-container`、`broken-idref`、`encrypted`、`zero-chapters`、`no-nav`、
-`missing-creator-lang`、`entity-title`、`internal-entities`）。这份名单就是「哪些书我们只保证
-读取不崩、不保证合法」的公开边界，不再靠口头约定。
+27 本里 **17 本声明为 `valid`，10 本声明为 `invalid`**（`malformed-opf`、
+`semantic-param-entity`、`mimetype-last`、`no-container`、`broken-idref`、`encrypted`、
+`zero-chapters`、`no-nav`、`missing-creator-lang`、`semantic-namespace-foreign`）。
+这份名单就是「哪些书我们只保证读取不崩、不保证合法」的公开边界，不再靠口头约定。
+复审 v2 用 EPUBCheck 5.3.0 实测发现 6 本标签相反，现已全部纠正。
 
 **（2）本轮修掉的非法写法**
 
@@ -395,6 +396,10 @@ E6（违反 EPUB MUST NOT）：`<!ENTITY % ext SYSTEM "http://evil/x.dtd">` → 
 | `semantic-fallback` | `image/jpeg` 条目内容是占位文字 | 容器内资源必须与其 media-type 相符 | 换成真实 1×1 PNG（内存与磁盘同一份字节） |
 | `semantic-multivalue-dc` | 两个 `dc:date` | EPUB 3.3：`dc:date` 是 0..1（可重复的是 publisher/description/source） | 只留一个 |
 | `no-css` | 章节仍 `<link href="style.css">` | 引用不存在的资源 | 无 CSS 的书不再输出该 link |
+| `semantic-nav-multivalue`、`semantic-nav-prefix` | 合并后的 nav 里链接没有 `epub:type` | EPUB 3.3 §3.4.4：landmarks 内每个链接必须有 `epub:type` | 链接补 `epub:type="bodymatter"` |
+| `semantic-scheme-substring` | `scheme="http://…"`、`xmarc:` 前缀只写在 `xmlns:` | `scheme` 必须是 NMTOKEN/property；EPUB 词汇前缀靠 `package@prefix` 声明 | `scheme="xmarc:relators"` + `prefix="xmarc: …"`，仍保留子串陷阱 |
+| `entity-title`、`internal-entities` | 生成器称「OPF 带 DOCTYPE 即非法」 | EPUB 3.3 §3.9 *MAY* 允许只带内部子集、无外部标识符的 DOCTYPE；只禁止内部子集里的外部实体 | 改标 `valid`，并把规范依据写进 `check.note` |
+| `semantic-namespace-foreign` | 标为合法，但 OPF 里放外来命名空间元素 | OPF 的 metadata/manifest/spine 内容模型不接受外来元素（RSC-005、OPF-049） | 改标 `invalid`，保留其作为宽松读取的敌意输入 |
 
 **（3）两个生成器不再各写一句**
 

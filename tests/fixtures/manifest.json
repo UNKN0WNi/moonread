@@ -49,7 +49,9 @@
       "check": {
         "expect": "invalid",
         "reason": "spine 为空：验证 0 章仍可打开",
-        "codes": []
+        "codes": [
+          "RSC-005"
+        ]
       }
     },
     {
@@ -81,7 +83,9 @@
       "check": {
         "expect": "invalid",
         "reason": "EPUB 3 缺 nav 文档：验证回退到 spine 顺序",
-        "codes": []
+        "codes": [
+          "RSC-005"
+        ]
       }
     },
     {
@@ -98,7 +102,9 @@
       "check": {
         "expect": "invalid",
         "reason": "mimetype 不在首位，违反 OCF 要求：验证读取侧容忍",
-        "codes": []
+        "codes": [
+          "PKG-006"
+        ]
       }
     },
     {
@@ -115,7 +121,10 @@
       "check": {
         "expect": "invalid",
         "reason": "spine 指向不存在的 manifest 项：验证不崩溃",
-        "codes": []
+        "codes": [
+          "OPF-049",
+          "RSC-005"
+        ]
       }
     },
     {
@@ -132,7 +141,9 @@
       "check": {
         "expect": "invalid",
         "reason": "自造的 encryption.xml（非标准 xenc 元素）：只验证 DRM 检测路径",
-        "codes": []
+        "codes": [
+          "RSC-005"
+        ]
       }
     },
     {
@@ -177,9 +188,8 @@
         "resources": 4
       },
       "check": {
-        "expect": "invalid",
-        "reason": "OPF 带 DOCTYPE，EPUB 3 禁止：验证内部实体解码",
-        "codes": []
+        "expect": "valid",
+        "note": "OPF 的 DOCTYPE 只带内部子集、无外部标识符，EPUB 3.3 §3.9 允许（MAY）；该条禁止的是内部子集里的外部实体声明"
       }
     },
     {
@@ -211,7 +221,9 @@
       "check": {
         "expect": "invalid",
         "reason": "缺 dc:creator / dc:language：验证元数据缺失不 panic",
-        "codes": []
+        "codes": [
+          "RSC-005"
+        ]
       }
     },
     {
@@ -228,7 +240,9 @@
       "check": {
         "expect": "invalid",
         "reason": "缺 META-INF/container.xml：验证清晰报错而不是 panic",
-        "codes": []
+        "codes": [
+          "RSC-002"
+        ]
       }
     },
     {
@@ -245,7 +259,10 @@
       "check": {
         "expect": "invalid",
         "reason": "OPF 不是良构 XML：验证降级后仍能读到章节",
-        "codes": []
+        "codes": [
+          "OPF-001",
+          "RSC-016"
+        ]
       }
     },
     {
@@ -275,9 +292,8 @@
         "resources": 4
       },
       "check": {
-        "expect": "invalid",
-        "reason": "OPF 带 DOCTYPE（EPUB 3 禁止）：验证合法 XML 1.0 的内部实体解析",
-        "codes": []
+        "expect": "valid",
+        "note": "同上；`%book.defs;` 位于声明之间的 DeclSep 位置（XML 1.0 §2.8 允许），实体本身是内部实体而非外部实体"
       }
     },
     {
@@ -419,7 +435,12 @@
         "resources": 4
       },
       "check": {
-        "expect": "valid"
+        "expect": "invalid",
+        "reason": "OPF 的 metadata / manifest / spine 内容模型**不允许**外来命名空间元素（EPUBCheck 报 RSC-005 与 OPF-049）。这是刻意越界的敌意输入，只用于验证内核忽略外来同名元素、不污染真实标题与阅读顺序",
+        "codes": [
+          "OPF-049",
+          "RSC-005"
+        ]
       }
     },
     {
@@ -436,7 +457,10 @@
       "check": {
         "expect": "invalid",
         "reason": "实体声明内引用参数实体，违反 XML 1.0 §2.8 的 WFC：验证 lenient 恢复",
-        "codes": []
+        "codes": [
+          "OPF-001",
+          "RSC-016"
+        ]
       }
     }
   ]

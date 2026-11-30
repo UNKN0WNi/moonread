@@ -179,11 +179,11 @@
 
 ### 本轮未验证的部分
 
-- **EPUBCheck 未在本机执行**：环境里没有 Java，下载 JDK 与检查器的网络速率不足
-  （约 25 KB/s）。为此把「期望」写进数据而不是写进报告——`tests/fixtures/manifest.json`
-  每本样书都带 `check.expect`（16 本 `valid` 必须 0 错误、11 本 `invalid` 声明理由），
-  `tools/epubcheck.py` 找不到检查器时打印 SKIP 并退出 0，加 `--require` 则退出 1，
-  绝不假装通过。这一项需要在有 Java 的机器上跑一次并回填 `check.codes`。
+- **EPUBCheck 已在本机执行（复审 v2 之后补齐）**：用 IDEA 自带的 JDK 20 与官方
+  EPUBCheck 5.3.0 对 27 本自建书逐本检查，并按实测修正了标签与夹具，结果 **27/27**
+  符合声明；`check.codes` 已回填 `tests/fixtures/manifest.json`。目前 17 本 `valid`
+  （0 错误）、10 本 `invalid`（至少 1 个 ERROR，理由见 `reason`）。包装器原先漏传
+  输入文件、按小写 `id` 读消息、漏计 FATAL，均已修正；`--require` 在无检查器时退出 1。
 - 未重跑 SMT 证明；未跑完整 W3C Reading Systems 测试套件。
 - 附件里 30 本独立样书已收进 `tests/review-cases/`（`books/` 原书、
   `observed/` 为 fe511a7 的原始输出、`manifest.json` 为本轮的预期），

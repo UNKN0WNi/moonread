@@ -132,12 +132,21 @@ fn opf_xml(spec : FixtureSpec) -> String {
   } else {
     ""
   }
+  // scheme 的值必须是 NMTOKEN / property，不能是 URL（否则 OPF-028 + RSC-005）。
+  // EPUB 3 的词汇前缀要靠 package@prefix 声明（xmlns: 不算 CURIE 映射）。
+  // `xmarc:relators` 是合法 CURIE，且把 `marc:relators` 作为**子串**包含在内。
+  let scheme_ns = if spec.semantic_variant == "scheme-substring" {
+    " prefix=\"xmarc: https://example.org/vocab\""
+  } else {
+    ""
+  }
   lines.push(
     "<package xmlns=\"http://www.idpf.org/2007/opf\" version=\"" +
     ver +
     "\"" +
     lang_attr +
     ns_attr +
+    scheme_ns +
     " unique-identifier=\"uid\">",
   )
   lines.push("  <metadata xmlns:dc=\"http://purl.org/dc/elements/1.1/\">")
@@ -190,7 +199,7 @@ fn opf_xml(spec : FixtureSpec) -> String {
       "    <dc:creator id=\"creator-main\">" + spec.creator + "</dc:creator>",
     )
     lines.push(
-      "    <meta refines=\"#creator-main\" property=\"role\" scheme=\"http://evil.example/marc:relators\">xyz</meta>",
+      "    <meta refines=\"#creator-main\" property=\"role\" scheme=\"xmarc:relators\">xyz</meta>",
     )
   } else {
     lines.push("    <dc:title>" + spec.title + "</dc:title>")
@@ -307,13 +316,6 @@ fn opf_xml(spec : FixtureSpec) -> String {
 fn nav_xhtml(spec : FixtureSpec) -> String {
   if spec.semantic_variant == "nav-multivalue" ||
     spec.semantic_variant == "nav-prefix" {
-    let item_lines : Array[String] = []
-    for kv in spec.chapters {
-      item_lines.push(
-        "<li><a href=\"" + kv.0 + ".xhtml\">" + kv.1 + "</a></li>",
-      )
-    }
-    let items = @util.join_nl(item_lines)
     let prefix = if spec.semantic_variant == "nav-prefix" {
       "o"
     } else {
@@ -324,6 +326,21 @@ fn nav_xhtml(spec : FixtureSpec) -> String {
     } else {
       " xmlns:epub=\"http://www.idpf.org/2007/ops\""
     }
+    let item_lines : Array[String] = []
+    for kv in spec.chapters {
+      // 这个 nav 同时是 toc 和 landmarks，landmarks 里的每个链接都**必须**
+      // 带 epub:type（EPUB 3.3 §3.4.4，EPUBCheck 报 RSC-005）。
+      item_lines.push(
+        "<li><a " +
+        prefix +
+        ":type=\"bodymatter\" href=\"" +
+        kv.0 +
+        ".xhtml\">" +
+        kv.1 +
+        "</a></li>",
+      )
+    }
+    let items = @util.join_nl(item_lines)
     return @util.join_nl([
       "<?xml version=\"1.0\" encoding=\"utf-8\"?>",
       "<html xmlns=\"http://www.w3.org/1999/xhtml\"" + ns_decl + ">",
