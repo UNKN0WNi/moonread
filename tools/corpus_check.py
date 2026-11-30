@@ -83,7 +83,9 @@ def run_kernel_probe(dirs):
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--corpus", default="tests/corpus,tests/fixtures")
+    ap.add_argument(
+        "--corpus", default="tests/corpus,tests/fixtures,tests/review-cases"
+    )
     ap.add_argument(
         "--require-manifest",
         action="store_true",
