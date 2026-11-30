@@ -193,7 +193,8 @@ pub fn parse_document_with(
     }
   }
   let doc_start = p.pos
-  match skip_prolog(p, true, doc_start) {
+  let prolog_pis : Array[(String, String)] = []
+  match skip_prolog(p, true, doc_start, prolog_pis) {
     Ok(_) => ()
     Err(e) => return Err(e)
   }
@@ -205,7 +206,8 @@ pub fn parse_document_with(
     Err(__try_e_1) => return Err(__try_e_1)
   }
   // prolog 产生式：doctypedecl 只能出现在根元素之前；根元素之后只允许 Misc。
-  match skip_prolog(p, false, doc_start) {
+  let epilog_pis : Array[(String, String)] = []
+  match skip_prolog(p, false, doc_start, epilog_pis) {
     Ok(_) => ()
     Err(e) => return Err(e)
   }
@@ -218,7 +220,41 @@ pub fn parse_document_with(
       "'",
     )
   }
-  Ok(root)
+  // 根元素前后的 PI 也曾被整体丢弃，宿主再也查不到（X5）。Element 没有
+  // 文档级子节点字段，为避免破坏公开结构，把它们按文档顺序挂到根元素
+  // children 的首尾；元素内部的 PI 本来就按原位置保留。
+  if prolog_pis.length() == 0 && epilog_pis.length() == 0 {
+    return Ok(root)
+  }
+  let kids : Array[Node] = []
+  for pi in prolog_pis {
+    kids.push(EPi(pi.0, pi.1))
+  }
+  for node in root.children {
+    kids.push(node)
+  }
+  for pi in epilog_pis {
+    kids.push(EPi(pi.0, pi.1))
+  }
+  Ok(Element::{ tag: root.tag, attrs: root.attrs, children: kids, ns: root.ns })
+}
+
+///|
+/// 正文、nav、NCX 的统一入口：**先 strict，失败才 lenient**。
+/// 返回 `(结果, 降级诊断)`：strict 成功时诊断为 `None`；宽松恢复成功时
+/// 带上 strict 的原始错误，调用方必须把它作为告警暴露出来（X4）。
+/// 两种模式都失败时返回宽松模式的错误——它通常是更贴近脏输入的描述。
+pub fn parse_document_strict_first(
+  text : String,
+) -> (Result[Element, String], String?) {
+  match parse_document_with(text, strict_options()) {
+    Ok(root) => (Ok(root), None)
+    Err(strict_error) =>
+      match parse_document_with(text, lenient_options()) {
+        Ok(root) => (Ok(root), Some(strict_error))
+        Err(e) => (Err(e), None)
+      }
+  }
 }
 
 ///|
@@ -316,6 +352,7 @@ fn skip_prolog(
   p : XP,
   allow_doctype : Bool,
   doc_start : Int32,
+  pis : Array[(String, String)],
 ) -> Result[Unit, String] {
   let n = p.src.length()
   let mut keep = true
@@ -328,14 +365,33 @@ fn skip_prolog(
         Err(e) => return Err(e)
       }
     } else if starts_here(p, "<?") {
-      if pi_target(p) == "xml" && !(allow_doctype && p.pos == doc_start) {
+      let is_decl = pi_target(p) == "xml"
+      if is_decl && !(allow_doctype && p.pos == doc_start) {
         return err_at_unit(
           p, "XML 声明只能出现在文档开头（PITarget 'xml' 为保留名，Misc 不含 XMLDecl）",
         )
       }
+      // XMLDecl 的 body 从 `<?xml` 之后开始；普通 PI 从 `<?` 之后开始。
+      let body_start = p.pos + (if is_decl { 5 } else { 2 })
+      let generic_body_start = p.pos + 2
       match skip_until(p, "?>") {
         Ok(_) => ()
         Err(e) => return Err(e)
+      }
+      if !is_decl {
+        let body = @util.from_chars(
+          @util.slice_chars(p.src, generic_body_start, p.pos - 2),
+        )
+        pis.push(split_pi(body))
+      }
+      if is_decl {
+        let body = @util.from_chars(
+          @util.slice_chars(p.src, body_start, p.pos - 2),
+        )
+        match validate_xml_decl(p, body) {
+          Ok(_) => ()
+          Err(e) => return Err(e)
+        }
       }
     } else if starts_here(p, "<!") {
       if !allow_doctype {
@@ -359,6 +415,85 @@ fn skip_prolog(
     } else {
       keep = false
     }
+  }
+  Ok(())
+}
+
+///|
+/// XML 1.0 §2.8 XMLDecl 产生式：`<?xml S version Eq VersionInfo
+/// (S EncodingDecl)? (S SDDecl)? S? ?>`。原先直接 `skip_until("?>")`，
+/// 连 `<?xml?>` 这种 EPUBCheck 报 FATAL 的写法都算通过（X7）。
+fn validate_xml_decl(p : XP, body : String) -> Result[Unit, String] {
+  if p.opts.lenient {
+    return Ok(())
+  }
+  let cs = @util.to_chars(body)
+  let n = cs.length()
+  if n == 0 || !@util.is_xml_space(cs[0]) {
+    return Err("XML 声明的 'xml' 之后必须有空白与 version 伪属性")
+  }
+  let names : Array[String] = []
+  let values : Array[String] = []
+  let mut i = 0
+  while true {
+    while i < n && @util.is_xml_space(cs[i]) {
+      i = i + 1
+    }
+    if i >= n {
+      break
+    }
+    let name_start = i
+    while i < n && is_name_char(cs[i]) {
+      i = i + 1
+    }
+    if i == name_start {
+      return Err("XML 声明里的伪属性名不合法")
+    }
+    let name = @util.from_chars(
+      @util.slice_chars(cs, name_start, i),
+    )
+    while i < n && @util.is_xml_space(cs[i]) {
+      i = i + 1
+    }
+    if i >= n || cs[i] != '=' {
+      return Err("XML 声明的伪属性 '" + name + "' 缺少 '='")
+    }
+    i = i + 1
+    while i < n && @util.is_xml_space(cs[i]) {
+      i = i + 1
+    }
+    if i >= n || (cs[i] != '"' && cs[i] != '\'') {
+      return Err("XML 声明的伪属性 '" + name + "' 的值必须加引号")
+    }
+    let quote = cs[i]
+    i = i + 1
+    let value_start = i
+    while i < n && cs[i] != quote {
+      i = i + 1
+    }
+    if i >= n {
+      return Err("XML 声明的伪属性 '" + name + "' 引号未闭合")
+    }
+    names.push(name)
+    values.push(
+      @util.from_chars(@util.slice_chars(cs, value_start, i)),
+    )
+    i = i + 1
+  }
+  if names.length() == 0 || names[0] != "version" ||
+    (values[0] != "1.0" && values[0] != "1.1") {
+    return Err("XML 声明必须以 version=\"1.0\" 开头")
+  }
+  if names.length() >= 2 && names[1] != "encoding" {
+    return Err("XML 声明第二个伪属性只能是 encoding")
+  }
+  if names.length() >= 3 &&
+    (names[2] != "standalone" ||
+      (values[2] != "yes" && values[2] != "no")) {
+    return Err("XML 声明的 standalone 只能是 yes 或 no")
+  }
+  if names.length() > 3 {
+    return Err("XML 声明出现多余的伪属性")
   }
   Ok(())
 }
@@ -407,6 +542,20 @@ fn skip_until(p : XP, term : String) -> Result[Unit, String] {
 fn skip_doctype(p : XP) -> Result[Unit, String] {
   let n = p.src.length()
   let doctype_from = p.pos
+  if !p.opts.lenient {
+    // doctypedecl ::= '<!DOCTYPE' S Name (S ExternalID)? S? ('[' intSubset ']' S?)? '>'
+    // Name 与前面的 S 都不能省：`<!DOCTYPE>` 不是合法声明（X7）。
+    let mut k = doctype_from + 9
+    if k >= n || !@util.is_xml_space(p.src[k]) {
+      return Err("DOCTYPE 关键字后必须有空白与根元素名")
+    }
+    while k < n && @util.is_xml_space(p.src[k]) {
+      k = k + 1
+    }
+    if k >= n || !is_name_start_char(p.src[k]) {
+      return Err("DOCTYPE 缺少根元素名")
+    }
+  }
   let mut i = p.pos + 2
   let mut in_subset = false
   let mut subset_start = 0
@@ -1160,6 +1309,51 @@ fn is_name_char(c : Char) -> Bool {
 }
 
 ///|
+///|
+/// XML Namespaces 1.0 §3：QName ::= PrefixedName | UnprefixedName，
+/// 前缀与局部名各自是 NCName——不能用 ':' 开头，局部名也不能以数字开头。
+/// `read_name` 只管 XML 1.0 的 Name，strict 下还要过这一关（X8）。
+fn check_qname(p : XP, name : String) -> Result[Unit, String] {
+  if p.opts.lenient {
+    return Ok(())
+  }
+  let cs = @util.to_chars(name)
+  let n = cs.length()
+  let mut colons = 0
+  let mut first_colon = -1
+  let mut i = 0
+  while i < n {
+    if cs[i] == ':' {
+      colons = colons + 1
+      if first_colon < 0 {
+        first_colon = i
+      }
+    }
+    i = i + 1
+  }
+  if colons > 1 {
+    return Err("名称 '" + name + "' 含有多个 ':'（QName 产生式）")
+  }
+  let parts : Array[(Int32, Int32)] = if colons == 0 {
+    [(0, n)]
+  } else {
+    [(0, first_colon), (first_colon + 1, n)]
+  }
+  for part in parts {
+    if part.0 >= part.1 || !is_name_start_char(cs[part.0]) {
+      return Err("名称 '" + name + "' 不是合法的 NCName")
+    }
+    let mut k = part.0 + 1
+    while k < part.1 {
+      if cs[k] == ':' || !is_name_char(cs[k]) {
+        return Err("名称 '" + name + "' 不是合法的 NCName")
+      }
+      k = k + 1
+    }
+  }
+  Ok(())
+}
+
 /// `ns` 为祖先作用域内已生效的 xmlns 绑定；本元素声明的 xmlns 会覆盖同名前缀。
 fn parse_element(
   p : XP,
@@ -1177,6 +1371,10 @@ fn parse_element(
   let tag = match read_name(p) {
     Ok(__try_v_2) => __try_v_2
     Err(__try_e_2) => return Err(__try_e_2)
+  }
+  match check_qname(p, tag) {
+    Ok(_) => ()
+    Err(e) => return Err(e)
   }
   let attrs : Array[(String, String)] = []
   let mut self_closed = false
@@ -1210,6 +1408,10 @@ fn parse_element(
         let name = match read_name(p) {
           Ok(__try_v_3) => __try_v_3
           Err(__try_e_3) => return Err(__try_e_3)
+        }
+        match check_qname(p, name) {
+          Ok(_) => ()
+          Err(e) => return Err(e)
         }
         // XML WFC: No Duplicate Attributes。expat 也会拒绝同一限定名重复。
         if has_attr_name(attrs, name) {
@@ -1800,6 +2002,196 @@ fn internal_entity_value(
 }
 
 ///|
+/// XML 的五个预定义实体与数字字符引用在任何上下文里都直接给字符，
+/// 不参与「一般实体替换文本要作为标记重新解析」的规则。
+/// XHTML DTD 词表也含 `lt`/`amp` 等同名项，必须优先按预定义处理（B14）。
+fn is_predefined_ref(name : String) -> Bool {
+  name == "lt" ||
+    name == "gt" ||
+    name == "amp" ||
+    name == "quot" ||
+    name == "apos" ||
+    @util.starts_with(name, "#")
+}
+
+///|
+/// 展开实体的**替换文本**：字符引用与预定义实体变成字符，一般实体递归展开，
+/// 未声明的名字原样保留给调用方。与 `decode_entities_in` 的区别是这里不做
+/// WFC「No < in Attribute Values」检查——替换文本出现在正文时 `<` 是标记。
+fn expand_replacement(
+  raw : String,
+  entities : Array[(String, String)],
+  depth : Int32,
+) -> Result[String, String] {
+  if depth > 8 {
+    return Err("实体替换嵌套超过 8 层，疑似循环引用")
+  }
+  let cs = @util.to_chars(raw)
+  let out : Array[Char] = []
+  let n = cs.length()
+  let mut i = 0
+  while i < n {
+    if cs[i] != '&' {
+      out.push(cs[i])
+      i = i + 1
+      continue
+    }
+    let mut j = i + 1
+    let name_buf : Array[Char] = []
+    let mut closed = false
+    while j < n {
+      if cs[j] == ';' {
+        closed = true
+        break
+      }
+      if cs[j] == '&' || @util.is_xml_space(cs[j]) || cs[j] == '<' {
+        break
+      }
+      name_buf.push(cs[j])
+      j = j + 1
+    }
+    if !closed {
+      out.push('&')
+      i = i + 1
+      continue
+    }
+    let name = @util.from_chars(name_buf)
+    if @util.starts_with(name, "#") {
+      // 字符引用在替换文本里先解成字符，再按标记解析：`&#60;strong&#62;`
+      // 因此能生成真正的 strong 元素（X5，与 Expat 一致）。
+      match decode_numeric(name) {
+        Ok(s) => for ch in @util.to_chars(s) {
+          out.push(ch)
+        }
+        Err(e) => return Err(e)
+      }
+    } else if is_predefined_ref(name) {
+      // 预定义实体（含 XHTML DTD 词表里的同名项）给出的是**字符数据**：
+      // 即使值是 '<'，重新解析替换文本时也不能变成标记（X1/B14）。
+      match decode_numeric_or_predefined(name) {
+        Ok(s) => append_markup_escaped(out, s)
+        Err(e) => return Err(e)
+      }
+    } else {
+      match internal_entity_value(entities, name) {
+        Some(v) =>
+          match expand_replacement(v, entities, depth + 1) {
+            // 递归结果已经按来源做过转义，这里原样接上。
+            Ok(s) => for ch in @util.to_chars(s) {
+              out.push(ch)
+            }
+            Err(e) => return Err(e)
+          }
+        None => {
+          out.push('&')
+          for ch in name_buf {
+            out.push(ch)
+          }
+          out.push(';')
+        }
+      }
+    }
+    i = j + 1
+  }
+  Ok(@util.from_chars(out))
+}
+
+///|
+fn decode_numeric_or_predefined(name : String) -> Result[String, String] {
+  if @util.starts_with(name, "#") {
+    return decode_numeric(name)
+  }
+  match name {
+    "lt" => Ok("<")
+    "gt" => Ok(">")
+    "amp" => Ok("&")
+    "quot" => Ok("\"")
+    "apos" => Ok("'")
+    _ => Ok("&" + name + ";")
+  }
+}
+
+///|
+/// 把「来自一般实体/预定义实体的字符」转义后再放进待重解析的替换文本。
+/// 这样 '&lt;' 展开出的 '<' 仍是文本，而 '&#60;' 展开出的 '<' 是标记。
+fn append_markup_escaped(out : Array[Char], s : String) -> Unit {
+  for ch in @util.to_chars(s) {
+    if ch == '<' {
+      for c in @util.to_chars("&lt;") {
+        out.push(c)
+      }
+    } else if ch == '>' {
+      for c in @util.to_chars("&gt;") {
+        out.push(c)
+      }
+    } else if ch == '&' {
+      for c in @util.to_chars("&amp;") {
+        out.push(c)
+      }
+    } else {
+      out.push(ch)
+    }
+  }
+}
+
+///|
+/// 替换文本里是否含有「会变成标记」的 '<'：字面 '<' 或数字字符引用产生的 '<'。
+/// 由预定义实体（'&lt;'）产生的 '<' 不算，Attr 里间接引用因此可以合法。
+fn replacement_has_markup_lt(
+  raw : String,
+  entities : Array[(String, String)],
+  depth : Int32,
+) -> Bool {
+  if depth > 8 {
+    return false
+  }
+  let cs = @util.to_chars(raw)
+  let n = cs.length()
+  let mut i = 0
+  while i < n {
+    if cs[i] == '<' {
+      return true
+    }
+    if cs[i] == '&' {
+      let mut j = i + 1
+      let name_buf : Array[Char] = []
+      let mut closed = false
+      while j < n && cs[j] != ';' && cs[j] != '&' && !@util.is_xml_space(cs[j]) {
+        if cs[j] == '<' {
+          return true
+        }
+        name_buf.push(cs[j])
+        j = j + 1
+      }
+      if j < n && cs[j] == ';' {
+        closed = true
+      }
+      if closed {
+        let name = @util.from_chars(name_buf)
+        if @util.starts_with(name, "#") {
+          match decode_numeric(name) {
+            Ok(s) => if @util.contains(s, "<") {
+              return true
+            }
+            Err(_) => ()
+          }
+        } else if !is_predefined_ref(name) {
+          match internal_entity_value(entities, name) {
+            Some(v) => if replacement_has_markup_lt(v, entities, depth + 1) {
+              return true
+            }
+            None => ()
+          }
+        }
+        i = j
+      }
+    }
+    i = i + 1
+  }
+  false
+}
+
+///|
 fn append_text_node(out : Array[Node], buf : Array[Char]) -> Unit {
   if buf.length() > 0 {
     out.push(EText(@util.from_chars(buf)))
@@ -1850,70 +2242,88 @@ fn decode_text_nodes(
         }
       } else {
         let name = @util.from_chars(name_buf)
-        match internal_entity_value(p.entities, name) {
-          Some(value) => {
-            if p.entity_depth >= 8 {
-              return Err("内部实体 '" + name + "' 替换嵌套超过 8 层")
+        if is_predefined_ref(name) {
+          // `&lt;` / `&#60;` 直接给字符，不进「一般实体作为标记重解析」分支。
+          match decode_numeric_or_predefined(name) {
+            Ok(v) => for ch in @util.to_chars(v) {
+              buf.push(ch)
             }
-            append_text_node(out, buf)
-            buf = []
-            let fragment = "<moonread-fragment>" +
-              value +
-              "</moonread-fragment>"
-            let sub = XP::{
-              src: @util.to_chars(fragment),
-              pos: 0,
-              depth: p.depth,
-              opts: p.opts,
-              entities: p.entities,
-              param_entities: p.param_entities,
-              attdecls: p.attdecls,
-              entity_depth: p.entity_depth + 1,
-            }
-            let el = match parse_element(sub, ns) {
-              Ok(__try_v_9) => __try_v_9
-              Err(__try_e_9) =>
-                return Err(
-                  "内部实体 '" +
-                  name +
-                  "' 替换文本解析失败：" +
-                  __try_e_9,
-                )
-            }
-            skip_ws(sub)
-            if sub.pos != sub.src.length() {
-              return Err(
-                "内部实体 '" + name + "' 替换文本含多余内容",
-              )
-            }
-            for node in el.children {
-              out.push(node)
-            }
+            Err(e) => return Err(e)
           }
-          None =>
-            match resolve_entity(name, p.opts, p.entities, 0) {
-              Ok(Some(s)) =>
-                for ch in @util.to_chars(s) {
-                  buf.push(ch)
-                }
-              Ok(None) =>
-                if p.opts.lenient {
-                  buf.push('&')
-                  for ch in name_buf {
+        } else {
+          match internal_entity_value(p.entities, name) {
+            Some(raw) => {
+              if p.entity_depth >= 8 {
+                return Err("内部实体 '" + name + "' 替换嵌套超过 8 层")
+              }
+              let value = match expand_replacement(
+                raw,
+                p.entities,
+                p.entity_depth + 1,
+              ) {
+                Ok(v) => v
+                Err(e) => return Err(e)
+              }
+              append_text_node(out, buf)
+              buf = []
+              // 替换文本里的数字字符引用已经变成 '<'，应按标记重新解析；
+              // 由 '&lt;' 来的 '<' 在 expand_replacement 里已转义回文本。
+              let fragment = "<moonread-fragment>" +
+                value +
+                "</moonread-fragment>"
+              let sub = XP::{
+                src: @util.to_chars(fragment),
+                pos: 0,
+                depth: p.depth,
+                opts: p.opts,
+                entities: p.entities,
+                param_entities: p.param_entities,
+                attdecls: p.attdecls,
+                entity_depth: p.entity_depth + 1,
+              }
+              let el = match parse_element(sub, ns) {
+                Ok(__try_v_9) => __try_v_9
+                Err(__try_e_9) =>
+                  return Err(
+                    "内部实体 '" +
+                    name +
+                    "' 替换文本解析失败：" +
+                    __try_e_9,
+                  )
+              }
+              skip_ws(sub)
+              if sub.pos != sub.src.length() {
+                return Err("内部实体 '" + name + "' 替换文本含多余内容")
+              }
+              for node in el.children {
+                out.push(node)
+              }
+            }
+            None =>
+              match resolve_entity(name, p.opts, p.entities, 0, false) {
+                Ok(Some(s)) =>
+                  for ch in @util.to_chars(s) {
                     buf.push(ch)
                   }
-                  buf.push(';')
-                } else {
-                  return Err(
-                    "第 " +
-                    i.to_string() +
-                    " 个字符处：未声明的实体 '&" +
-                    name +
-                    ";'",
-                  )
-                }
-              Err(e) => return Err(e)
-            }
+                Ok(None) =>
+                  if p.opts.lenient {
+                    buf.push('&')
+                    for ch in name_buf {
+                      buf.push(ch)
+                    }
+                    buf.push(';')
+                  } else {
+                    return Err(
+                      "第 " +
+                      i.to_string() +
+                      " 个字符处：未声明的实体 '&" +
+                      name +
+                      ";'",
+                    )
+                  }
+                Err(e) => return Err(e)
+              }
+          }
         }
         i = j + 1
       }
@@ -1942,7 +2352,13 @@ fn decode_entities_in(
   let mut i = 0
   while i < n {
     if cs[i] != '&' {
-      out.push(cs[i])
+      // XML 1.0 §3.3.3：属性值与实体替换文本里的字面 TAB/LF 都要折成空格；
+      // 字符引用给出来的 TAB/LF 则原样保留。归一化放在每个展开层做一遍。
+      if in_attr && (cs[i] == '\n' || cs[i] == '\t' || cs[i] == '\r') {
+        out.push(' ')
+      } else {
+        out.push(cs[i])
+      }
       i = i + 1
     } else {
       let mut j = i + 1
@@ -1971,21 +2387,24 @@ fn decode_entities_in(
         }
       } else {
         let name = @util.from_chars(buf)
-        match resolve_entity(name, opts, entities, depth) {
+        match resolve_entity(name, opts, entities, depth, in_attr) {
           Ok(Some(s)) => {
-            // WFC「No < in Attribute Values」：属性值里通过**实体**间接引入
-            // '<' 是非法的；但字面 `&lt;` / `&#60;` 字符引用是合法的，
-            // 它们的替换文本本来就是一个 '<' 字符。二者必须区分。
+            // WFC「No < in Attribute Values」（XML 1.0 §3.3.3）：
+            // 字面 '<'、数字字符引用、以及替换文本里会产生标记的一般实体都不行；
+            // 预定义实体 `&lt;` 给出的是纯字符，Expat 也接受（X1）。
             let is_char_ref = @util.starts_with(name, "#")
             let is_predefined = name == "lt" ||
               name == "gt" ||
               name == "amp" ||
               name == "quot" ||
               name == "apos"
+            let yields_markup_lt = match internal_entity_value(entities, name) {
+              Some(raw) => replacement_has_markup_lt(raw, entities, 0)
+              None => false
+            }
             if in_attr &&
-              !is_char_ref &&
-              !is_predefined &&
-              @util.contains(s, "<") {
+              @util.contains(s, "<") &&
+              (is_char_ref || (!is_predefined && yields_markup_lt)) {
               return Err(
                 "第 " +
                 i.to_string() +
@@ -2029,6 +2448,7 @@ fn resolve_entity(
   opts : ParseOptions,
   entities : Array[(String, String)],
   depth : Int32,
+  in_attr : Bool,
 ) -> Result[String?, String] {
   let cs = @util.to_chars(name)
   if cs.length() == 0 {
@@ -2039,7 +2459,7 @@ fn resolve_entity(
     if ent.0 == name {
       return Ok(
         Some(
-          match decode_entities_in(ent.1, opts, entities, depth + 1, false) {
+          match decode_entities_in(ent.1, opts, entities, depth + 1, in_attr) {
             Ok(v) => v
             Err(e) => return Err(e)
           },
@@ -2140,6 +2560,10 @@ fn is_xml_char(cp : Int32) -> Bool {
 // 标准词汇（dc:title、opf:item、epub:type…）必须核对前缀绑定的 URI；
 // 外来命名空间里恰好同名的入口（如 <x:title xmlns:x="urn:foreign">）
 // 不得被当成标准词汇，否则会把外来文档语义错误地塞进元数据。
+
+///|
+/// OCF 容器文档（META-INF/container.xml）命名空间。
+pub const OCF_NS : String = "urn:oasis:names:tc:opendocument:xmlns:container"
 
 ///|
 /// OPF / package 文档命名空间。

@@ -51,11 +51,10 @@ pub fn parse_container(
   match @xml.parse_document_with(text, opts) {
     Err(e) => Err("container.xml 解析失败：" + e)
     Ok(root) => {
-      if !@xml.tag_is(root, "container") {
+      if !@xml.tag_is(root, "container") || foreign_ns(root, @xml.OCF_NS) {
         return Err(
-          "container.xml 根元素应为 container，实际是 '" +
-          root.tag +
-          "'",
+          "container.xml 根元素应为 OCF container，实际是 '" +
+          root.tag + "'（URI " + @xml.namespace_uri(root) + "）",
         )
       }
       let warnings : Array[String] = []
@@ -108,7 +107,9 @@ pub fn parse_container(
 fn collect_rootfiles(root : @xml.Element) -> Array[@xml.Element] {
   let out : Array[@xml.Element] = []
   for d in @xml.descendants(root) {
-    if @xml.tag_is(d, "rootfile") {
+    // X8：标准词汇按 {URI}local name 认，大小写精确；外来命名空间同名
+    // rootfile 不能冒充 OCF 入口。
+    if @xml.tag_is(d, "rootfile") && !foreign_ns(d, @xml.OCF_NS) {
       out.push(d)
     }
   }
@@ -1408,7 +1409,12 @@ pub fn parse_nav_sections(
   text : String,
 ) -> Result[(Array[NavSection], Array[String]), String] {
   let warnings : Array[String] = []
-  match @xml.parse_document_lenient(text) {
+  let (parsed, strict_diagnostic) = @xml.parse_document_strict_first(text)
+  match strict_diagnostic {
+    Some(e) => push_warning(warnings, "nav 文档未通过严格良构检查，已宽松恢复：" + e)
+    None => ()
+  }
+  match parsed {
     Err(e) => Err("nav 文档解析失败：" + e)
     Ok(root) => {
       let navs : Array[(@xml.Element, Array[String])] = []
@@ -1620,17 +1626,24 @@ pub fn parse_ncx_sections(
   text : String,
 ) -> Result[(Array[NavSection], Array[String]), String] {
   let warnings : Array[String] = []
-  match @xml.parse_document_lenient(text) {
+  let (parsed, strict_diagnostic) = @xml.parse_document_strict_first(text)
+  match strict_diagnostic {
+    Some(e) => push_warning(warnings, "NCX 未通过严格良构检查，已宽松恢复：" + e)
+    None => ()
+  }
+  match parsed {
     Err(e) => Err("NCX 解析失败：" + e)
     Ok(root) => {
-      if !@xml.tag_is(root, "ncx") {
-        return Err("NCX 根元素应为 ncx，实际是 '" + root.tag + "'")
+      if !@xml.tag_is(root, "ncx") || foreign_ns(root, @xml.NCX_NS) {
+        return Err(
+          "NCX 根元素应为 ncx（NCX 命名空间），实际是 '" + root.tag + "'",
+        )
       }
       let sections : Array[NavSection] = []
       // navMap 是必需项；pageList / navList 可选且可重复。
       for name in (["navMap", "pageList", "navList"] : Array[String]) {
         for d in @xml.descendants(root) {
-          if !@xml.tag_is(d, name) {
+          if !@xml.tag_is(d, name) || foreign_ns(d, @xml.NCX_NS) {
             continue
           }
           let label = ncx_list_label(d)

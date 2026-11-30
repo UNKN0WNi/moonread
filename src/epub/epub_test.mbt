@@ -1728,3 +1728,40 @@ test "A9 内容加密与字体混淆分别报告" {
     msg="scheme 合集：" + b.encryption.schemes,
   )
 }
+
+///|
+/// X8：OCF 与 NCX 的标准词汇按展开名识别，根元素换成无关命名空间必须失败。
+test "X8 container 与 NCX 的根命名空间被校验" {
+  let rf =
+    "<rootfiles><rootfile full-path=\"OEBPS/content.opf\" media-type=\"application/oebps-package+xml\"/></rootfiles>"
+  let good_container =
+    "<container xmlns=\"urn:oasis:names:tc:opendocument:xmlns:container\" version=\"1.0\">" +
+    rf +
+    "</container>"
+  let bad_container =
+    "<container xmlns=\"urn:wrong\" version=\"1.0\">" + rf + "</container>"
+  match @epub.parse_container(good_container, false) {
+    Ok(_) => ()
+    Err(e) => assert_true(false, msg=e)
+  }
+  match @epub.parse_container(bad_container, false) {
+    Err(e) => assert_true(@util.contains(e, "container"), msg=e)
+    Ok(_) => assert_true(false, msg="外来容器命名空间不应通过")
+  }
+  let ncx_body =
+    "<navMap><navPoint id=\"n1\" playOrder=\"1\"><navLabel><text>章</text></navLabel><content src=\"ch1.xhtml\"/></navPoint></navMap>"
+  let good_ncx =
+    "<ncx xmlns=\"http://www.daisy.org/z3986/2005/ncx/\" version=\"2005-1\">" +
+    ncx_body +
+    "</ncx>"
+  let bad_ncx =
+    "<ncx xmlns=\"urn:wrong\" version=\"2005-1\">" + ncx_body + "</ncx>"
+  match @epub.parse_ncx_sections("toc.ncx", good_ncx) {
+    Ok(_) => ()
+    Err(e) => assert_true(false, msg=e)
+  }
+  match @epub.parse_ncx_sections("toc.ncx", bad_ncx) {
+    Err(e) => assert_true(@util.contains(e, "NCX"), msg=e)
+    Ok(_) => assert_true(false, msg="外来 NCX 命名空间不应通过")
+  }
+}

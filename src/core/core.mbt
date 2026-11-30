@@ -367,7 +367,13 @@ fn render_at(
     Err(e) => return Err("章节读取失败：" + e)
     Ok(t) => t
   }
-  let raw_doc = match @xml.parse_document_lenient(text) {
+  // X4：合法章节必须走 strict；只有 strict 失败才降级，且降级诊断要可见。
+  let (parsed, strict_diagnostic) = @xml.parse_document_strict_first(text)
+  match strict_diagnostic {
+    Some(e) => warnings.push("章节 XML 未通过严格良构检查，已宽松恢复：" + e)
+    None => ()
+  }
+  let raw_doc = match parsed {
     Err(e) => {
       warnings.push("章节 XML 解析失败，按片段宽松重试：" + e)
       match @xml.parse_fragment(text, @xml.lenient_options()) {

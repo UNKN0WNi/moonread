@@ -10,6 +10,8 @@ pub const DC_NS : String = "http://purl.org/dc/elements/1.1/"
 
 pub const NCX_NS : String = "http://www.daisy.org/z3986/2005/ncx/"
 
+pub const OCF_NS : String = "urn:oasis:names:tc:opendocument:xmlns:container"
+
 pub const OPF_NS : String = "http://www.idpf.org/2007/opf"
 
 pub const OPS_NS : String = "http://www.idpf.org/2007/ops"
@@ -57,6 +59,8 @@ pub fn ns_uri(Element, String) -> String
 pub fn parse_document(String) -> Result[Element, String]
 
 pub fn parse_document_lenient(String) -> Result[Element, String]
+
+pub fn parse_document_strict_first(String) -> (Result[Element, String], String?)
 
 pub fn parse_document_with(String, ParseOptions) -> Result[Element, String]
 
