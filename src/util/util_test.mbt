@@ -219,23 +219,25 @@ test "percent_decode 与 utf8_decode" {
   // B12：字节层解码保留非 UTF-8 源字节，且 `%FF` 与 `%25FF` 不再折叠。
   match @util.percent_decode_bytes("%FF") {
     Ok(bytes) =>
-      assert_true(
-        bytes.length() == 1 && bytes[0] == 0xff,
-        msg="单字节 0xFF",
-      )
+      assert_true(bytes.length() == 1 && bytes[0] == 0xff, msg="单字节 0xFF")
     Err(_) => panic()
   }
   match @util.percent_decode_bytes("%25FF") {
     Ok(bytes) =>
       assert_true(
         bytes.length() == 3 &&
-        bytes[0] == 0x25 && bytes[1] == 0x46 && bytes[2] == 0x46,
+        bytes[0] == 0x25 &&
+        bytes[1] == 0x46 &&
+        bytes[2] == 0x46,
         msg="三字节 %FF",
       )
     Err(_) => panic()
   }
   // `percent_decode` 仍严格校验 UTF-8，保持既有调用方语义。
-  assert_true(res_is_err(@util.percent_decode("%FF")), msg="非法 UTF-8 仍报错")
+  assert_true(
+    res_is_err(@util.percent_decode("%FF")),
+    msg="非法 UTF-8 仍报错",
+  )
   assert_true(res_is_err(@util.percent_decode("%")), msg="截断转义报错")
   assert_true(
     res_is_err(@util.percent_decode("%zz")),

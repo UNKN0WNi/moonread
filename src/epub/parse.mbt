@@ -54,7 +54,10 @@ pub fn parse_container(
       if !@xml.tag_is(root, "container") || foreign_ns(root, @xml.OCF_NS) {
         return Err(
           "container.xml 根元素应为 OCF container，实际是 '" +
-          root.tag + "'（URI " + @xml.namespace_uri(root) + "）",
+          root.tag +
+          "'（URI " +
+          @xml.namespace_uri(root) +
+          "）",
         )
       }
       let warnings : Array[String] = []
@@ -1411,7 +1414,11 @@ pub fn parse_nav_sections(
   let warnings : Array[String] = []
   let (parsed, strict_diagnostic) = @xml.parse_document_strict_first(text)
   match strict_diagnostic {
-    Some(e) => push_warning(warnings, "nav 文档未通过严格良构检查，已宽松恢复：" + e)
+    Some(e) =>
+      push_warning(
+        warnings,
+        "nav 文档未通过严格良构检查，已宽松恢复：" + e,
+      )
     None => ()
   }
   match parsed {
@@ -1628,7 +1635,11 @@ pub fn parse_ncx_sections(
   let warnings : Array[String] = []
   let (parsed, strict_diagnostic) = @xml.parse_document_strict_first(text)
   match strict_diagnostic {
-    Some(e) => push_warning(warnings, "NCX 未通过严格良构检查，已宽松恢复：" + e)
+    Some(e) =>
+      push_warning(
+        warnings,
+        "NCX 未通过严格良构检查，已宽松恢复：" + e,
+      )
     None => ()
   }
   match parsed {
@@ -1636,7 +1647,9 @@ pub fn parse_ncx_sections(
     Ok(root) => {
       if !@xml.tag_is(root, "ncx") || foreign_ns(root, @xml.NCX_NS) {
         return Err(
-          "NCX 根元素应为 ncx（NCX 命名空间），实际是 '" + root.tag + "'",
+          "NCX 根元素应为 ncx（NCX 命名空间），实际是 '" +
+          root.tag +
+          "'",
         )
       }
       let sections : Array[NavSection] = []

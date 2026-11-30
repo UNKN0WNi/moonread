@@ -59,8 +59,10 @@ fn has_nul(bytes : Array[Int32]) -> Bool {
 /// UTF-16 的文本必然含 NUL 字节，不能用 NUL 把它判成二进制。
 fn has_utf16_bom(bytes : Array[Int32]) -> Bool {
   bytes.length() >= 2 &&
-    ((bytes[0] == 0xff && bytes[1] == 0xfe) ||
-      (bytes[0] == 0xfe && bytes[1] == 0xff))
+  (
+    (bytes[0] == 0xff && bytes[1] == 0xfe) ||
+    (bytes[0] == 0xfe && bytes[1] == 0xff)
+  )
 }
 
 ///|
@@ -72,9 +74,9 @@ fn be16(d : FixedArray[Byte], i : Int32) -> Int32 {
 fn be32(d : FixedArray[Byte], i : Int32) -> Int32 {
   // 用位移而非乘法：0xff << 24 会越过 Int32 正数范围，乘法在 debug 下 panic。
   (d[i].to_int() << 24) |
-    (d[i + 1].to_int() << 16) |
-    (d[i + 2].to_int() << 8) |
-    d[i + 3].to_int()
+  (d[i + 1].to_int() << 16) |
+  (d[i + 2].to_int() << 8) |
+  d[i + 3].to_int()
 }
 
 ///|
@@ -118,8 +120,10 @@ fn utf8_flags(d : FixedArray[Byte]) -> Array[Bool] {
   let mut eocd = -1
   let mut i = n - 22
   while i >= floor {
-    if d[i].to_int() == 0x50 && d[i + 1].to_int() == 0x4b &&
-      d[i + 2].to_int() == 0x05 && d[i + 3].to_int() == 0x06 {
+    if d[i].to_int() == 0x50 &&
+      d[i + 1].to_int() == 0x4b &&
+      d[i + 2].to_int() == 0x05 &&
+      d[i + 3].to_int() == 0x06 {
       eocd = i
       break
     }
@@ -140,8 +144,10 @@ fn utf8_flags(d : FixedArray[Byte]) -> Array[Bool] {
   }
   let mut k = 0
   while k < entries && o >= 0 && o + 46 <= n {
-    if d[o].to_int() != 0x50 || d[o + 1].to_int() != 0x4b ||
-      d[o + 2].to_int() != 0x01 || d[o + 3].to_int() != 0x02 {
+    if d[o].to_int() != 0x50 ||
+      d[o + 1].to_int() != 0x4b ||
+      d[o + 2].to_int() != 0x01 ||
+      d[o + 3].to_int() != 0x02 {
       break
     }
     out.push((be16(d, o + 8) & 2048) != 0)
@@ -156,9 +162,14 @@ fn utf8_flags(d : FixedArray[Byte]) -> Array[Bool] {
 /// 中央目录顺序是对的，但不能替代物理顺序（A8）。
 fn mimetype_warning(d : FixedArray[Byte]) -> String? {
   let n = d.length()
-  if n < 30 || d[0].to_int() != 0x50 || d[1].to_int() != 0x4b ||
-    d[2].to_int() != 0x03 || d[3].to_int() != 0x04 {
-    return Some("首个本地 ZIP 头不是文件头，无法确认 mimetype 位置")
+  if n < 30 ||
+    d[0].to_int() != 0x50 ||
+    d[1].to_int() != 0x4b ||
+    d[2].to_int() != 0x03 ||
+    d[3].to_int() != 0x04 {
+    return Some(
+      "首个本地 ZIP 头不是文件头，无法确认 mimetype 位置",
+    )
   }
   let name_len = be16(d, 26)
   if 30 + name_len > n {
@@ -172,10 +183,17 @@ fn mimetype_warning(d : FixedArray[Byte]) -> String? {
   }
   let want = @util.utf8_encode("mimetype")
   if name != want {
-    return Some("第一个本地 ZIP 头是 '" + @util.utf8_decode(name).unwrap_or("?") + "'，不是 mimetype")
+    return Some(
+      "第一个本地 ZIP 头是 '" +
+      @util.utf8_decode(name).unwrap_or("?") +
+      "'，不是 mimetype",
+    )
   }
   if be16(d, 8) != 0 {
-    return Some("mimetype 必须 STORED 存放，实际 compression method=" + be16(d, 8).to_string())
+    return Some(
+      "mimetype 必须 STORED 存放，实际 compression method=" +
+      be16(d, 8).to_string(),
+    )
   }
   None
 }
@@ -248,7 +266,9 @@ pub fn open_archive_from_bytes(
       // 精确字节串：末尾多一个换行也是违规，不能靠 trim 放过。
       for m in r.archive.raw {
         if m.0 == "mimetype" && m.1 != @util.utf8_encode("application/epub+zip") {
-          r.warnings.push("mimetype 内容必须精确为 application/epub+zip（不接受尾部空白）")
+          r.warnings.push(
+            "mimetype 内容必须精确为 application/epub+zip（不接受尾部空白）",
+          )
         }
       }
       Ok(r)

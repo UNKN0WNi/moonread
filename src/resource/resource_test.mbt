@@ -330,7 +330,8 @@ test "B12 内嵌载荷保留源字节" {
     }
     _ => panic()
   }
-  let quoted = match @resource.resolve("OEBPS/ch1.xhtml", "data:image/png,%25FF") {
+  let quoted = match
+    @resource.resolve("OEBPS/ch1.xhtml", "data:image/png,%25FF") {
     Inline(_, payload, is_b64) => {
       assert_true(!is_b64, msg="非 base64")
       payload
@@ -343,8 +344,7 @@ test "B12 内嵌载荷保留源字节" {
   )
   assert_true(ff == "%FF", msg="二进制规范串：" + ff)
   assert_true(quoted == "%25FF", msg="文本规范串：" + quoted)
-  match
-    @resource.resolve("OEBPS/ch1.xhtml", "data:text/plain,%E4%B8%AD%25FF") {
+  match @resource.resolve("OEBPS/ch1.xhtml", "data:text/plain,%E4%B8%AD%25FF") {
     Inline(_, payload, _) =>
       assert_true(payload == "中%25FF", msg="UTF-8 文本：" + payload)
     _ => panic()
@@ -362,9 +362,7 @@ test "B12 base64 百分号编码等价" {
   }
   let plain = match
     @resource.resolve_with(
-      "OEBPS/ch1.xhtml",
-      "data:application/octet-stream;base64,QQ==",
-      policy,
+      "OEBPS/ch1.xhtml", "data:application/octet-stream;base64,QQ==", policy,
     ) {
     Inline(_, payload, is_b64) => {
       assert_true(is_b64, msg="base64 标记")
@@ -374,9 +372,7 @@ test "B12 base64 百分号编码等价" {
   }
   let quoted = match
     @resource.resolve_with(
-      "OEBPS/ch1.xhtml",
-      "data:application/octet-stream;base64,QQ%3D%3D",
-      policy,
+      "OEBPS/ch1.xhtml", "data:application/octet-stream;base64,QQ%3D%3D", policy,
     ) {
     Inline(_, payload, is_b64) => {
       assert_true(is_b64, msg="base64 标记")

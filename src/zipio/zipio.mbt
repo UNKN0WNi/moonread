@@ -48,12 +48,7 @@ pub fn text_entry_bytes(
   content : String,
   bytes : Array[Int32],
 ) -> DecodedEntry {
-  DecodedEntry::{
-    name,
-    byte_len: bytes.length(),
-    text: Some(content),
-    bytes,
-  }
+  DecodedEntry::{ name, byte_len: bytes.length(), text: Some(content), bytes, }
 }
 
 ///|

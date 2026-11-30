@@ -1374,8 +1374,7 @@ test "B14 未声明 XHTML DTD 时仍按未定义实体处理" {
 /// X1：预定义实体经一般实体间接引用，展开出来的是**字符**，不能当标记重解析。
 /// 与 Expat 对照：`<!ENTITY compare "&lt;">` 在正文和属性里都得到 `1 < 2`。
 test "X1 间接引用预定义实体给出字符而不是标记" {
-  let src =
-    "<!DOCTYPE x [<!ENTITY compare \"&lt;\">]><x><p a=\"1 &compare; 2\">1 &compare; 2</p></x>"
+  let src = "<!DOCTYPE x [<!ENTITY compare \"&lt;\">]><x><p a=\"1 &compare; 2\">1 &compare; 2</p></x>"
   match @xml.parse_document_with(src, @xml.strict_options()) {
     Err(e) => assert_true(false, msg="X1 不应拒绝：" + e)
     Ok(root) => {
@@ -1394,19 +1393,18 @@ test "X1 间接引用预定义实体给出字符而不是标记" {
 ///|
 /// X1 的反例：替换文本里的数字字符引用会产生真正的 '<'，Attr 里非法。
 test "X1 属性经一般实体间接引入数字引用仍被拒绝" {
-  let src =
-    "<!DOCTYPE x [<!ENTITY cmp \"&#60;\">]><x a=\"1 &cmp; 2\"/>"
+  let src = "<!DOCTYPE x [<!ENTITY cmp \"&#60;\">]><x a=\"1 &cmp; 2\"/>"
   match @xml.parse_document_with(src, @xml.strict_options()) {
     Err(e) => assert_true(@util.contains(e, "WFC"), msg=e)
-    Ok(_) => assert_true(false, msg="数字引用产生的 '<' 不得进属性值")
+    Ok(_) =>
+      assert_true(false, msg="数字引用产生的 '<' 不得进属性值")
   }
 }
 
 ///|
 /// X5：内部实体替换文本里的数字引用先变成字符，再按标记解析。
 test "X5 实体值里的数字引用生成真正的元素" {
-  let src =
-    "<!DOCTYPE x [<!ENTITY b \"&#60;strong&#62;Bold&#60;/strong&#62;\">]><x>&b;</x>"
+  let src = "<!DOCTYPE x [<!ENTITY b \"&#60;strong&#62;Bold&#60;/strong&#62;\">]><x>&b;</x>"
   match @xml.parse_document_with(src, @xml.strict_options()) {
     Err(e) => assert_true(false, msg="X5 不应拒绝：" + e)
     Ok(root) => {
@@ -1424,10 +1422,11 @@ test "X6 实体替换文本里的字面换行按属性规则归一" {
   let src = "<!DOCTYPE x [<!ENTITY nl \"one\ntwo\">]><x a=\"&nl;\"/>"
   match @xml.parse_document_with(src, @xml.strict_options()) {
     Err(e) => assert_true(false, msg="X6 不应拒绝：" + e)
-    Ok(root) => match @xml.get_attr(root, "a") {
-      Some(v) => assert_true(v == "one two", msg="属性值：" + v)
-      None => assert_true(false, msg="属性丢了")
-    }
+    Ok(root) =>
+      match @xml.get_attr(root, "a") {
+        Some(v) => assert_true(v == "one two", msg="属性值：" + v)
+        None => assert_true(false, msg="属性丢了")
+      }
   }
 }
 
@@ -1435,8 +1434,7 @@ test "X6 实体替换文本里的字面换行按属性规则归一" {
 /// B14：声明了 XHTML DTD 时词表里的 `lt` 也是预定义实体，
 /// 不能因为词表把它当成一般实体就按标记重解析。
 test "B14 XHTML DTD 下的 &lt; 只给字符" {
-  let src =
-    "<!DOCTYPE html PUBLIC \"-//W3C//DTD XHTML 1.1//EN\" \"http://www.w3.org/TR/xhtml11/DTD/xhtml11.dtd\"><html><body><p>1 &lt; 2</p></body></html>"
+  let src = "<!DOCTYPE html PUBLIC \"-//W3C//DTD XHTML 1.1//EN\" \"http://www.w3.org/TR/xhtml11/DTD/xhtml11.dtd\"><html><body><p>1 &lt; 2</p></body></html>"
   match @xml.parse_document_with(src, @xml.strict_options()) {
     Err(e) => assert_true(false, msg="B14 不应拒绝：" + e)
     Ok(root) => {
@@ -1456,13 +1454,20 @@ test "B14 XHTML DTD 下的 &lt; 只给字符" {
 /// X7：XMLDecl 有严格产生式。`<?xml?>` 这类写法 EPUBCheck 报 FATAL，
 /// strict 模式不能因为「跳过到 ?>」就算通过。
 test "X7 缺 version 的 XML 声明被 strict 拒绝" {
-  for src in ["<?xml?><x/>", "<?xml encoding=\"utf-8\"?><x/>", "<?xml version=\"2.0\"?><x/>"] {
+  for
+    src in [
+      "<?xml?><x/>", "<?xml encoding=\"utf-8\"?><x/>", "<?xml version=\"2.0\"?><x/>",
+    ] {
     match @xml.parse_document_with(src, @xml.strict_options()) {
       Err(e) => assert_true(@util.contains(e, "version"), msg=e)
       Ok(_) => assert_true(false, msg="不应接受：" + src)
     }
   }
-  match @xml.parse_document_with("<?xml version=\"1.0\"?><x/>", @xml.strict_options()) {
+  match
+    @xml.parse_document_with(
+      "<?xml version=\"1.0\"?><x/>",
+      @xml.strict_options(),
+    ) {
     Ok(_) => ()
     Err(e) => assert_true(false, msg=e)
   }
@@ -1499,8 +1504,7 @@ test "X4 strict 成功无诊断，宽松恢复带回原诊断" {
   // 缺 version 的 XML 声明：strict 拒，lenient 收，诊断必须带回。
   let dirty = "<?xml?><x><p>ok</p></x>"
   match @xml.parse_document_strict_first(dirty) {
-    (Ok(_), Some(e)) =>
-      assert_true(@util.contains(e, "version"), msg=e)
+    (Ok(_), Some(e)) => assert_true(@util.contains(e, "version"), msg=e)
     _ => assert_true(false, msg="应宽松恢复并保留诊断")
   }
 }

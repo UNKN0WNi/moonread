@@ -236,7 +236,7 @@ pub fn parse_document_with(
   for pi in epilog_pis {
     kids.push(EPi(pi.0, pi.1))
   }
-  Ok(Element::{ tag: root.tag, attrs: root.attrs, children: kids, ns: root.ns })
+  Ok(Element::{ tag: root.tag, attrs: root.attrs, children: kids, ns: root.ns, })
 }
 
 ///|
@@ -449,9 +449,7 @@ fn validate_xml_decl(p : XP, body : String) -> Result[Unit, String] {
     if i == name_start {
       return Err("XML 声明里的伪属性名不合法")
     }
-    let name = @util.from_chars(
-      @util.slice_chars(cs, name_start, i),
-    )
+    let name = @util.from_chars(@util.slice_chars(cs, name_start, i))
     while i < n && @util.is_xml_space(cs[i]) {
       i = i + 1
     }
@@ -475,12 +473,11 @@ fn validate_xml_decl(p : XP, body : String) -> Result[Unit, String] {
       return Err("XML 声明的伪属性 '" + name + "' 引号未闭合")
     }
     names.push(name)
-    values.push(
-      @util.from_chars(@util.slice_chars(cs, value_start, i)),
-    )
+    values.push(@util.from_chars(@util.slice_chars(cs, value_start, i)))
     i = i + 1
   }
-  if names.length() == 0 || names[0] != "version" ||
+  if names.length() == 0 ||
+    names[0] != "version" ||
     (values[0] != "1.0" && values[0] != "1.1") {
     return Err("XML 声明必须以 version=\"1.0\" 开头")
   }
@@ -488,8 +485,7 @@ fn validate_xml_decl(p : XP, body : String) -> Result[Unit, String] {
     return Err("XML 声明第二个伪属性只能是 encoding")
   }
   if names.length() >= 3 &&
-    (names[2] != "standalone" ||
-      (values[2] != "yes" && values[2] != "no")) {
+    (names[2] != "standalone" || (values[2] != "yes" && values[2] != "no")) {
     return Err("XML 声明的 standalone 只能是 yes 或 no")
   }
   if names.length() > 3 {
@@ -1309,6 +1305,7 @@ fn is_name_char(c : Char) -> Bool {
 }
 
 ///|
+
 ///|
 /// XML Namespaces 1.0 §3：QName ::= PrefixedName | UnprefixedName，
 /// 前缀与局部名各自是 NCName——不能用 ':' 开头，局部名也不能以数字开头。
@@ -1354,6 +1351,7 @@ fn check_qname(p : XP, name : String) -> Result[Unit, String] {
   Ok(())
 }
 
+///|
 /// `ns` 为祖先作用域内已生效的 xmlns 绑定；本元素声明的 xmlns 会覆盖同名前缀。
 fn parse_element(
   p : XP,
@@ -2007,11 +2005,11 @@ fn internal_entity_value(
 /// XHTML DTD 词表也含 `lt`/`amp` 等同名项，必须优先按预定义处理（B14）。
 fn is_predefined_ref(name : String) -> Bool {
   name == "lt" ||
-    name == "gt" ||
-    name == "amp" ||
-    name == "quot" ||
-    name == "apos" ||
-    @util.starts_with(name, "#")
+  name == "gt" ||
+  name == "amp" ||
+  name == "quot" ||
+  name == "apos" ||
+  @util.starts_with(name, "#")
 }
 
 ///|
@@ -2060,9 +2058,10 @@ fn expand_replacement(
       // 字符引用在替换文本里先解成字符，再按标记解析：`&#60;strong&#62;`
       // 因此能生成真正的 strong 元素（X5，与 Expat 一致）。
       match decode_numeric(name) {
-        Ok(s) => for ch in @util.to_chars(s) {
-          out.push(ch)
-        }
+        Ok(s) =>
+          for ch in @util.to_chars(s) {
+            out.push(ch)
+          }
         Err(e) => return Err(e)
       }
     } else if is_predefined_ref(name) {
@@ -2077,9 +2076,10 @@ fn expand_replacement(
         Some(v) =>
           match expand_replacement(v, entities, depth + 1) {
             // 递归结果已经按来源做过转义，这里原样接上。
-            Ok(s) => for ch in @util.to_chars(s) {
-              out.push(ch)
-            }
+            Ok(s) =>
+              for ch in @util.to_chars(s) {
+                out.push(ch)
+              }
             Err(e) => return Err(e)
           }
         None => {
@@ -2170,16 +2170,15 @@ fn replacement_has_markup_lt(
         let name = @util.from_chars(name_buf)
         if @util.starts_with(name, "#") {
           match decode_numeric(name) {
-            Ok(s) => if @util.contains(s, "<") {
-              return true
-            }
+            Ok(s) => if @util.contains(s, "<") { return true }
             Err(_) => ()
           }
         } else if !is_predefined_ref(name) {
           match internal_entity_value(entities, name) {
-            Some(v) => if replacement_has_markup_lt(v, entities, depth + 1) {
-              return true
-            }
+            Some(v) =>
+              if replacement_has_markup_lt(v, entities, depth + 1) {
+                return true
+              }
             None => ()
           }
         }
@@ -2245,22 +2244,22 @@ fn decode_text_nodes(
         if is_predefined_ref(name) {
           // `&lt;` / `&#60;` 直接给字符，不进「一般实体作为标记重解析」分支。
           match decode_numeric_or_predefined(name) {
-            Ok(v) => for ch in @util.to_chars(v) {
-              buf.push(ch)
-            }
+            Ok(v) =>
+              for ch in @util.to_chars(v) {
+                buf.push(ch)
+              }
             Err(e) => return Err(e)
           }
         } else {
           match internal_entity_value(p.entities, name) {
             Some(raw) => {
               if p.entity_depth >= 8 {
-                return Err("内部实体 '" + name + "' 替换嵌套超过 8 层")
+                return Err(
+                  "内部实体 '" + name + "' 替换嵌套超过 8 层",
+                )
               }
-              let value = match expand_replacement(
-                raw,
-                p.entities,
-                p.entity_depth + 1,
-              ) {
+              let value = match
+                expand_replacement(raw, p.entities, p.entity_depth + 1) {
                 Ok(v) => v
                 Err(e) => return Err(e)
               }
@@ -2293,7 +2292,9 @@ fn decode_text_nodes(
               }
               skip_ws(sub)
               if sub.pos != sub.src.length() {
-                return Err("内部实体 '" + name + "' 替换文本含多余内容")
+                return Err(
+                  "内部实体 '" + name + "' 替换文本含多余内容",
+                )
               }
               for node in el.children {
                 out.push(node)

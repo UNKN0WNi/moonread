@@ -370,7 +370,10 @@ fn render_at(
   // X4：合法章节必须走 strict；只有 strict 失败才降级，且降级诊断要可见。
   let (parsed, strict_diagnostic) = @xml.parse_document_strict_first(text)
   match strict_diagnostic {
-    Some(e) => warnings.push("章节 XML 未通过严格良构检查，已宽松恢复：" + e)
+    Some(e) =>
+      warnings.push(
+        "章节 XML 未通过严格良构检查，已宽松恢复：" + e,
+      )
     None => ()
   }
   let raw_doc = match parsed {

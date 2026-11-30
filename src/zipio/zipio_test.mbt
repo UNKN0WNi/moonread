@@ -155,7 +155,8 @@ test "N1 文本条目保留原始字节，预算也按原字节计" {
         }
       }
       match @container.read(r.archive, "OEBPS/book.opf") {
-        Ok(t) => assert_true(@util.contains(t, "package"), msg="文本通道仍可读")
+        Ok(t) =>
+          assert_true(@util.contains(t, "package"), msg="文本通道仍可读")
         Err(e) => assert_true(false, msg=e)
       }
       assert_eq(r.total_bytes, 20 + payload.length())
@@ -183,7 +184,11 @@ test "A3 长版权注释、前导空行与非文本后缀仍进文本通道" {
         Err(e) => assert_true(false, msg=e)
       }
       match @container.read(r.archive, "OEBPS/c.jpg") {
-        Ok(t) => assert_true(@util.contains(t, "xhtml"), msg="后缀不再决定角色")
+        Ok(t) =>
+          assert_true(
+            @util.contains(t, "xhtml"),
+            msg="后缀不再决定角色",
+          )
         Err(e) => assert_true(false, msg=e)
       }
     }
@@ -193,9 +198,7 @@ test "A3 长版权注释、前导空行与非文本后缀仍进文本通道" {
 ///|
 /// A8：mimetype 内容必须精确，尾部换行不能被 trim 放过。
 test "A8 mimetype 尾部多一个换行被报告" {
-  let z = make_zip([
-    ("mimetype", @fzip.str_to_u8("application/epub+zip\n")),
-  ])
+  let z = make_zip([("mimetype", @fzip.str_to_u8("application/epub+zip\n"))])
   match @zipio.open_archive_from_bytes("a8.epub", z, 1048576) {
     Err(e) => assert_true(false, msg=e)
     Ok(r) => {
