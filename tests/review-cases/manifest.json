@@ -3,7 +3,7 @@
   "version": 1,
   "license": "见各条 license 字段",
   "source": "审查方随 MoonRead_EPUB_Audit_v1 提供的 30 本最小复核样本",
-  "note": "期望值是修复后（2026-12-01）用 tools/probe 采集的**回归基线**，同时逐本核对了复核报告里声明的预期行为（rootfileencoded 能打开、escaped-attr 正文可读、vector 至少一页、mixed 含列表与表格、epub2guide 保留片段、pageextra 有 page-list）。采集方式：moon run --target native tools/probe tests/review-cases",
+  "note": "期望值是修复后（2026-11-30）用 tools/probe 采集的**回归基线**，同时逐本核对了复核报告里声明的预期行为（rootfileencoded 能打开、escaped-attr 正文可读、vector 至少一页、mixed 含列表与表格、epub2guide 保留片段、pageextra 有 page-list）。采集方式：moon run --target native tools/probe tests/review-cases",
   "books": [
     {
       "file": "books/attdefault.epub",
