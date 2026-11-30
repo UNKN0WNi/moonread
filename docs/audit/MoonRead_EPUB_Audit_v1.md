@@ -148,7 +148,8 @@
 | 5 规则、进度、性能 | R11、U5、U6 | 规则目标跟随节点；删除最大编号不复用；同章翻页不再整章分页（`pagination_stats`） |
 
 测试规模从 166 项增加到 252 项，四端（native / js / wasm / wasm-gc）全绿，
-`moon check --deny-warn` 零警告，29 本 EPUB 内核对账全部通过。
+`moon check --deny-warn` 零警告。语料从 29 本增加到 59 本（2 本公版 + 27 本自建
++ 附件 30 本复核样本），逐本 manifest 与内核对账全部通过（59/59）。
 
 性能（同一台机器，release，2 章 × 每章 N 字符，整条 CLI 中位数）：
 
@@ -181,10 +182,12 @@
 - **EPUBCheck 未在本机执行**：环境里没有 Java，下载 JDK 与检查器的网络速率不足
   （约 25 KB/s）。为此把「期望」写进数据而不是写进报告——`tests/fixtures/manifest.json`
   每本样书都带 `check.expect`（16 本 `valid` 必须 0 错误、11 本 `invalid` 声明理由），
-  `tools/epubcheck.py` 找不到检查器时打印 SKIP 并以非零退出（`--require`），
+  `tools/epubcheck.py` 找不到检查器时打印 SKIP 并退出 0，加 `--require` 则退出 1，
   绝不假装通过。这一项需要在有 Java 的机器上跑一次并回填 `check.codes`。
 - 未重跑 SMT 证明；未跑完整 W3C Reading Systems 测试套件。
-- 附件里 30 本独立样书只用于本轮修复期的探针验证，未纳入仓库的 CI 语料。
+- 附件里 30 本独立样书已收进 `tests/review-cases/`（`books/` 原书、
+  `observed/` 为 fe511a7 的原始输出、`manifest.json` 为本轮的预期），
+  并已加入 `corpus_check.py` 默认语料与 `scripts/ci.sh`，CI 每次都会逐本对账。
 
 **应由项目决定的范围**：HTML 工具最终是保留内容结构的阅读导出，还是明确有损的纯文本摘录。无声明封面时是否给书架选一张推测缩略图。哪些可选导航类型由内核公开。仓库已有的明确非目标如 DRM 解密、真实 CSS 像素布局、脚本执行与 OPF collection，没有计为发布阻断项。本轮未运行完整 W3C Reading Systems 测试套件，未重跑 SMT 证明。清单只覆盖本次能指出源码或复现结果的问题。本次也核验了一个带 ZIP64 EOCD/Locator 的小型对照书，能正常打开。
 
