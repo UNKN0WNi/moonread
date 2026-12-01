@@ -412,3 +412,93 @@ test "T3 有序列表序号被复制时不变式失败" {
     msg="序号 7、7 必须失败",
   )
 }
+
+///|
+/// R01：隐藏兄弟仍占 DOM 序号，可见段落的测量路径必须是 p[1]。
+test "R01 隐藏兄弟不改写后续段落的 DOM 路径" {
+  let blocks = measure_doc(
+    "<html><body><p hidden=\"hidden\">藏起来</p><p id=\"target\">可见段落</p></body></html>",
+  )
+  assert_true(blocks.length() == 1, msg="隐藏段不产生块")
+  assert_true(
+    @util.contains(blocks[0].path, "p[1]"),
+    msg="路径应与 DOM 一致：" + blocks[0].path,
+  )
+}
+
+///|
+/// R02：规则 Hide 写出的 display:none 与 hidden 同义；同一样式里最后
+/// 一条 display 声明生效；入口容器自身隐藏时整章没有可见块。
+test "R02 隐藏策略统一" {
+  let hidden = @xml.parse_document(
+    "<html><body style=\"display:block;display:none\"><p>正文</p></body></html>",
+  )
+  let shown = @xml.parse_document(
+    "<html><body style=\"display:none;display:block\"><p>正文</p></body></html>",
+  )
+  match (hidden, shown) {
+    (Ok(h), Ok(s)) => {
+      assert_true(
+        @render.is_hidden_element(@xml.find_descendant(h, "body").unwrap()),
+        msg="最后的 display:none 生效",
+      )
+      assert_true(
+        !@render.is_hidden_element(@xml.find_descendant(s, "body").unwrap()),
+        msg="最后的 display:block 生效",
+      )
+    }
+    _ => panic()
+  }
+  let blocks = measure_doc(
+    "<html><body hidden=\"hidden\"><p>正文</p></body></html>",
+  )
+  assert_true(blocks.length() == 0, msg="body 自身隐藏时没有可见块")
+}
+
+///|
+/// R6：缩进/紧凑的块边界统一；真的删除正文仍必须失败。
+test "R6 缩进不误报，删段仍失败" {
+  let src = @util.join_nl([
+    "<?xml version=\"1.0\"?>", "<html><body>", "  <p>First</p>", "  <p>Middle</p>",
+    "  <p>Last</p>", "</body></html>",
+  ])
+  let doc = match @xml.parse_document(src) {
+    Err(_) => panic()
+    Ok(d) => d
+  }
+  let blocks = measure_doc(src)
+  assert_true(
+    @render.invariant_visible_text_preserved(doc, blocks),
+    msg="缩进不应造成误报",
+  )
+  let cut = [blocks[0], blocks[2]]
+  assert_true(
+    !@render.invariant_visible_text_preserved(doc, cut),
+    msg="删掉中段必须失败",
+  )
+}
+
+///|
+/// R7/R8/R9：嵌套列表按文档顺序编号；start=-1 与 li 内多段都保真。
+test "R7/R8/R9 列表序号与块边界" {
+  let src = "<html><body><ol start=\"-1\"><li>甲<ol><li>子</li></ol><p>续</p></li><li>乙</li></ol></body></html>"
+  let doc = match @xml.parse_document(src) {
+    Err(_) => panic()
+    Ok(d) => d
+  }
+  let blocks = measure_doc(src)
+  assert_true(
+    @render.invariant_visible_text_preserved(doc, blocks),
+    msg="负序号、嵌套与续段都应保真",
+  )
+  let mut first_text = ""
+  for b in blocks {
+    if @util.contains(b.path, "li[0]") && @util.contains(b.block.text, "甲") {
+      first_text = b.block.text
+    }
+  }
+  assert_true(
+    first_text == "甲",
+    msg="两段不能压成 FirstSecond：" + first_text,
+  )
+}

@@ -84,6 +84,9 @@ pub(all) struct DcRecord {
 #derive(Debug, Eq)
 pub(all) struct MetaRecord {
   property : String
+  /// `property` 前缀按 `package@prefix` / 命名空间展开后的完整 URL；
+  /// 空串表示没有前缀绑定。词表身份必须按 URI 判定，前缀只是拼写（E02）。
+  property_uri : String
   value : String
   /// EPUB 2 的 `name`；EPUB 3 为空串。
   name : String
@@ -228,9 +231,30 @@ fn canonical_property(property : String) -> String {
 ///|
 pub fn meta_values(m : Metadata, property : String) -> Array[String] {
   let want = canonical_property(property)
+  let want_is_schema = @util.starts_with(want, "schema:")
+  let local_part = if want_is_schema {
+    @util.slice_string(want, 7, @util.to_chars(want).length())
+  } else {
+    ""
+  }
+  let want_uri = "http://schema.org/" + local_part
+  let want_uri_https = "https://schema.org/" + local_part
   let out : Array[String] = []
   for r in m.metas {
-    if canonical_property(r.property) == want && r.refines.length() == 0 {
+    if r.refines.length() != 0 {
+      continue
+    }
+    if want_is_schema && r.property_uri.length() > 0 {
+      // E02：有展开 URL 时只按词表身份判定。把 `sc` 绑到外来 URI 的
+      // 属性不能再靠字面拼写冒充 schema.org 摘要。
+      let u = @util.ascii_lower(r.property_uri)
+      if u != want_uri && u != want_uri_https {
+        continue
+      }
+      out.push(r.value)
+      continue
+    }
+    if canonical_property(r.property) == want {
       out.push(r.value)
     }
   }

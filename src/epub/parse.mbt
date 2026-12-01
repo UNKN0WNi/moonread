@@ -282,6 +282,42 @@ fn resolve_scheme_uri(
 }
 
 ///|
+/// `property` 前缀的完整 URL。`package@prefix` 优先于同名 XML 命名空间；
+/// 没有前缀绑定时返回空串，避免把外来词表按字面拼写误认成 schema.org（E02）。
+fn resolve_property_uri(
+  el : @xml.Element,
+  property : String,
+  vocab_prefixes : Array[(String, String)],
+) -> String {
+  let prop = @util.trim(property)
+  if @util.contains(prop, "://") {
+    return @util.ascii_lower(prop)
+  }
+  match @util.index_of(prop, ":") {
+    None => ""
+    Some(i) => {
+      let prefix = @util.slice_string(prop, 0, i)
+      let local_part = @util.slice_string(
+        prop,
+        i + 1,
+        @util.to_chars(prop).length(),
+      )
+      for kv in vocab_prefixes {
+        if kv.0 == prefix {
+          return @util.ascii_lower(kv.1) + local_part
+        }
+      }
+      let uri = @xml.ns_uri(el, prefix)
+      if uri.length() > 0 {
+        @util.ascii_lower(uri) + local_part
+      } else {
+        ""
+      }
+    }
+  }
+}
+
+///|
 /// 解析 `prefix="a: uri b: uri"`（EPUB 3.3 §7.2 的属性值语法）。
 fn parse_prefix_attr(v : String) -> Array[(String, String)] {
   let out : Array[(String, String)] = []
@@ -304,8 +340,9 @@ fn parse_prefix_attr(v : String) -> Array[(String, String)] {
 ///|
 /// MARC relators 词表的 URI 判定（OPF 3.3 §D.3.10 的 `role` 词汇表）。
 ///
-/// 同时接受 `http://id.loc.gov/vocabulary/`（词表根）与
-/// `http://www.loc.gov/marc/relators`（旧别名），两者在实践中等价。
+/// 只接受**完整的 relators 词表 URL**。`http://id.loc.gov/vocabulary`
+/// 只是词表根，不能把根下的其他词表（如 iso639-2 语言词表）当成 MARC
+/// 角色词表；旧实现按根判断，把语言代码 `eng` 收成了作者角色（E03）。
 fn is_marc_relators_uri(uri : String) -> Bool {
   let u = @util.trim(@util.ascii_lower(uri))
   if u.length() == 0 {
@@ -313,10 +350,10 @@ fn is_marc_relators_uri(uri : String) -> Bool {
   }
   u == "http://id.loc.gov/vocabulary/relators" ||
   u == "http://id.loc.gov/vocabulary/relators/" ||
+  u == "https://id.loc.gov/vocabulary/relators" ||
+  u == "https://id.loc.gov/vocabulary/relators/" ||
   u == "http://www.loc.gov/marc/relators" ||
-  u == "http://www.loc.gov/marc/relators/" ||
-  u == "http://id.loc.gov/vocabulary" ||
-  u == "http://id.loc.gov/vocabulary/"
+  u == "http://www.loc.gov/marc/relators/"
 }
 
 ///|
@@ -337,8 +374,22 @@ fn role_is_marc(r : RefineInfo) -> Bool {
     return true
   }
   let lname = local_scheme_name(r.scheme)
-  @util.ascii_lower(r.scheme) == "marc:relators" ||
-  (@util.ascii_lower(lname) == "relators" && is_marc_relators_uri(r.scheme_uri))
+  // 展开「前缀 URI + 局部名」得到完整 scheme URL 再比较；前缀只绑到
+  // 词表根时也能正确识别 `marc:relators`，同时拒绝词表根下的其他词表。
+  let full = if r.scheme_uri.length() > 0 {
+    if @util.ends_with(r.scheme_uri, "/") {
+      r.scheme_uri + lname
+    } else {
+      r.scheme_uri + "/" + lname
+    }
+  } else {
+    ""
+  }
+  if is_marc_relators_uri(full) {
+    return true
+  }
+  // 无 XML/EPUB 前缀绑定时保留字面别名兼容；有绑定则以 URI 为准。
+  r.scheme_uri.length() == 0 && @util.ascii_lower(r.scheme) == "marc:relators"
 }
 
 ///|
@@ -790,6 +841,7 @@ fn parse_metadata(
       let body = @util.collapse_ws(@xml.text_content(c))
       md.metas.push(MetaRecord::{
         property: prop,
+        property_uri: resolve_property_uri(c, prop, vocab_prefixes),
         value: body,
         name: mname,
         content: @util.trim(@xml.attr_or_empty(c, "content")),
@@ -1000,7 +1052,7 @@ fn ref_to_path(
 ) -> String {
   match r {
     @resource.InArchive(p) => p
-    @resource.Inline(_, _, _) => {
+    @resource.Inline(_, _, _, _) => {
       push_warning(
         warnings,
         label + " 是 data: 内嵌资源，无归档路径",
@@ -1027,7 +1079,7 @@ fn location_of(r : @resource.ResourceRef) -> String {
   match r {
     @resource.InArchive(_) => "archive"
     @resource.Remote(_, _, _) => "remote"
-    @resource.Inline(_, _, _) => "inline"
+    @resource.Inline(_, _, _, _) => "inline"
     @resource.Invalid(_) => "invalid"
   }
 }
@@ -1407,9 +1459,13 @@ fn epub_type_tokens(
   prefixes : Array[String],
 ) -> Array[String] {
   let out : Array[String] = []
+  // E04：链接自身可以重新声明 `xmlns:epub`（或别名前缀）。必须按**该节点
+  // 作用域**展开，而不是沿用 nav 根节点收集的前缀表，否则 landmarks 的
+  // `epub:type="bodymatter"` 会在链接上丢失。
+  let active = with_ops_prefixes(el, prefixes)
   for kv in el.attrs {
     let p = @xml.prefix_of(kv.0)
-    if p.length() == 0 || !array_has(prefixes, p) {
+    if p.length() == 0 || !array_has(active, p) {
       continue
     }
     if @util.ascii_lower(@xml.local_name(kv.0)) != "type" {
@@ -1489,6 +1545,8 @@ pub fn parse_nav_sections(
       // XHTML 允许 `<base href="Text/"/>`：相对引用要按**文档有效基址**
       // 解析，否则 `appendix.xhtml` 会被算到 nav 所在目录（B2）。
       let nav_base = effective_base(root, nav_doc_path)
+      // E05：根元素语言沿 nav -> li -> a/span 继承，labels 才不会丢语言。
+      let nav_lang = inherit_lang(root, "")
       let sections : Array[NavSection] = []
       for (n, prefixes) in navs {
         let points = match find_first_list(n) {
@@ -1498,7 +1556,8 @@ pub fn parse_nav_sections(
             )
             []
           }
-          Some(list) => parse_nav_list(nav_base, prefixes, list, warnings)
+          Some(list) =>
+            parse_nav_list(nav_base, prefixes, list, nav_lang, warnings)
         }
         let label = nav_label(n)
         let tokens = epub_type_tokens(n, prefixes)
@@ -1610,6 +1669,7 @@ fn parse_nav_list(
   base : EffectiveBase,
   prefixes : Array[String],
   list : @xml.Element,
+  parent_lang : String,
   warnings : Array[String],
 ) -> Array[NavPoint] {
   let out : Array[NavPoint] = []
@@ -1620,6 +1680,8 @@ fn parse_nav_list(
     // HTML hidden 是布尔属性：出现即为真，包括 `hidden` / `hidden=""` /
     // `hidden="hidden"`。EPUB 3.3 允许用它把仅供机器处理的分支藏起来。
     let is_hidden = @xml.get_attr(li, "hidden") != None
+    // E05：`xml:lang` 经 li -> a/span -> 子列表逐级继承。
+    let lang = inherit_lang(li, parent_lang)
     // 内容模型：li 的首个子元素是 (span|a)[exactly 1]，之后可选一个 ol。
     // span 是分组标题（无 href），不能像旧实现那样丢掉它的文字。
     let mut point : NavPoint? = None
@@ -1644,17 +1706,15 @@ fn parse_nav_list(
         // landmarks 的用途写在链接自身的 epub:type 上；导航区的 epub:type
         // 表示列表类型，两者不能混为一谈（B4）。
         let purpose = space_join(epub_type_tokens(child, prefixes))
-        let lang = match lang_attr(child) {
-          Some(v) => v
-          None => ""
-        }
+        // E05：`xml:lang` 逐级继承，较近的声明（含显式空串重置）覆盖上层。
+        let item_lang = inherit_lang(child, lang)
         point = Some(NavPoint::{
           label,
           path,
           fragment: @resource.fragment(href),
           children: [],
           purpose,
-          labels: [LocalizedLabel::{ text: label, lang, }],
+          labels: [LocalizedLabel::{ text: label, lang: item_lang, }],
           is_group: false,
           hidden: is_hidden,
           href,
@@ -1662,17 +1722,15 @@ fn parse_nav_list(
       } else if @xml.tag_is(child, "span") {
         // span 分组标题：文字保留为 label，path 为空，is_group 标记供 UI 区分。
         let text = @xml.label_text(child)
-        let lang = match lang_attr(child) {
-          Some(v) => v
-          None => ""
-        }
+        // E05：`xml:lang` 逐级继承，较近的声明（含显式空串重置）覆盖上层。
+        let item_lang = inherit_lang(child, lang)
         point = Some(NavPoint::{
           label: text,
           path: "",
           fragment: "",
           children: [],
           purpose: "",
-          labels: [LocalizedLabel::{ text, lang, }],
+          labels: [LocalizedLabel::{ text, lang: item_lang, }],
           is_group: true,
           hidden: is_hidden,
           href: "",
@@ -1682,7 +1740,7 @@ fn parse_nav_list(
     let sub = find_first_list(li)
     match (point, sub) {
       (Some(p), Some(list2)) => {
-        let kids = parse_nav_list(base, prefixes, list2, warnings)
+        let kids = parse_nav_list(base, prefixes, list2, lang, warnings)
         out.push(NavPoint::{
           label: p.label,
           path: p.path,
@@ -1698,7 +1756,7 @@ fn parse_nav_list(
       (Some(p), None) => out.push(p)
       (None, Some(list2)) =>
         // 没有首元素（脏数据）但有子列表：把子项提升到当前层级。
-        for k in parse_nav_list(base, prefixes, list2, warnings) {
+        for k in parse_nav_list(base, prefixes, list2, lang, warnings) {
           out.push(k)
         }
       (None, None) =>
@@ -1931,11 +1989,12 @@ fn resolve_cipher_path(
 ) -> String {
   // 规范写法：相对容器根（base 传空，按根目录解析）。
   let from_root = archive_path_of("", uri)
-  if from_root.length() > 0 && @container.has(a, from_root) {
+  // E10：字体是二进制条目，必须用覆盖 raw/二进制的存在性判断。
+  if from_root.length() > 0 && @container.has_bytes(a, from_root) {
     return from_root
   }
   let from_opf = archive_path_of(opf_path, uri)
-  if from_opf.length() > 0 && @container.has(a, from_opf) {
+  if from_opf.length() > 0 && @container.has_bytes(a, from_opf) {
     return from_opf
   }
   if from_root.length() > 0 {

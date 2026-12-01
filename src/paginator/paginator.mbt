@@ -347,16 +347,30 @@ pub fn restore_anchored(
   if loc.chapter >= total_chapters {
     // 章序号越界时也要如实带上末章的真实页数：旧实现写死 1，
     // 明明还有 7 页却记成「第 1 页 / 共 1 页」（R9）。
-    let last = total_chapters - 1
-    let last_pages = pages_of(last)
-    let fixed = locator(last, 0, if last_pages > 0 { last_pages } else { 1 })
+    // R10：末章可能是 0 页的合法留白章，不能伪造 total_pages=1。
+    // 从末章向前找第一本可读且有页的章；全都没有则明确拒绝。
+    let mut target = -1
+    let mut target_pages = -1
+    let mut k = total_chapters - 1
+    while k >= 0 {
+      let n = pages_of(k)
+      if n > 0 {
+        target = k
+        target_pages = n
+        break
+      }
+      k = k - 1
+    }
+    if target < 0 {
+      return Rejected("章序号越界，且当前没有可读的章节")
+    }
     return Clamped(
-      fixed,
+      locator(target, 0, target_pages),
       "章序号 " +
       loc.chapter.to_string() +
       " 超出当前 " +
       total_chapters.to_string() +
-      " 章",
+      " 章，已定位到最近的可读章",
     )
   }
   let pages = pages_of(loc.chapter)

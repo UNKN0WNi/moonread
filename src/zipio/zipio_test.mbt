@@ -212,3 +212,16 @@ test "A8 mimetype 尾部多一个换行被报告" {
     }
   }
 }
+
+///|
+/// E12：预算参数在任何解压分配之前核验，非法预算立即拒绝。
+test "E12 非正预算在解压前拒绝" {
+  let z = make_zip([
+    ("mimetype", @fzip.str_to_u8("application/epub+zip")),
+    ("OEBPS/ch1.xhtml", @fzip.str_to_u8("<p>ok</p>")),
+  ])
+  match @zipio.open_archive_from_bytes("bad-budget.epub", z, 0) {
+    Err(e) => assert_true(@util.contains(e, "预算必须为正"), msg=e)
+    Ok(_) => assert_true(false, msg="非正预算不应打开")
+  }
+}

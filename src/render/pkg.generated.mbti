@@ -18,6 +18,8 @@ pub fn display_width(Char) -> Int32
 
 pub fn invariant_visible_text_preserved(@xml.Element, Array[MeasuredBlock]) -> Bool
 
+pub fn is_hidden_element(@xml.Element) -> Bool
+
 pub fn lines_of(String, Int32) -> Int32
 
 pub fn measure(Backend, RenderRequest) -> Result[Array[MeasuredBlock], String]

@@ -17,8 +17,10 @@
 pub(all) enum ResourceRef {
   /// 归档内规范路径（已折叠 `..`、已百分号解码、已去锚点）。
   InArchive(String)
-  /// `data:` 内嵌资源：媒体类型、载荷、是否 base64。
-  Inline(String, String, Bool)
+  /// `data:` 内嵌资源：媒体类型、载荷、是否 base64、MIME 参数原样串。
+  /// 参数是语义的一部分：`text/plain;charset=iso-8859-1` 与
+  /// `text/plain;charset=utf-8` 的同一字节必须用不同编码解释（E07）。
+  Inline(String, String, Bool, String)
   /// 外部引用：scheme、原始 href、是否被策略允许。
   Remote(String, String, Bool)
   /// 无法安全解析，携带中文原因，供告警聚合。
@@ -212,7 +214,7 @@ pub fn resolve_path(base : String, href : String) -> Result[String, String] {
     InArchive(p) => Ok(p)
     Remote(sc, h, _) =>
       Err("外部引用不在内核取用范围：" + sc + " " + h)
-    Inline(mt, _, _) => Err("内嵌资源没有归档路径：" + mt)
+    Inline(mt, _, _, _) => Err("内嵌资源没有归档路径：" + mt)
     Invalid(reason) => Err(reason)
   }
 }
@@ -280,6 +282,46 @@ fn canonical_text_payload(text : String) -> String {
 }
 
 ///|
+/// Infra「forgiving-base64 decode」的计数部分：先去掉 ASCII 空白，
+/// 再按剩余有效字符数算解码字节。非法字符 / 长度返回 Err（E08）。
+fn forgiving_base64_len(s : String) -> Result[Int32, String] {
+  let cs = @util.to_chars(s)
+  let clean : Array[Char] = []
+  for c in cs {
+    if c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\u{0c}' {
+      continue
+    }
+    clean.push(c)
+  }
+  let n = clean.length()
+  if n % 4 == 1 {
+    return Err("data: 的 base64 载荷长度非法")
+  }
+  let mut pad = 0
+  while pad < 2 && n - 1 - pad >= 0 && clean[n - 1 - pad] == '=' {
+    pad = pad + 1
+  }
+  let body = n - pad
+  if body % 4 == 1 {
+    return Err("data: 的 base64 载荷填充非法")
+  }
+  let mut i = 0
+  while i < body {
+    let c = clean[i]
+    let valid = (c >= 'a' && c <= 'z') ||
+      (c >= 'A' && c <= 'Z') ||
+      (c >= '0' && c <= '9') ||
+      c == '+' ||
+      c == '/'
+    if !valid {
+      return Err("data: 的 base64 载荷含非法字符")
+    }
+    i = i + 1
+  }
+  Ok(body * 6 / 8)
+}
+
+///|
 /// `data:` 内嵌资源。
 ///
 /// 旧实现的错误（B12）：
@@ -310,6 +352,21 @@ fn decode_data_uri(href : String, policy : RemotePolicy) -> ResourceRef {
       let is_b64 = @util.ascii_lower(@util.trim(last)) == "base64"
       let real_mt = @util.ascii_lower(@util.trim(first))
       let mt = if real_mt.length() == 0 { "text/plain" } else { real_mt }
+      // E07：MIME 参数保留原拼写；charset 等参数决定下游如何解释字节。
+      let mut params = ""
+      let limit = if is_b64 {
+        meta_parts.length() - 1
+      } else {
+        meta_parts.length()
+      }
+      let mut k = 1
+      while k < limit {
+        if k > 1 {
+          params = params + ";"
+        }
+        params = params + meta_parts[k]
+        k = k + 1
+      }
       if !policy.allow_inline {
         return Invalid("策略不允许 data: 内嵌资源（" + mt + "）")
       }
@@ -325,18 +382,12 @@ fn decode_data_uri(href : String, policy : RemotePolicy) -> ResourceRef {
             }
           Err(_) => payload
         }
-        let chars = @util.to_chars(b64).length()
-        let mut pad = 0
-        let mut k = chars
-        while k > 0 && pad < 2 {
-          if @util.char_at(b64, k - 1) == Some('=') {
-            pad = pad + 1
-            k = k - 1
-          } else {
-            break
-          }
+        // E08：按 forgiving-base64 规则数真实解码字节。旧实现按带空白的
+        // 编码字符数估算，1 字节资源可能被当成 5 字节而拒绝。
+        let bytes = match forgiving_base64_len(b64) {
+          Ok(v) => v
+          Err(e) => return Invalid(e)
         }
-        let bytes = chars / 4 * 3 + chars % 4 * 3 / 4 - pad
         if bytes > policy.inline_budget_bytes {
           return Invalid(
             "data: 内嵌超出字节预算 " +
@@ -346,7 +397,7 @@ fn decode_data_uri(href : String, policy : RemotePolicy) -> ResourceRef {
             " 字节）",
           )
         }
-        Inline(mt, b64, true)
+        Inline(mt, b64, true, params)
       } else {
         // 非 base64 载荷是百分号编码的字节序列，未必是 UTF-8（图片很常见）。
         // 先解到字节，再核对预算；载荷用规范形式回传，保证源字节不丢失。
@@ -359,7 +410,7 @@ fn decode_data_uri(href : String, policy : RemotePolicy) -> ResourceRef {
                 policy.inline_budget_bytes.to_string(),
               )
             } else {
-              Inline(mt, canonical_text_payload(payload), false)
+              Inline(mt, canonical_text_payload(payload), false, params)
             }
           Ok(bytes) =>
             if bytes.length() > policy.inline_budget_bytes {
@@ -372,8 +423,10 @@ fn decode_data_uri(href : String, policy : RemotePolicy) -> ResourceRef {
               )
             } else {
               match @util.utf8_decode(bytes) {
-                Ok(text) => Inline(mt, canonical_text_payload(text), false)
-                Err(_) => Inline(mt, canonical_bytes_payload(bytes), false)
+                Ok(text) =>
+                  Inline(mt, canonical_text_payload(text), false, params)
+                Err(_) =>
+                  Inline(mt, canonical_bytes_payload(bytes), false, params)
               }
             }
         }
@@ -480,7 +533,13 @@ pub fn is_font_media(mt : String) -> Bool {
   @util.starts_with(s, "font/") ||
   s == "application/font-sfnt" ||
   s == "application/x-font-opentype" ||
-  s == "application/x-font-truetype"
+  s == "application/x-font-truetype" ||
+  // E09：EPUB 3.3 核心媒体类型表列明的字体别名，旧实现漏掉后
+  // 资源访问器把合法字体当普通二进制丢掉。
+  s == "application/vnd.ms-opentype" ||
+  s == "application/font-woff" ||
+  s == "application/font-woff2" ||
+  s == "application/x-font-woff"
 }
 
 ///|

@@ -410,6 +410,11 @@ pub fn hex_digit_char(v : Int32) -> Char {
 ///|
 /// 这样三端（native/js/wasm-gc）的判定结果与 的逐字节一致要求同源。
 pub fn double_as_int(d : Double) -> Int32? {
+  // R12：先检查有限性与范围，再走字符串判定。越界指数产生的巨大数
+  // 不能被底层 to_int 悄悄回绕成小整数（配置字号曾因此变成 12）。
+  if d != d || d > 2147483647.0 || d < -2147483647.0 {
+    return None
+  }
   parse_int(d.to_string())
 }
 
@@ -545,11 +550,15 @@ pub fn parse_double(s : String) -> Double? {
     let mut exp = 0
     let mut any = false
     while i < n && cs[i] >= '0' && cs[i] <= '9' {
-      exp = exp * 10 + (char_to_int(cs[i]) - char_to_int('0'))
+      // R12：累积前先封顶。超长指数既会 Int32 回绕，也会让下面的
+      // 逐次乘除变成无界耗时；超过 double 可表示范围直接判非法。
+      if exp < 1000 {
+        exp = exp * 10 + (char_to_int(cs[i]) - char_to_int('0'))
+      }
       any = true
       i = i + 1
     }
-    if !any {
+    if !any || exp > 308 {
       return None
     }
     let mut k = 0

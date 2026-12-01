@@ -336,6 +336,7 @@ fn rebuild(
   let children : Array[@xml.Node] = []
   let mut oi = 0
   let mut li = 0
+  let mut removed_live = 0
   for c in work.children {
     match c {
       @xml.EPi(a, b) => children.push(@xml.EPi(a, b))
@@ -353,13 +354,24 @@ fn rebuild(
         }
         let orig = orig_elems[oi]
         let cp = @xml.child_path(my_path, orig.0, orig.1)
-        let live_index = li
-        li = li + 1
         oi = oi + 1
+        // R3：删除只在当前子树里生效时，后续兄弟必须立刻用新的 live 序号
+        // 和兄弟总数重新判定 first/last-child；旧实现提前递增 li，
+        // 让「先删首段、再跑 p:first-child」永远不命中。
+        let live_index = li
         let kept = rebuild(
-          child, cp, child_stack, live_index, live_count, set, effects,
+          child,
+          cp,
+          child_stack,
+          live_index,
+          live_count - removed_live,
+          set,
+          effects,
         )
-        if !contains_path(effects.removed, cp) {
+        if contains_path(effects.removed, cp) {
+          removed_live = removed_live + 1
+        } else {
+          li = li + 1
           children.push(@xml.EElement(kept))
         }
       }

@@ -317,6 +317,42 @@ def xml_root(data: bytes):
     return ET.fromstring(expand_doctype_pes(decode_markup(data)))
 
 
+# XML 属性名带 `{uri}` 前缀；转回 `prefix:local` 供读取层统一处理。
+_NS_PREFIX = {
+    "http://www.w3.org/XML/1998/namespace": "xml",
+    "http://www.w3.org/1999/xlink": "xlink",
+    "http://www.idpf.org/2007/ops": "epub",
+    "http://www.w3.org/1999/xhtml": "",
+    "http://www.w3.org/2000/svg": "",
+    "http://www.w3.org/1998/Math/MathML": "",
+}
+
+
+def et_attr_key(key: str) -> str:
+    if key.startswith("{"):
+        uri, _, local = key[1:].partition("}")
+        prefix = _NS_PREFIX.get(uri)
+        return ("%s:%s" % (prefix, local)) if prefix else local
+    return key
+
+
+def node_from_element(el) -> Node:
+    """把 ElementTree 元素（内部实体/CDATA 已由 expat 正确展开）转成 Node 树。
+
+    H02：CDATA 正文在 HTMLParser 下落到 handle_decl 被整段丢弃，改用 XML 解析后
+    CDATA 合并进 `.text`；H03：内部一般实体由 expat 展开；H06：保留内联子树，
+    隐藏后代与 id 都能被后续统一规则处理。
+    """
+    node = Node(local_name(el.tag), [(et_attr_key(k), v) for k, v in el.attrib.items()])
+    if el.text:
+        node.children.append(Node("#text", text=el.text))
+    for child in el:
+        node.children.append(node_from_element(child))
+        if child.tail:
+            node.children.append(Node("#text", text=child.tail))
+    return node
+
+
 def kids(el, name: str):
     return [c for c in list(el) if local_name(c.tag) == name]
 
@@ -552,29 +588,95 @@ class TreeBuilder(HTMLParser):
             self.stack[-1].children.append(Node("#text", text=data))
 
 
+# CSS `display` / `visibility` 的隐藏值。H14：同一 style 里多次声明时以
+# **最后一次**为准（`display:none;display:block` 必须可见），不能用子串匹配。
+_HIDDEN_DISPLAY = {"none"}
+_HIDDEN_VISIBILITY = {"hidden", "collapse"}
+
+
+def _style_cascade(style: str) -> dict[str, str]:
+    """把内联 style 解析成「属性 -> 最后一次声明值」；非法片段忽略。"""
+    out: dict[str, str] = {}
+    for decl in style.split(";"):
+        if ":" not in decl:
+            continue
+        prop, _, value = decl.partition(":")
+        prop = prop.strip().lower()
+        value = value.strip().lower()
+        if prop and value:
+            out[prop] = value
+    return out
+
+
 def is_hidden(node: Node) -> bool:
+    """**视觉**可见性判断，不掺入无障碍语义。
+
+    H04：`aria-hidden="true"` 只影响辅助技术，内容仍然视觉可见，不能删除；
+    该属性由 add_common 原样保留。H14：display/visibility 按级联取最后一次声明。
+    """
     a = node.attrs
     if "hidden" in a:
         return True
-    if a.get("aria-hidden", "").lower() == "true":
+    cascade = _style_cascade(a.get("style", ""))
+    if cascade.get("display", "") in _HIDDEN_DISPLAY:
         return True
-    style = a.get("style", "").replace(" ", "").lower()
-    return "display:none" in style or "visibility:hidden" in style
+    if cascade.get("visibility", "") in _HIDDEN_VISIBILITY:
+        return True
+    return False
 
 
-def raw_xml(node: Node) -> str:
-    """按原结构回写 SVG / MathML 子树，避免被拆成裸文字（H2）。
+# SVG/MathML 里可能触发脚本的元素：主动内容一律不进导出物（H13）。
+_SVG_ACTIVE = {
+    "script", "handler", "foreignobject", "animate", "animatetransform",
+    "animatecolor", "animatemotion", "set", "discard",
+}
+# 资源引用属性：要做白名单 URL 校验与归档内解析。
+_SVG_HREF = {"href", "xlink:href", "src"}
+# data: 图中允许的内嵌媒体类型。
+_DATA_IMAGE_TYPES = {
+    "image/png", "image/jpeg", "image/gif", "image/webp", "image/svg+xml",
+    "image/x-icon", "image/bmp",
+}
 
-    HTML5 原生支持两种词汇，保留元素与属性即可在浏览器里正确排版。
-    """
+
+def _safe_url(url: str) -> bool:
+    """仅允许相对路径 / 片段 / 安全 data: 图；拒绝脚本与外部协议（H13）。"""
+    u = url.strip().lower()
+    if not u or u.startswith("#"):
+        return True
+    if u.startswith("data:"):
+        mime = u[5:].split(";", 1)[0].split(",", 1)[0]
+        return mime in _DATA_IMAGE_TYPES
+    if "://" in u or u.startswith("//") or ":" in u.split("/", 1)[0]:
+        return False
+    return True
+
+
+def raw_xml(node: Node, exporter: "Exporter | None" = None) -> str:
+    """按原结构回写 SVG / MathML 子树（H2），并做面向矢量图的安全清洗（H13）
+    与归档内资源内嵌（H08）。"""
     if node.tag == "#text":
         return htmlescape(node.text)
-    attrs = "".join(
-        ' %s="%s"' % (k, htmlescape(v, quote=True))
-        for k, v in node.attrs.items()
-    )
-    body = "".join(raw_xml(c) for c in node.children)
-    return "<%s%s>%s</%s>" % (node.tag, attrs, body, node.tag)
+    if node.tag in _SVG_ACTIVE:
+        return ""
+    parts = []
+    for name, value in node.attrs.items():
+        low = name.lower()
+        if low.startswith(_ACTIVE_PREFIX):  # onload / onclick / ...（H13）
+            continue
+        if low in _SVG_HREF:
+            if not _safe_url(value):
+                continue
+            resolved = exporter.inline_foreign_resource(value) if exporter else ""
+            if resolved:
+                parts.append(' href="%s"' % resolved)
+                continue
+            if value.strip().lower().startswith("data:"):
+                parts.append(' href="%s"' % htmlescape(value, quote=True))
+            continue
+        parts.append(' %s="%s"' % (name, htmlescape(value, quote=True)))
+    body = "".join(raw_xml(c, exporter) for c in node.children)
+    return "<%s%s>%s</%s>" % (node.tag, "".join(parts), body, node.tag)
 
 
 class Exporter:
@@ -587,23 +689,55 @@ class Exporter:
         self.chapter_paths = chapter_paths
         self.embed_images = embed_images
         self.budget = budget
+        self.names = set(z.namelist())
+        self.base_doc = ""  # 纯 #frag 指向的文档，由章节解析时设置（H09）
 
     def rewrite_link(self, href: str) -> tuple[int, str] | None:
+        # H01/H09：带文件名的同章 / 跨章链接按有效基址（含 <base href>）解析；
+        # 纯 #frag 指向 base_doc 而非链接所在的章节自身。
         path, frag = resolve_href(self.base, href)
+        if href.startswith("#"):
+            path = self.base_doc or path
         for i, p in enumerate(self.chapter_paths):
             if p == path:
                 return i, frag
         return None
 
+    def inline_foreign_resource(self, href: str) -> str:
+        """把 SVG 子树里指向归档图片的相对 URL 变成 data URI（H08）。"""
+        if not self.embed_images or not href:
+            return ""
+        path, _frag = resolve_href(self.base, href)
+        if path not in self.names:
+            return ""
+        info = self.z.getinfo(path)
+        if info.file_size > self.budget:
+            return ""
+        data = self.z.read(path)
+        self.budget -= len(data)
+        mime = guess_mime(path)
+        b64 = base64.b64encode(data).decode("ascii")
+        return "data:%s;base64,%s" % (mime, b64)
+
     def image_html(self, node: Node) -> str:
         src = node.attrs.get("src", "")
+        has_alt = "alt" in node.attrs
         alt = node.attrs.get("alt", "")
         path, _frag = resolve_href(self.base, src)
-        label = htmlescape(alt or posixpath.basename(path) or "图片")
+        # H15：显式空 alt 是装饰性图像的语义，不能替换成文件名。
+        label = alt if has_alt else (posixpath.basename(path) or "图片")
+        label = htmlescape(label)
         # 图片自身的 id 是目录锚点的目标，导出时必须保留（H3）。
         ident = node.attrs.get("id", "").strip()
         id_attr = ' id="%s"' % htmlescape(ident, quote=True) if ident else ""
-        if self.embed_images and path in self.z.namelist():
+        # H07：合法 data: 图直接保留，不再当归档缺失。
+        if src.strip().lower().startswith("data:"):
+            mime = src[5:].split(";", 1)[0].split(",", 1)[0].strip().lower()
+            if mime in _DATA_IMAGE_TYPES:
+                return '<img%s alt="%s" src="%s">' % (
+                    id_attr, label, htmlescape(src, quote=True),
+                )
+        if self.embed_images and path in self.names:
             info = self.z.getinfo(path)
             if info.file_size <= self.budget:
                 data = self.z.read(path)
@@ -629,7 +763,7 @@ class Exporter:
         if tag in DROP or is_hidden(node):
             return
         if tag in ("svg", "math"):
-            out.append(raw_xml(node))
+            out.append(raw_xml(node, self))
             return
         if tag == "br":
             out.append("<br>")
@@ -647,7 +781,14 @@ class Exporter:
                     attrs.append('data-frag="%s"' % htmlescape(target[1], quote=True))
                 attrs.append('href="#"')
             elif href:
-                attrs.append('href="%s"' % htmlescape(href, quote=True))
+                # H13：书籍内容与阅读器外壳隔离，javascript:/data: 等非导航 URL
+                # 不能进入导出物成为可执行的点击目标。
+                low = href.strip().lower()
+                if low.startswith("javascript:") or low.startswith("vbscript:") or \
+                   low.startswith("data:text/html") or low.startswith("data:application/javascript"):
+                    attrs.append('href="#"')
+                else:
+                    attrs.append('href="%s"' % htmlescape(href, quote=True))
             add_common(node, attrs)
             out.append("<a %s>" % " ".join(attrs) if attrs else "<a>")
             for c in node.children:
@@ -663,14 +804,10 @@ class Exporter:
         open_tag = "<%s%s>" % (tag, (" " + " ".join(attrs)) if attrs else "")
         close_tag = "</%s>" % tag
         out.append(open_tag)
-        if tag == "pre":
-            text = "".join(
-                c.text if c.tag == "#text" else "".join(text_of(c)) for c in node.children
-            )
-            out.append(htmlescape(text))
-        else:
-            for c in node.children:
-                self.walk(c, out)
+        # H06：pre 保留内联子树（子节点的 id、隐藏后代统一按可见性规则处理），
+        # 不再用 text_of 把整段拍成纯文本——那会让 hidden 后代重新出现、id 消失。
+        for c in node.children:
+            self.walk(c, out)
         out.append(close_tag)
 
 
@@ -687,19 +824,40 @@ def text_of(node: Node) -> list[str]:
     return out
 
 
+# 允许原样保留的语义属性。H05：`reversed` 是有序列表升降序语义，必须保留。
+# H11：abbr@title、time@datetime、aria-label 与 role 承载说明 / 机器可读日期 /
+# 无障碍关系，视觉文字仍在但语义不能丢。
+_SAFE_ATTRS = {
+    "id", "lang", "dir", "class", "start", "value", "colspan", "rowspan",
+    "scope", "xml:lang", "reversed", "title", "datetime", "aria-label",
+    "aria-hidden", "role", "headers", "abbr", "cite",
+}
+# 主动内容 / 事件属性永远不保留（H13）。
+_ACTIVE_PREFIX = ("on",)
+
+
+def _is_safe_attr(name: str) -> bool:
+    low = name.lower()
+    if low.startswith(_ACTIVE_PREFIX):
+        return False
+    return low in _SAFE_ATTRS
+
+
 def add_common(node: Node, attrs: list[str]) -> None:
-    # 列表编号、表头跨列等结构性属性同样属于语义，不能只留 class（H2）。
-    for name in ("id", "lang", "dir", "class", "start", "value", "colspan", "rowspan",
-                 "scope", "xml:lang"):
+    """按白名单保留结构 + 语义属性，杜绝事件属性等主动内容。"""
+    for name in _SAFE_ATTRS:
         v = node.attrs.get(name)
-        if v:
-            key = "lang" if name == "xml:lang" else name
-            attrs.append('%s="%s"' % (key, htmlescape(v, quote=True)))
-    for k, v in node.attrs.items():
-        if k.startswith("xml:") and k != "xml:lang":
+        if v is None or v == "":
+            # reversed 等布尔属性即使空值也要保留语义
+            if name == "reversed" and name in node.attrs:
+                attrs.append("reversed")
             continue
-        if k in ("epub:type",):
-            attrs.append('data-epub-type="%s"' % htmlescape(v, quote=True))
+        key = "lang" if name == "xml:lang" else name
+        attrs.append('%s="%s"' % (key, htmlescape(v, quote=True)))
+    # epub:type → data-epub-type（脚注 / 术语等角色语义）。
+    v = node.attrs.get("epub:type")
+    if v:
+        attrs.append('data-epub-type="%s"' % htmlescape(v, quote=True))
 
 
 def guess_mime(path: str) -> str:
@@ -721,21 +879,37 @@ def clean_title_text(node: Node) -> str:
 # --------------------------------------------------------------------------
 
 def node_label(node) -> str:
-    """把节点当作标签文字：字符数据优先，空则退到 alt → 后代 title → aria-label。
+    """按内容顺序合并字符数据与图片 alt，作为目录标签（H10）。
 
-    nav 项的内容模型允许嵌入资源（`<a href="…"><img alt="Illustrations"/></a>`），
-    只取字符数据会得到空标签，整条目录项被丢掉。
+    nav 项内容模型允许图文混排（`<a>图<img alt="混排"/>目录</a>`）。旧实现
+    先取纯字符数据，图片 alt 夹在中间就被整段丢掉；现在沿文档顺序把 img /
+    svg image 的 alt 与文字片段拼起来，装饰性空 alt 不贡献文字。
     """
-    text = re.sub(r"\s+", " ", "".join(node.itertext())).strip()
+    pieces: list[str] = []
+
+    def walk(el) -> None:
+        if el.text:
+            pieces.append(el.text)
+        for child in el:
+            name = local_name(child.tag)
+            if name in ("img", "image"):
+                alt = attr(child, "alt").strip()
+                if alt:
+                    pieces.append(alt)
+                # 嵌入资源的 tail 仍是标签文字
+                if child.tail:
+                    pieces.append(child.tail)
+                continue
+            walk(child)
+            if child.tail:
+                pieces.append(child.tail)
+
+    walk(node)
+    text = re.sub(r"\s+", " ", "".join(pieces)).strip()
     if text:
         return text
     for d in node.iter():
-        name = local_name(d.tag)
-        if name in ("img", "image"):
-            alt = attr(d, "alt").strip()
-            if alt:
-                return alt
-        elif name == "title":
+        if local_name(d.tag) == "title":
             t = re.sub(r"\s+", " ", "".join(d.itertext())).strip()
             if t:
                 return t
@@ -888,37 +1062,36 @@ def build_chapters(z: zipfile.ZipFile, opf: dict, names: set[str]) -> tuple[list
             continue
         plan.append((entry, cur))
 
-    # 路径表必须与成功加入的 chapters 一一对应：缺章被跳过时不能留下
-    # 错位索引，否则侧栏“第一章”会指向第二章（N3）。
-    paths = []
+    # H01：链接改写必须基于**完整**章节索引。先在读完所有章节前确定会成功
+    # 输出的路径表，再逐章解析；否则「指向后续章的链接」在解析当章时还不在
+    # 表里，浏览器里仍指向未导出的 XHTML。缺章被跳过不留错位索引（N3）。
+    paths = [item["path"] for _entry, item in plan if item["path"] in names]
+    for _entry, item in plan:
+        if item["path"] not in names:
+            warnings.append("章节文件缺失：%s" % item["path"])
+
     exporter = Exporter(z, "", paths)
     chapters = []
     for entry, item in plan:
         path = item["path"]
         if path not in names:
-            warnings.append("章节文件缺失：%s" % path)
             continue
-        base = posixpath.dirname(path)
         raw = z.read(path)
         title = ""
         lang = ""
         direction = ""
         if item["media_type"] == SVG_TYPE:
             # 独立 SVG：作为一张图保留，至少一页可见内容
-            data = raw
-            b64 = base64.b64encode(data).decode("ascii")
+            b64 = base64.b64encode(raw).decode("ascii")
             html = ('<div class="svg-page"><img alt="%s" src="data:image/svg+xml;base64,%s"></div>'
                     % (htmlescape(posixpath.basename(path)), b64))
         else:
-            text = decode_markup(raw)
-            builder = TreeBuilder()
-            builder.feed(text)
-            builder.close()
+            root_node, base, base_doc = parse_chapter_tree(raw, path)
             body = None
-            for n in iter_all_html(builder.root, "body"):
+            for n in iter_all_html(root_node, "body"):
                 body = n
                 break
-            body = body or builder.root
+            body = body or root_node
             for h in ("h1", "h2", "h3"):
                 found = next(iter_nodes(body, h), None)
                 if found is not None:
@@ -927,11 +1100,9 @@ def build_chapters(z: zipfile.ZipFile, opf: dict, names: set[str]) -> tuple[list
                         break
             # 语言/方向：`xml:lang` 与 `dir` 通常写在 `<html>` 上，body 上没有时
             # 沿祖先取第一个声明（EPUB 3 允许两者任一处，都是继承语义）。
-            lang = ""
-            direction = ""
             roots = [body]
-            roots.extend(iter_all_html(builder.root, "html"))
-            roots.append(builder.root)
+            roots.extend(iter_all_html(root_node, "html"))
+            roots.append(root_node)
             for n in roots:
                 if not lang:
                     lang = n.attrs.get("lang", "") or n.attrs.get("xml:lang", "")
@@ -940,12 +1111,19 @@ def build_chapters(z: zipfile.ZipFile, opf: dict, names: set[str]) -> tuple[list
                 if lang and direction:
                     break
             exporter.base = base
+            exporter.base_doc = base_doc
             out: list[str] = []
+            # H12：`html` / `body` 被降为容器，但其合法锚点 id 不能丢——
+            # 用零尺寸的 span 承载，供目录/链接定位；查询只在本书正文内进行。
+            for container in roots:
+                ident = container.attrs.get("id", "").strip()
+                if ident:
+                    out.append('<span class="anchor" id="%s"></span>'
+                               % htmlescape(ident, quote=True))
             for c in body.children:
                 exporter.walk(c, out)
             html = "".join(out)
         chapters.append({"title": title, "html": html, "lang": lang, "dir": direction})
-        paths.append(path)
     return chapters, paths, warnings
 
 
@@ -958,6 +1136,39 @@ def iter_all_html(node: Node, tag: str):
 
 def iter_nodes(node: Node, tag: str):
     return iter_all_html(node, tag)
+
+
+def node_doc_base_dir(root: Node, path: str) -> tuple[str, str]:
+    """Node 树版 doc_base_dir，供 HTMLParser 容错路径使用（H09）。"""
+    for b in iter_all_html(root, "base"):
+        href = b.attrs.get("href", "").strip()
+        if href:
+            p, _frag = resolve_href(posixpath.dirname(path), href)
+            if href.endswith("/"):
+                return p, path
+            return posixpath.dirname(p), p
+    return posixpath.dirname(path), path
+
+
+def parse_chapter_tree(raw: bytes, path: str) -> tuple[Node, str, str]:
+    """解析章节正文，返回 (Node 树, 有效基址目录, 纯锚点基准文档)。
+
+    H02/H03：合法 XHTML 走 XML 解析——CDATA 正文与内部一般实体由 expat 正确
+    处理；只有 XML 解析失败才按明确容错政策退回 HTMLParser。两条路径都用
+    `<base href>` 计算有效基址（H09）。
+    """
+    try:
+        root = xml_root(raw)
+        base, base_doc = doc_base_dir(root, path)
+        return node_from_element(root), base, base_doc
+    except ET.ParseError:
+        text = decode_markup(raw)
+        builder = TreeBuilder()
+        builder.feed(text)
+        builder.close()
+        node_root = builder.root
+        base, base_doc = node_doc_base_dir(node_root, path)
+        return node_root, base, base_doc
 
 
 # --------------------------------------------------------------------------
@@ -1077,6 +1288,17 @@ var idx = 0;
 var read = document.getElementById('read');
 var page = document.getElementById('page');
 function esc(s){var d=document.createElement('div');d.textContent=s;return d.innerHTML;}
+// H12：锚点查询只在当前书正文 #page 内进行，避免阅读器外壳同 id 抢先命中。
+function findAnchor(frag){
+  if(!frag) return null;
+  var names=[frag];
+  try { var d=decodeURIComponent(frag); if(d!==frag) names.push(d); } catch(e){}
+  var all=page.querySelectorAll('[id]');
+  for(var n=0;n<names.length;n++){
+    for(var k=0;k<all.length;k++){ if(all[k].id===names[n]) return all[k]; }
+  }
+  return null;
+}
 function show(i, frag){
   if(!(i>=0 && i<chapters.length)) return;
   idx = i;
@@ -1088,11 +1310,7 @@ function show(i, frag){
   if(!c.titleHtml && c.title && !/^<h[1-3][\s>]/i.test((c.html||'').trim())) html += '<h2>' + esc(c.title) + '</h2>';
   html += c.html;
   page.innerHTML = html;
-  var target = null;
-  if(frag){
-    try { target = document.getElementById(frag) ||
-      document.getElementById(decodeURIComponent(frag)); } catch(e){ target = null; }
-  }
+  var target = findAnchor(frag);
   if(target){ target.scrollIntoView({block:'start'}); target.classList.add('target'); }
   else { read.scrollTop = 0; }
   document.getElementById('pos').textContent = (idx+1) + ' / ' + chapters.length + ' 章';
@@ -1163,7 +1381,17 @@ show(0, '');
 # --------------------------------------------------------------------------
 
 def jdump(obj) -> str:
+    """JS 上下文安全编码：`</` 打断 `<script>` 必须转义为 `<\\/`。"""
     return json.dumps(obj, ensure_ascii=False, separators=(",", ":")).replace("</", "<\\/")
+
+
+def fill_template(template: str, values: dict[str, str]) -> str:
+    """单次扫描原模板做替换（H16）：替换值里的 `__CHAPTERS__` 等不会被二次
+    解析，标题里含这些字面串时不再被后面的章节 JSON 吞掉。按上下文分别编码
+    已经由调用方完成（HTML 用 htmlescape，JS 用 jdump）。
+    """
+    pattern = re.compile("|".join(re.escape(k) for k in sorted(values, key=len, reverse=True)))
+    return pattern.sub(lambda m: values[m.group(0)], template)
 
 
 def parse_epub(epub_path: Path) -> dict:
@@ -1233,13 +1461,13 @@ def render(epub_path: Path, out_path: Path) -> dict:
         )
     info = parse_epub(epub_path)
     lang = next((c["lang"] for c in info["chapters"] if c["lang"]), "zh-CN")
-    doc = (
-        HTML_TEMPLATE.replace("__LANG__", htmlescape(lang))
-        .replace("__TITLE__", htmlescape(info["title"]))
-        .replace("__AUTHOR__", htmlescape(info["author"]))
-        .replace("__CHAPTERS__", jdump(info["chapters"]))
-        .replace("__TOC__", jdump(info["toc"]))
-    )
+    doc = fill_template(HTML_TEMPLATE, {
+        "__LANG__": htmlescape(lang),
+        "__TITLE__": htmlescape(info["title"]),
+        "__AUTHOR__": htmlescape(info["author"]),
+        "__CHAPTERS__": jdump(info["chapters"]),
+        "__TOC__": jdump(info["toc"]),
+    })
     out_path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(prefix=".moonread-", suffix=".html", dir=str(out_path.parent))
     try:

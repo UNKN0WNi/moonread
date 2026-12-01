@@ -1953,3 +1953,150 @@ test "X8 container 与 NCX 的根命名空间被校验" {
     Ok(_) => assert_true(false, msg="外来 NCX 命名空间不应通过")
   }
 }
+
+///|
+/// E02：自定义前缀绑定到 schema.org 时快捷查询必须命中；
+/// 同名前缀绑定到外来词表时不能靠字面拼写冒充摘要。
+test "E02 词表身份按展开 URL 判定" {
+  let good = @util.join_nl([
+    "<?xml version=\"1.0\"?>", "<package xmlns=\"http://www.idpf.org/2007/opf\" version=\"3.0\" unique-identifier=\"uid\" prefix=\"s: http://schema.org/\">",
+    "  <metadata xmlns:dc=\"http://purl.org/dc/elements/1.1/\">", "    <dc:identifier id=\"uid\">urn:uuid:e02good</dc:identifier>",
+    "    <dc:title>自定义前缀</dc:title><dc:language>zh</dc:language>", "    <meta property=\"s:accessibilitySummary\">自定义词表绑定</meta>",
+    "  </metadata>", "  <manifest><item id=\"ch1\" href=\"ch1.xhtml\" media-type=\"application/xhtml+xml\"/></manifest>",
+    "  <spine><itemref idref=\"ch1\"/></spine>", "</package>",
+  ])
+  assert_true(
+    @epub.accessibility_summary(open_custom("e02-good.epub", good, []).metadata) ==
+    "自定义词表绑定",
+    msg="schema.org 的自定义前缀应命中",
+  )
+  let foreign = @util.replace_all(
+    good, "s: http://schema.org/", "s: urn:foreign",
+  )
+  assert_true(
+    @epub.accessibility_summary(
+      open_custom("e02-foreign.epub", foreign, []).metadata,
+    ) ==
+    "",
+    msg="外来词表不应冒充 schema.org",
+  )
+}
+
+///|
+/// E03：`role` 的 scheme 必须展开为完整 URL 再按 relators 词表判定；
+/// 词表根下的语言词表不能把 `eng` 收成作者角色。
+test "E03 词表根不能冒充 relators" {
+  let build = fn(
+    prefix : String,
+    scheme : String,
+    role : String,
+  ) -> @epub.EpubBook {
+    let opf = @util.join_nl([
+      "<?xml version=\"1.0\"?>",
+      "<package xmlns=\"http://www.idpf.org/2007/opf\" version=\"3.0\" unique-identifier=\"uid\" prefix=\"" +
+      prefix +
+      "\">",
+      "  <metadata xmlns:dc=\"http://purl.org/dc/elements/1.1/\">",
+      "    <dc:identifier id=\"uid\">urn:uuid:e03</dc:identifier>",
+      "    <dc:title>角色</dc:title><dc:language>en</dc:language>",
+      "    <dc:creator id=\"who\">Someone</dc:creator>",
+      "    <meta refines=\"#who\" property=\"role\" scheme=\"" +
+      scheme +
+      "\">" +
+      role +
+      "</meta>",
+      "  </metadata>",
+      "  <manifest><item id=\"ch1\" href=\"ch1.xhtml\" media-type=\"application/xhtml+xml\"/></manifest>",
+      "  <spine><itemref idref=\"ch1\"/></spine>",
+      "</package>",
+    ])
+    open_custom("e03.epub", opf, [])
+  }
+  let lang = build(
+    "lang: http://id.loc.gov/vocabulary/iso639-2", "lang:relators", "eng",
+  )
+  assert_true(
+    lang.metadata.creators[0].1 == "aut",
+    msg="语言词表不应给作者角色",
+  )
+  let marc = build("m: http://id.loc.gov/vocabulary/", "m:relators", "ill")
+  assert_true(
+    marc.metadata.creators[0].1 == "ill",
+    msg="合法 relators 仍生效",
+  )
+}
+
+///|
+/// E04/E05：landmarks 链接自己声明的 OPS 前缀生效，标签语言沿
+/// 根 -> nav -> li -> a 继承，且近层声明可以覆盖。
+test "E04/E05 landmarks 局部前缀与语言继承" {
+  let nav = @util.join_nl([
+    "<?xml version=\"1.0\"?>", "<html xmlns=\"http://www.w3.org/1999/xhtml\" xml:lang=\"ar\">",
+    "<body><nav epub:type=\"landmarks\" xmlns:epub=\"http://www.idpf.org/2007/ops\"><ol>",
+    "  <li><a href=\"ch1.xhtml\" xmlns:epub=\"http://www.idpf.org/2007/ops\" epub:type=\"bodymatter\" xml:lang=\"ar-EG\">正文</a></li>",
+    "  <li><a href=\"ch2.xhtml\" epub:type=\"bodymatter\">附录</a></li>", "</ol></nav></body></html>",
+  ])
+  match @epub.parse_nav_sections("nav.xhtml", nav) {
+    Err(e) => assert_true(false, msg=e)
+    Ok(res) => {
+      let points = res.0[0].points
+      assert_true(points.length() == 2, msg="两条 landmarks")
+      assert_true(
+        points[0].purpose == "bodymatter",
+        msg="局部前缀应生效",
+      )
+      assert_true(
+        points[0].labels[0].lang == "ar-EG",
+        msg="近层语言：" + points[0].labels[0].lang,
+      )
+      assert_true(
+        points[1].labels[0].lang == "ar",
+        msg="上层语言继承：" + points[1].labels[0].lang,
+      )
+    }
+  }
+}
+
+///|
+/// E10：字体混淆 URI 按 OCF 根解析时要能找到二进制条目。
+test "E10 根目录下的二进制字体可被识别" {
+  let enc = @util.join_nl([
+    "<?xml version=\"1.0\"?>", "<encryption xmlns=\"urn:oasis:names:tc:opendocument:xmlns:container\" xmlns:enc=\"http://www.w3.org/2001/04/xmlenc#\">",
+    "  <enc:EncryptedData><enc:EncryptionMethod Algorithm=\"http://www.idpf.org/2008/embedding\"/>",
+    "    <enc:CipherData><enc:CipherReference URI=\"font.otf\"/></enc:CipherData></enc:EncryptedData>",
+    "</encryption>",
+  ])
+  let a = @container.archive_with_binaries(
+    "root-font.epub",
+    [("META-INF/encryption.xml", enc)],
+    [("font.otf", [0x4f, 0x54, 0x54, 0x4f])],
+  )
+  let info = @epub.detect_encryption(a, "OEBPS/content.opf")
+  assert_true(info.entries.length() == 1, msg="识别一条混淆记录")
+  assert_true(
+    info.entries[0].path == "font.otf",
+    msg="路径：" + info.entries[0].path,
+  )
+}
+
+///|
+/// E11：文本与二进制共用重名索引，第二条同名二进制必须告警。
+test "E11 二进制重名必须告警" {
+  let (_, warnings, cut) = @container.build_checked_with_binaries(
+    "dup.epub",
+    [("a.txt", "first")],
+    [("font.otf", [1]), ("font.otf", [2]), ("a.txt", [3])],
+    1024,
+  )
+  assert_true(!cut, msg="预算足够")
+  let mut count = 0
+  for w in warnings {
+    if @util.contains(w, "重复条目名") {
+      count = count + 1
+    }
+  }
+  assert_true(
+    count == 2,
+    msg="二进制同名与文本同名都应告警：" + count.to_string(),
+  )
+}

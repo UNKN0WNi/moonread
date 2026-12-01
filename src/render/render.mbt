@@ -113,7 +113,7 @@ fn is_svg_visual(t : String) -> Bool {
 /// - `template` / `script` / `style` / `head` / `title` 的内容不是正文。
 /// `aria-hidden="true"` 只影响辅助技术，**不能**删掉视觉可见文字（R2）：
 /// 这是 DOM 层的视觉可见性判断，不是 CSS 布局实现，也不是无障碍树。
-fn is_hidden_element(el : @xml.Element) -> Bool {
+pub fn is_hidden_element(el : @xml.Element) -> Bool {
   let t = @util.ascii_lower(@xml.local_name(el.tag))
   if t == "template" ||
     t == "script" ||
@@ -131,7 +131,29 @@ fn is_hidden_element(el : @xml.Element) -> Bool {
       }
     None => ()
   }
-  false
+  // R2：规则 Hide 动作写成 `style="display:none"`，与 hidden 属性同义。
+  // 同一 style 里按声明顺序取最后一条 display，避免子串误判。
+  match @xml.attr_ci(el, "style") {
+    Some(v) => style_hides(v)
+    None => false
+  }
+}
+
+///|
+/// CSS display 的最后一次声明为 none 即隐藏。规则链产生的 style 与作者
+/// 源码走同一判断，Hide 动作不能再出现「规则命中但正文照排」（R2）。
+fn style_hides(style : String) -> Bool {
+  let mut hidden = false
+  for decl in @util.split_char(style, ';') {
+    let parts = @util.split_char(decl, ':')
+    if parts.length() < 2 {
+      continue
+    }
+    if @util.ascii_lower(@util.trim(parts[0])) == "display" {
+      hidden = @util.ascii_lower(@util.trim(parts[1])) == "none"
+    }
+  }
+  hidden
 }
 
 ///|
@@ -204,6 +226,10 @@ fn measure_null(req : RenderRequest) -> Result[Array[MeasuredBlock], String] {
   }
   let out : Array[MeasuredBlock] = []
   let body = find_body(req.doc)
+  // R2：入口容器自身声明 hidden / display:none 时，整章没有可见块。
+  if is_hidden_element(body) {
+    return Ok(out)
+  }
   // 关键：用 body 在**整棵文档**里的真实路径做起点，而不是空串。
   // 否则度量块路径是 p[1]，而 rules 记录的是 body[1]/p[1]，永远匹配不上。
   let body_path = @xml.path_of_first(req.doc, "body")
@@ -257,9 +283,13 @@ fn collect_leaf_blocks(
           pending = pending + t
         }
       @xml.EElement(child) => {
+        // R01：DOM 序号包含被隐藏的兄弟。度量路径必须与 `@xml.walk_paths`
+        // 一致，否则隐藏段之后的可见段落会拿到 p[0] 而 DOM 是 p[1]。
+        let cp = @xml.child_path(my_path, child.tag, idx)
+        idx = idx + 1
         if is_hidden_element(child) {
-          // 不可见元素不产生块：hidden / aria-hidden / template / script 的内容
-          // 不能计入可见文本，也不能为它留页。
+          // 不可见元素不产生块：hidden / display:none / template / script
+          // 的内容不能计入可见文本，也不能为它留页（R2）。
           continue
         }
         flush_text(pending, my_path, text_idx, out, chars_per_line, line_height)
@@ -267,8 +297,6 @@ fn collect_leaf_blocks(
           text_idx = text_idx + 1
         }
         pending = ""
-        let cp = @xml.child_path(my_path, child.tag, idx)
-        idx = idx + 1
         if is_list_tag(child.tag) {
           collect_list(child, cp, out, chars_per_line, line_height, list_depth)
         } else {
@@ -368,6 +396,19 @@ fn emit_list_item(
           buf = buf + BR_MARK.to_string()
         } else if tag == "img" {
           buf = buf + alt_text(child)
+        } else if is_block_tag(child.tag) {
+          // R9：li 内两个 p 不能压成 FirstSecond。块级子节点各自成为
+          // 一个续段，保留边界与顺序；第一段仍持有列表编号。
+          flush_list_segment(
+            buf, cp, seg, out, chars_per_line, line_height, depth, item, ordered,
+          )
+          seg = seg + 1
+          buf = text_of(child)
+          flush_list_segment(
+            buf, cp, seg, out, chars_per_line, line_height, depth, item, ordered,
+          )
+          seg = seg + 1
+          buf = ""
         } else {
           buf = buf + text_of(child)
         }
@@ -661,7 +702,10 @@ fn raw_text(el : @xml.Element) -> String {
       @xml.EText(t) => out = out + t
       @xml.EPi(_, _) => ()
       @xml.EElement(child) =>
-        if @util.ascii_lower(@xml.local_name(child.tag)) == "br" {
+        if is_hidden_element(child) {
+          // R2：pre 内同样统一可见性；隐藏的后代不能靠纯文本收集复活。
+          ()
+        } else if @util.ascii_lower(@xml.local_name(child.tag)) == "br" {
           out = out + "\n"
         } else {
           out = out + raw_text(child)
@@ -948,9 +992,15 @@ pub fn invariant_visible_text_preserved(
   blocks : Array[MeasuredBlock],
 ) -> Bool {
   let body = find_body(doc)
-  let expected = canonical_content(text_of(body))
+  // R6：两侧统一「块之间有边界」的规则。源码侧在块级子元素处插入边界
+  // 标记，输出侧按块顺序用空格连接；缩进空白与缺失空白都不会误报，
+  // 真正删段仍会失败。
+  let expected = canonical_content(expected_visible_text(body))
   let mut joined = ""
   for b in blocks {
+    if joined.length() > 0 {
+      joined = joined + " "
+    }
     joined = joined + b.block.text
   }
   if canonical_content(joined) != expected {
@@ -960,9 +1010,47 @@ pub fn invariant_visible_text_preserved(
 }
 
 ///|
-/// 空白统一折叠：`<br>` 与 `<pre>` 的换行都只是内容分隔，不参与内容比对。
-/// 这样「可见文字是否丢」与「硬换行是否保住」（由 `lines_of` 与 R4 测试
-/// 单独负责）两种语义不会互相误报。
+/// 不变式专用的期望文本：与 `text_of` 同语义，但在块级子元素之间插入
+/// 边界标记。这样缩进行首/块间空白与紧凑排版得到同一结果（R6）。
+fn expected_visible_text(el : @xml.Element) -> String {
+  let mut out = ""
+  for c in el.children {
+    match c {
+      @xml.EText(t) => out = out + t
+      @xml.EPi(_, _) => ()
+      @xml.EElement(child) => {
+        if is_hidden_element(child) {
+          continue
+        }
+        if is_block_tag(child.tag) || is_list_tag(child.tag) {
+          out = out + BLOCK_MARK.to_string()
+        }
+        let tag = @util.ascii_lower(@xml.local_name(child.tag))
+        if tag == "br" {
+          out = out + BR_MARK.to_string()
+        } else if tag == "img" {
+          // 与 text_of 一致：图片的 alt 是它进入可见文本的唯一表示。
+          out = out + alt_text(child)
+        } else if tag == "pre" {
+          out = out + raw_text(child)
+        } else {
+          out = out + expected_visible_text(child)
+        }
+        // 块之后同样有边界：`<p>A</p>尾文字` 的 A 与尾文字是两个块。
+        out = out + BLOCK_MARK.to_string()
+      }
+    }
+  }
+  out
+}
+
+///|
+/// 块边界标记。它只在不变式内部使用，不进入 DOM 或输出文本。
+const BLOCK_MARK : Char = '\u{fffe}'
+
+///|
+/// 空白统一折叠：`<br>`、`<pre>` 换行与块边界都只是内容分隔，不参与
+/// 内容比对。「可见文字是否丢」与「硬换行是否保住」（`lines_of`）分别验收。
 fn canonical_content(raw : String) -> String {
   let cs = @util.to_chars(raw)
   let out : Array[Char] = []
@@ -970,7 +1058,7 @@ fn canonical_content(raw : String) -> String {
   let mut i = 0
   while i < cs.length() {
     let c = cs[i]
-    if c == BR_MARK || @util.is_xml_space(c) {
+    if c == BR_MARK || c == BLOCK_MARK || @util.is_xml_space(c) {
       pending_space = true
     } else {
       if pending_space {
@@ -981,7 +1069,9 @@ fn canonical_content(raw : String) -> String {
     }
     i = i + 1
   }
-  @util.from_chars(out)
+  // 块边界标记会产生首尾空格；输出侧各块的文本已经裁过首尾，
+  // 两侧统一裁掉，避免把缩进当成内容差异（R6）。
+  @util.trim(@util.from_chars(out))
 }
 
 ///|
@@ -996,7 +1086,9 @@ fn list_indices_preserved(
   collect_list_indices(body, want)
   let got : Array[Int32] = []
   for b in blocks {
-    if b.block.list_ordered && b.block.list_index > 0 {
+    // R8：`list_ordered` 已表示这段带编号；`ol start="-1"` 的 -1、0
+    // 也是合法序号，不能再按 > 0 过滤。
+    if b.block.list_ordered {
       got.push(b.block.list_index)
     }
   }
@@ -1046,7 +1138,10 @@ fn collect_list_indices(el : @xml.Element, out : Array[Int32]) -> Unit {
     }
     let mut item = start
     for li in items {
-      if !is_hidden_element(li) && list_first_segment_has_text(li) {
+      if is_hidden_element(li) {
+        continue
+      }
+      if list_first_segment_has_text(li) {
         let li_item = match @xml.attr_ci(li, "value") {
           Some(v) =>
             match @util.parse_int(@util.trim(v)) {
@@ -1058,11 +1153,22 @@ fn collect_list_indices(el : @xml.Element, out : Array[Int32]) -> Unit {
         out.push(li_item)
         item = if reversed { li_item - 1 } else { li_item + 1 }
       }
+      // R7：嵌套列表序号按文档顺序紧跟所属 li；实测块也是这样交错的。
+      for c in li.children {
+        match c {
+          @xml.EElement(child) => collect_list_indices(child, out)
+          @xml.EText(_) => ()
+          @xml.EPi(_, _) => ()
+        }
+      }
     }
   }
   for c in el.children {
     match c {
-      @xml.EElement(child) => collect_list_indices(child, out)
+      @xml.EElement(child) =>
+        if @util.ascii_lower(@xml.local_name(child.tag)) != "li" {
+          collect_list_indices(child, out)
+        }
       @xml.EText(_) => ()
       @xml.EPi(_, _) => ()
     }

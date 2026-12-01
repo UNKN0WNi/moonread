@@ -247,6 +247,7 @@ pub(all) struct ManifestItem {
 #derive(Eq, @debug.Debug)
 pub(all) struct MetaRecord {
   property : String
+  property_uri : String
   value : String
   name : String
   content : String

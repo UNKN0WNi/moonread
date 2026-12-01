@@ -49,7 +49,7 @@ pub(all) struct RemotePolicy {
 #derive(Eq, @debug.Debug)
 pub(all) enum ResourceRef {
   InArchive(String)
-  Inline(String, String, Bool)
+  Inline(String, String, Bool, String)
   Remote(String, String, Bool)
   Invalid(String)
 }

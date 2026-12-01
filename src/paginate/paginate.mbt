@@ -458,6 +458,10 @@ pub fn paginate(blocks : Array[Block], policy : PagePolicy) -> Paginated {
   let mut used = 0.0
   let mut page_index = 0
   let mut seq = 0
+  // R13：记录上一块是否声明了 keep_with_next。若为真，本块属于同一条
+  // keep-with-next 链，必须留在上一块所在页——此时本块自身的 break_before
+  // 不能覆盖链的"跟随"约束（连续标题的 break_before 会把链拆开）。
+  let mut prev_keep_next = false
 
   let mut k = 0
   while k < blocks.length() {
@@ -466,9 +470,11 @@ pub fn paginate(blocks : Array[Block], policy : PagePolicy) -> Paginated {
       k = k + 1
       continue
     }
-    // 1) 强制断页：break-before / 章节起始
-    let force_break = b.break_before ||
-      (b.chapter_start && policy.break_after_chapter_start)
+    let in_keep_chain = prev_keep_next
+    // 1) 强制断页：break-before / 章节起始。
+    // 但处于 keep-with-next 链内部时，break_before 让位于"跟随上一块"。
+    let force_break = (b.break_before && !in_keep_chain) ||
+      (b.chapter_start && policy.break_after_chapter_start && !in_keep_chain)
     if force_break && frag.length() > 0 {
       flush(pages, page_index, frag, used)
       page_index = page_index + 1
@@ -477,7 +483,10 @@ pub fn paginate(blocks : Array[Block], policy : PagePolicy) -> Paginated {
     }
     // 2) keep-with-next：若本块 + 下一块的最小可放单位放不下，先断页
     if b.keep_with_next && k + 1 < blocks.length() {
-      let need = b.height + min_piece_height(blocks[k + 1])
+      // R13：连续标题要作为**一条** keep-with-next 链一起判断。
+      // 只看下一块时，第二个标题会在第一个标题之后再次断页，
+      // 把本来能同页的 h1+h2+正文拆成两页。
+      let need = keep_chain_height(blocks, k)
       if limit - used + 0.000000001 < need && frag.length() > 0 {
         flush(pages, page_index, frag, used)
         page_index = page_index + 1
@@ -485,6 +494,7 @@ pub fn paginate(blocks : Array[Block], policy : PagePolicy) -> Paginated {
         used = 0.0
       }
     }
+    prev_keep_next = b.keep_with_next
     if !b.splittable {
       // 3) 不可拆块
       if limit - used + 0.000000001 < b.height && frag.length() > 0 {
@@ -615,6 +625,25 @@ fn min_piece_height(b : Block) -> Double {
   } else {
     b.height
   }
+}
+
+///|
+/// 从 `k` 开始的连续 keep-with-next 链的总高度。链内不可拆块用完整高度，
+/// 链尾可拆块只用最小片段——正文可以在页内继续拆，不应逼标题整章挪页。
+fn keep_chain_height(blocks : Array[Block], k : Int32) -> Double {
+  let mut need = blocks[k].height
+  let mut j = k + 1
+  while j < blocks.length() {
+    let b = blocks[j]
+    if b.keep_with_next {
+      need = need + b.height
+      j = j + 1
+    } else {
+      need = need + min_piece_height(b)
+      break
+    }
+  }
+  need
 }
 
 ///| `v` 里能放下多少个 `unit`（向下取整）。用循环而不是浮点取整，

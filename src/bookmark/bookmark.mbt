@@ -27,11 +27,13 @@ pub(all) struct Store {
   /// 也不会把旧编号发出去（否则宿主的增量同步会张冠李戴）。
   /// 旧存档没有这个字段时按「现有最大编号 + 1」补齐，见 `from_json_text`。
   mut next_serial : Int32
+  /// 编号耗尽状态。到达 Int32 上限后拒绝继续新增，避免写出重复 id 的存档（R11）。
+  mut exhausted : Bool
 }
 
 ///|
 pub fn new_store(book_key : String) -> Store {
-  Store::{ book_key, items: [], next_serial: 1, }
+  Store::{ book_key, items: [], next_serial: 1, exhausted: false, }
 }
 
 ///|
@@ -66,9 +68,13 @@ pub fn add(
   created : String,
 ) -> Int32 {
   let id = next_id(s)
-  if id < 2147483647 {
-    s.next_serial = id + 1
+  if s.exhausted || id >= 2147483647 {
+    // R11：编号空间耗尽时不能再发同一个 id；明确进入耗尽状态，
+    // 存档不会被写坏，宿主可用返回值判断是否新增成功。
+    s.exhausted = true
+    return -1
   }
+  s.next_serial = id + 1
   s.items.push(Bookmark::{ id, label, note, locator: loc, created, })
   id
 }
@@ -109,7 +115,12 @@ pub fn remove(s : Store, id : Int32) -> (Store, Bool) {
     j = j + 1
   }
   (
-    Store::{ book_key: s.book_key, items: rest, next_serial: s.next_serial, },
+    Store::{
+      book_key: s.book_key,
+      items: rest,
+      next_serial: s.next_serial,
+      exhausted: s.exhausted,
+    },
     true,
   )
 }
@@ -172,6 +183,8 @@ fn bookmark_to_json(b : Bookmark) -> String {
   b.locator.total_pages.to_string() +
   ",\"anchor\":" +
   @jsonio.encode_string_literal(b.locator.anchor) +
+  ",\"anchor_offset\":" +
+  b.locator.anchor_offset.to_string() +
   ",\"created\":" +
   @jsonio.encode_string_literal(b.created) +
   "}"
@@ -185,6 +198,7 @@ pub fn to_json_text(s : Store) -> String {
   // `next_id`：单调计数器随存档一起落盘，否则重开进程后「删除最大编号再新增」
   // 会复用旧编号（U5）。旧版本存档没有该字段，读取时按现有最大编号补齐。
   parts.push("\"next_id\":" + next_id(s).to_string())
+  parts.push("\"exhausted\":" + s.exhausted.to_string())
   let items : Array[String] = []
   for b in s.items {
     items.push(bookmark_to_json(b))
@@ -220,7 +234,7 @@ pub fn from_json_text(text : String) -> Result[Store, String] {
       match
         @jsonio.reject_unknown_fields(
           root,
-          ["book_key", "version", "next_id", "items"],
+          ["book_key", "version", "next_id", "items", "exhausted"],
           "$",
         ) {
         Err(e) => return Err(e)
@@ -269,7 +283,7 @@ pub fn from_json_text(text : String) -> Result[Store, String] {
                 item,
                 [
                   "id", "label", "note", "chapter", "page", "total_pages", "anchor",
-                  "created",
+                  "anchor_offset", "created",
                 ],
                 "$.items[" + i.to_string() + "]",
               ) {
@@ -350,6 +364,19 @@ pub fn from_json_text(text : String) -> Result[Store, String] {
               Ok(__try_v_9) => __try_v_9
               Err(__try_e_9) => return Err(__try_e_9)
             }
+            let anchor_offset = match @jsonio.obj_get(item, "anchor_offset") {
+              None => 0
+              Some(v) =>
+                match @jsonio.as_int(v) {
+                  Some(n) => if n < 0 { 0 } else { n }
+                  None =>
+                    return Err(
+                      "$.items[" +
+                      i.to_string() +
+                      "].anchor_offset 必须是非负整数",
+                    )
+                }
+            }
             let created = match
               @jsonio.require_str(
                 item,
@@ -366,7 +393,9 @@ pub fn from_json_text(text : String) -> Result[Store, String] {
               id,
               label,
               note,
-              locator: @paginator.locator_at(chapter, page, total_pages, anchor),
+              locator: @paginator.locator_at_offset(
+                chapter, page, total_pages, anchor, anchor_offset,
+              ),
               created,
             })
             i = i + 1
@@ -375,6 +404,14 @@ pub fn from_json_text(text : String) -> Result[Store, String] {
           // 旧档没有计数器、或宿主手写了一个偏小的值，都不会发重号。
           s.next_serial = declared_next
           s.next_serial = next_id(s)
+          s.exhausted = match @jsonio.obj_get(root, "exhausted") {
+            Some(v) =>
+              match @jsonio.as_bool(v) {
+                Some(b) => b
+                None => return Err("$.exhausted 必须是布尔值")
+              }
+            None => false
+          }
           Ok(s)
         }
       }

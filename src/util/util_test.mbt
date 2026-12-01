@@ -300,3 +300,25 @@ test "hex_digit_value / digit_value" {
   assert_true(opt_int(@util.digit_value('0'), 0), msg="0")
   assert_true(opt_none_int(@util.digit_value('x')), msg="非数字")
 }
+
+///|
+/// R12：超范围指数既不回绕也不做无界乘除。
+test "R12 指数转换有界" {
+  match @util.parse_double("1e400") {
+    None => ()
+    Some(_) => assert_true(false, msg="超范围指数应拒绝")
+  }
+  match @util.double_as_int(1.0e20) {
+    None => ()
+    Some(n) =>
+      assert_true(false, msg="越界 Double 不应回绕成 " + n.to_string())
+  }
+  match @util.parse_double("1e3") {
+    Some(v) =>
+      assert_true(
+        @util.double_as_int(v) == Some(1000),
+        msg="正常指数仍可用",
+      )
+    None => assert_true(false, msg="1e3 应可解析")
+  }
+}

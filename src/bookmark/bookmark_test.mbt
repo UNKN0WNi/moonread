@@ -103,3 +103,51 @@ test "U5 非法 next_id 被拒绝" {
     Err(_) => ()
   }
 }
+
+///|
+/// R5：段内偏移随书签存档往返，旧档缺省 0。
+test "R5 anchor_offset 随存档往返" {
+  let s = @bookmark.new_store("book")
+  let loc = @paginator.locator_at_offset(0, 2, 9, "tail", 300)
+  let id = @bookmark.add(s, "书签", "", loc, "2026-12-01T00:00:00Z")
+  let text = @bookmark.to_json_text(s)
+  assert_true(text.contains("\"anchor_offset\":300"), msg=text)
+  match @bookmark.from_json_text(text) {
+    Err(e) => assert_true(false, msg=e)
+    Ok(back) => {
+      let b = @bookmark.find(back, id).unwrap()
+      assert_true(b.locator.anchor_offset == 300, msg="偏移应保留")
+    }
+  }
+  let old = "{\"book_key\":\"book\",\"version\":1,\"next_id\":2,\"items\":[{\"id\":1,\"label\":\"书签\",\"note\":\"\",\"chapter\":0,\"page\":2,\"total_pages\":9,\"anchor\":\"tail\",\"created\":\"2026-12-01T00:00:00Z\"}]}"
+  match @bookmark.from_json_text(old) {
+    Err(e) => assert_true(false, msg="旧档仍应可读：" + e)
+    Ok(back) =>
+      assert_true(
+        @bookmark.find(back, id).unwrap().locator.anchor_offset == 0,
+        msg="旧档缺省 0",
+      )
+  }
+}
+
+///|
+/// R11：编号到达 Int32 上限后进入耗尽状态，不再发出重复 id。
+test "R11 编号耗尽不再重复分配" {
+  let s = @bookmark.new_store("book")
+  let max = @paginator.locator_at(0, 0, 1, "")
+  let id = @bookmark.add(s, "末号", "", max, "2026-12-01T00:00:00Z")
+  assert_true(id == 1, msg="起始编号")
+  // 公开字段允许宿主构造接近耗尽的状态。
+  s.items[0] = @bookmark.Bookmark::{ ..s.items[0], id: 2147483647, }
+  s.next_serial = 2147483647
+  assert_true(
+    @bookmark.add(s, "超号", "", max, "2026-12-01T00:00:00Z") == -1,
+    msg="耗尽后应拒绝新增",
+  )
+  assert_true(s.items.length() == 1, msg="不应写出重复 id")
+  let text = @bookmark.to_json_text(s)
+  assert_true(
+    text.contains("\"exhausted\":true"),
+    msg="耗尽状态应持久化",
+  )
+}

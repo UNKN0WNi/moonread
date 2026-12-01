@@ -304,6 +304,10 @@ fn prefix_before(
         if cp == stop {
           return (out, true)
         }
+        // R4：隐藏子树没有进入排版，段内偏移不能把它们算进去。
+        if @render.is_hidden_element(child) {
+          continue
+        }
         let (sub, found) = prefix_before(child, stop, cp)
         out = out + sub
         if found {

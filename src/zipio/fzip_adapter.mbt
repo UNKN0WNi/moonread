@@ -66,17 +66,20 @@ fn has_utf16_bom(bytes : Array[Int32]) -> Bool {
 }
 
 ///|
-fn be16(d : FixedArray[Byte], i : Int32) -> Int32 {
-  d[i].to_int() * 256 + d[i + 1].to_int()
+fn le16(d : FixedArray[Byte], i : Int32) -> Int32 {
+  // ZIP APPNOTE：所有多字节整数都是小端。旧实现按大端读，
+  // 使 mimetype 的文件名长度与 UTF-8 标志位都被错读（E01）。
+  d[i].to_int() | (d[i + 1].to_int() << 8)
 }
 
 ///|
-fn be32(d : FixedArray[Byte], i : Int32) -> Int32 {
+fn le32(d : FixedArray[Byte], i : Int32) -> Int32 {
   // 用位移而非乘法：0xff << 24 会越过 Int32 正数范围，乘法在 debug 下 panic。
-  (d[i].to_int() << 24) |
-  (d[i + 1].to_int() << 16) |
-  (d[i + 2].to_int() << 8) |
-  d[i + 3].to_int()
+  // 最高字节为 0x80..0xff 时结果自然是负数，正好用于识别 ZIP64 哨兵。
+  d[i].to_int() |
+  (d[i + 1].to_int() << 8) |
+  (d[i + 2].to_int() << 16) |
+  (d[i + 3].to_int() << 24)
 }
 
 ///|
@@ -135,8 +138,8 @@ fn utf8_flags(d : FixedArray[Byte]) -> Array[Bool] {
   if eocd + 22 > n {
     return out
   }
-  let entries = be16(d, eocd + 10)
-  let mut o = be32(d, eocd + 16)
+  let entries = le16(d, eocd + 10)
+  let mut o = le32(d, eocd + 16)
   // ZIP64 的哨兵值按 Int32 解读会是负数；本函数只用于读标志位，
   // 遇到哨兵直接放弃，不能拿负下标去索引字节数组。
   if o < 0 {
@@ -150,8 +153,8 @@ fn utf8_flags(d : FixedArray[Byte]) -> Array[Bool] {
       d[o + 3].to_int() != 0x02 {
       break
     }
-    out.push((be16(d, o + 8) & 2048) != 0)
-    o = o + 46 + be16(d, o + 28) + be16(d, o + 30) + be16(d, o + 32)
+    out.push((le16(d, o + 8) & 2048) != 0)
+    o = o + 46 + le16(d, o + 28) + le16(d, o + 30) + le16(d, o + 32)
     k = k + 1
   }
   out
@@ -171,7 +174,7 @@ fn mimetype_warning(d : FixedArray[Byte]) -> String? {
       "首个本地 ZIP 头不是文件头，无法确认 mimetype 位置",
     )
   }
-  let name_len = be16(d, 26)
+  let name_len = le16(d, 26)
   if 30 + name_len > n {
     return Some("首个本地 ZIP 头的文件名越界")
   }
@@ -189,10 +192,10 @@ fn mimetype_warning(d : FixedArray[Byte]) -> String? {
       "'，不是 mimetype",
     )
   }
-  if be16(d, 8) != 0 {
+  if le16(d, 8) != 0 {
     return Some(
       "mimetype 必须 STORED 存放，实际 compression method=" +
-      be16(d, 8).to_string(),
+      le16(d, 8).to_string(),
     )
   }
   None
@@ -218,7 +221,41 @@ pub fn open_archive_from_bytes(
   raw : Bytes,
   budget_bytes : Int32,
 ) -> Result[ZipReport, String] {
+  // E12：预算参数必须在任何解压分配**之前**核验。旧实现等 fzip 解完、
+  // 结果被逐字节拷贝并解码后才检查，调用方传入的小预算根本约束不到
+  // 解压过程中的内存分配。
+  if budget_bytes <= 0 {
+    return Err(
+      "解压预算必须为正，实际 " +
+      budget_bytes.to_string() +
+      " 字节",
+    )
+  }
   let data = bytes_to_fixed(raw)
+  // fzip 0.8.8 的 UnzipOptions 只暴露 CRC 校验，不能传额度；
+  // 但 unzip_list 只读中央目录，可以在真正分配输出缓冲之前按声明的
+  // 解压后大小执行聚合上限。ZIP64 哨兵为负数时按未知大小跳过，
+  // 保留 fzip 自身的压缩比与总量防线。
+  let infos = @fzip.unzip_list(data) catch {
+    @fzip.FzipError(message~, ..) => return Err(adapter_error("fzip", message))
+  }
+  let mut declared = 0
+  for info in infos {
+    if info.original_size > 0 {
+      declared = declared + info.original_size
+      if declared > budget_bytes {
+        return Err(
+          "归档声明的解压后总量 " +
+          declared.to_string() +
+          " 字节超出预算 " +
+          budget_bytes.to_string() +
+          "（条目 '" +
+          info.name +
+          "'），已在实际解包前拒绝；确需打开请显式提高 budget_bytes",
+        )
+      }
+    }
+  }
   let unzipped = @fzip.unzip_sync(data) catch {
     @fzip.FzipError(message~, ..) => return Err(adapter_error("fzip", message))
   }

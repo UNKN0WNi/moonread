@@ -586,3 +586,36 @@ test "U6 空串字段按 schema 拒绝" {
     Ok(_) => panic()
   }
 }
+
+///|
+/// R3：删除首个子节点后，后续兄弟立即以新的 first-child 位置参与匹配。
+test "R3 删除首段后下一条规则看到实时兄弟序号" {
+  let set = rules(
+    "{\"version\":1,\"rules\":[" +
+    "{\"id\":\"del\",\"match\":{\"selector\":\"#first\"},\"action\":{\"type\":\"remove\"}}," +
+    "{\"id\":\"mark\",\"match\":{\"selector\":\"p:first-child\"},\"action\":{\"type\":\"set_style\",\"style\":{\"color\":\"red\"}}}]}",
+  )
+  let d = doc(
+    "<html><body><p id=\"first\">首段</p><p>次段</p></body></html>",
+  )
+  let applied = @rules.apply_rules(d, set)
+  let ps : Array[@xml.Element] = []
+  for e in @xml.descendants(applied.doc) {
+    if @xml.tag_is(e, "p") {
+      ps.push(e)
+    }
+  }
+  assert_true(
+    ps.length() == 1,
+    msg="首段应被删除" +
+      " tag=" +
+      applied.doc.tag +
+      " kids=" +
+      applied.doc.children.length().to_string(),
+  )
+  match @xml.get_attr(ps[0], "style") {
+    Some(v) =>
+      assert_true(@util.contains(v, "red"), msg="次段应成为 first-child")
+    None => assert_true(false, msg="次段未命中规则")
+  }
+}

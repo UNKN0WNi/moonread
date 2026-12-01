@@ -152,7 +152,7 @@ test "远程资源与 urn" {
 ///|
 test "data: 内嵌" {
   match @resource.resolve("OEBPS/a.opf", "data:image/png;base64,iVBORw0KGgo=") {
-    Inline(mt, data, b64) => {
+    Inline(mt, data, b64, _) => {
       assert_true(mt == "image/png", msg="媒体类型")
       assert_true(b64, msg="base64 标记")
       assert_true(data == "iVBORw0KGgo=", msg="载荷原样保留")
@@ -160,7 +160,7 @@ test "data: 内嵌" {
     _ => panic()
   }
   match @resource.resolve("OEBPS/a.opf", "data:text/css,p%7Bmargin%3A0%7D") {
-    Inline(mt, data, b64) => {
+    Inline(mt, data, b64, _) => {
       assert_true(mt == "text/css", msg="css 媒体类型")
       assert_true(!b64, msg="非 base64")
       assert_true(data == "p{margin:0}", msg="百分号解码：" + data)
@@ -236,7 +236,7 @@ test "B12 allow_inline=false 挡住内嵌资源" {
         @util.contains(reason, "不允许"),
         msg="原因应说明策略：" + reason,
       )
-    Inline(_, _, _) => panic() // 旧实现会走到这里
+    Inline(_, _, _, _) => panic() // 旧实现会走到这里
     _ => panic()
   }
   // 默认策略允许内嵌。
@@ -246,7 +246,7 @@ test "B12 allow_inline=false 挡住内嵌资源" {
       "data:text/plain;base64,aGk=",
       @resource.default_remote_policy(),
     ) {
-    Inline(mt, _, is_b64) => {
+    Inline(mt, _, is_b64, _) => {
       assert_true(mt == "text/plain", msg="媒体类型：" + mt)
       assert_true(is_b64, msg="标记为 base64")
     }
@@ -259,7 +259,7 @@ test "B12 allow_inline=false 挡住内嵌资源" {
 /// 也不该被当成「百分号解码失败」。
 test "B12 大写 DATA 与二进制千分号载荷" {
   match @resource.resolve("OEBPS/ch1.xhtml", "DATA:text/plain,hi") {
-    Inline(mt, payload, is_b64) => {
+    Inline(mt, payload, is_b64, _) => {
       assert_true(mt == "text/plain", msg="媒体类型：" + mt)
       assert_true(payload == "hi", msg="载荷：" + payload)
       assert_true(!is_b64, msg="非 base64")
@@ -268,7 +268,7 @@ test "B12 大写 DATA 与二进制千分号载荷" {
   }
   // 0xFF 0xFE 不是合法 UTF-8；旧实现返回 Invalid。
   match @resource.resolve("OEBPS/ch1.xhtml", "data:image/png,%FF%FE%00") {
-    Inline(mt, _, _) =>
+    Inline(mt, _, _, _) =>
       assert_true(mt == "image/png", msg="二进制内嵌仍可用：" + mt)
     _ => panic()
   }
@@ -287,7 +287,7 @@ test "B12 base64 预算按解码字节计" {
     @resource.resolve_with(
       "OEBPS/ch1.xhtml", "data:application/octet-stream;base64,AAAA", policy,
     ) {
-    Inline(_, _, _) => ()
+    Inline(_, _, _, _) => ()
     _ => panic()
   }
   // 8 个编码字符 = 6 字节，超出预算；旧实现只比长度 8 > 3 也超，
@@ -301,7 +301,7 @@ test "B12 base64 预算按解码字节计" {
     @resource.resolve_with(
       "OEBPS/ch1.xhtml", "data:application/octet-stream;base64,AAAAAAAA", policy6,
     ) {
-    Inline(_, _, _) => ()
+    Inline(_, _, _, _) => ()
     _ => panic()
   }
   // 带 `==` 的 4 字符载荷只解出 1 字节。
@@ -314,7 +314,7 @@ test "B12 base64 预算按解码字节计" {
     @resource.resolve_with(
       "OEBPS/ch1.xhtml", "data:application/octet-stream;base64,AA==", policy1,
     ) {
-    Inline(_, _, _) => ()
+    Inline(_, _, _, _) => ()
     _ => panic()
   }
 }
@@ -324,7 +324,7 @@ test "B12 base64 预算按解码字节计" {
 /// 返回不同的 Inline 载荷；合法 UTF-8 文本仍可读，但 `%` 被转义以保持单射。
 test "B12 内嵌载荷保留源字节" {
   let ff = match @resource.resolve("OEBPS/ch1.xhtml", "data:image/png,%FF") {
-    Inline(_, payload, is_b64) => {
+    Inline(_, payload, is_b64, _) => {
       assert_true(!is_b64, msg="非 base64")
       payload
     }
@@ -332,7 +332,7 @@ test "B12 内嵌载荷保留源字节" {
   }
   let quoted = match
     @resource.resolve("OEBPS/ch1.xhtml", "data:image/png,%25FF") {
-    Inline(_, payload, is_b64) => {
+    Inline(_, payload, is_b64, _) => {
       assert_true(!is_b64, msg="非 base64")
       payload
     }
@@ -345,7 +345,7 @@ test "B12 内嵌载荷保留源字节" {
   assert_true(ff == "%FF", msg="二进制规范串：" + ff)
   assert_true(quoted == "%25FF", msg="文本规范串：" + quoted)
   match @resource.resolve("OEBPS/ch1.xhtml", "data:text/plain,%E4%B8%AD%25FF") {
-    Inline(_, payload, _) =>
+    Inline(_, payload, _, _) =>
       assert_true(payload == "中%25FF", msg="UTF-8 文本：" + payload)
     _ => panic()
   }
@@ -364,7 +364,7 @@ test "B12 base64 百分号编码等价" {
     @resource.resolve_with(
       "OEBPS/ch1.xhtml", "data:application/octet-stream;base64,QQ==", policy,
     ) {
-    Inline(_, payload, is_b64) => {
+    Inline(_, payload, is_b64, _) => {
       assert_true(is_b64, msg="base64 标记")
       payload
     }
@@ -374,7 +374,7 @@ test "B12 base64 百分号编码等价" {
     @resource.resolve_with(
       "OEBPS/ch1.xhtml", "data:application/octet-stream;base64,QQ%3D%3D", policy,
     ) {
-    Inline(_, payload, is_b64) => {
+    Inline(_, payload, is_b64, _) => {
       assert_true(is_b64, msg="base64 标记")
       payload
     }
@@ -398,4 +398,51 @@ test "B12 相对引用的查询串被忽略并留下诊断" {
     _ => panic()
   }
   assert_true(notes.length() >= 1, msg="应留下诊断")
+}
+
+///|
+/// E07：`data:` 的 MIME 参数必须保真，charset 决定下游如何解释字节。
+test "E07 data URI 保留 MIME 参数" {
+  match
+    @resource.resolve("OEBPS/a.xhtml", "data:text/plain;charset=iso-8859-1,hi") {
+    Inline(mt, payload, is_b64, params) => {
+      assert_true(mt == "text/plain", msg="媒体类型：" + mt)
+      assert_true(payload == "hi", msg="载荷：" + payload)
+      assert_true(!is_b64, msg="非 base64")
+      assert_true(params == "charset=iso-8859-1", msg="参数：" + params)
+    }
+    _ => panic()
+  }
+}
+
+///|
+/// E08：base64 载荷里的空白不能计入预算，实际解码 1 字节即应放行。
+test "E08 forgiving base64 空白不计入预算" {
+  let policy = @resource.RemotePolicy::{
+    allow_remote: false,
+    allow_inline: true,
+    inline_budget_bytes: 1,
+  }
+  match
+    @resource.resolve_with(
+      "OEBPS/a.xhtml", "data:text/plain;base64,QQ%3D%3D%20", policy,
+    ) {
+    Inline(_, _, is_b64, _) =>
+      assert_true(is_b64, msg="带空白的 base64 仍应识别")
+    Invalid(reason) =>
+      assert_true(false, msg="1 字节不应被拒：" + reason)
+    _ => assert_true(false, msg="应归类为内嵌")
+  }
+}
+
+///|
+/// E09：EPUB 核心媒体类型表列明的字体别名必须被字体判定接受。
+test "E09 核心媒体类型的字体别名" {
+  for
+    mt in [
+      "application/vnd.ms-opentype", "application/font-woff", "application/font-woff2",
+      "application/x-font-woff",
+    ] {
+    assert_true(@resource.is_font_media(mt), msg="应识别字体：" + mt)
+  }
 }

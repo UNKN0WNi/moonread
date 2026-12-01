@@ -88,9 +88,30 @@ pub fn find_index(a : Archive, name : String) -> Int32? {
 
 ///|
 pub fn has(a : Archive, name : String) -> Bool {
-  match find_index(a, name) {
+  // E10/E11：存在性必须覆盖二进制条目。旧实现只查文本 items，
+  // 字体混淆资源在根目录明明存在却被判不存在，错误指向 OPF 子目录。
+  match find_any_index(a, name) {
     Some(_) => true
     None => false
+  }
+}
+
+///|
+/// 跨文本与二进制的统一名称索引。返回值前半段是 `items` 下标，
+/// 后半段（偏移 items.length()）是 `binaries` 下标（E11）。
+fn find_any_index(a : Archive, name : String) -> Int32? {
+  match find_index(a, name) {
+    Some(i) => Some(i)
+    None => {
+      let mut i = 0
+      while i < a.binaries.length() {
+        if a.binaries[i].0 == name {
+          return Some(a.items.length() + i)
+        }
+        i = i + 1
+      }
+      None
+    }
   }
 }
 
@@ -124,8 +145,13 @@ pub fn read_bytes(a : Archive, name : String) -> Result[Array[Int32], String] {
       return Ok(kv.1)
     }
   }
-  match find_index(a, name) {
-    Some(i) => Ok(@util.utf8_encode(a.items[i].1))
+  match find_any_index(a, name) {
+    Some(i) =>
+      if i < a.items.length() {
+        Ok(@util.utf8_encode(a.items[i].1))
+      } else {
+        Ok(a.binaries[i - a.items.length()].1)
+      }
     None => Err("归档 '" + a.name + "' 中不存在条目 '" + name + "'")
   }
 }
@@ -218,7 +244,7 @@ pub fn build_checked_with_raw(
       warnings.push("拒绝不安全条目名 '" + kv.0 + "'")
       continue
     }
-    match find_index(archive_with_binaries(name, kept, kept_bin), kv.0) {
+    match find_any_index(archive_with_binaries(name, kept, kept_bin), kv.0) {
       Some(_) => warnings.push("重复条目名 '" + kv.0 + "'，保留首个")
       None => {
         let raw_bytes = raw_bytes_of(raw_items, kv.0, @util.utf8_encode(kv.1))
@@ -245,7 +271,7 @@ pub fn build_checked_with_raw(
       warnings.push("拒绝不安全条目名 '" + kv.0 + "'")
       continue
     }
-    match find_index(archive_with_binaries(name, kept, kept_bin), kv.0) {
+    match find_any_index(archive_with_binaries(name, kept, kept_bin), kv.0) {
       Some(_) => warnings.push("重复条目名 '" + kv.0 + "'，保留首个")
       None => {
         let l = kv.1.length()

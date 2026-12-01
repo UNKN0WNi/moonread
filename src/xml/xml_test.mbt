@@ -1391,13 +1391,27 @@ test "X1 间接引用预定义实体给出字符而不是标记" {
 }
 
 ///|
-/// X1 的反例：替换文本里的数字字符引用会产生真正的 '<'，Attr 里非法。
-test "X1 属性经一般实体间接引入数字引用仍被拒绝" {
-  let src = "<!DOCTYPE x [<!ENTITY cmp \"&#60;\">]><x a=\"1 &cmp; 2\"/>"
-  match @xml.parse_document_with(src, @xml.strict_options()) {
+/// X01：字符引用在属性值里给字符数据，不是 WFC 禁止的标记。
+/// 直接 `&#60;` 与经一般实体引入的 `&#60;` 都应得到字面小于号。
+test "X01 属性值里的数字字符引用给出字面小于号" {
+  for
+    src in [
+      "<x a=\"1 &#60; 2\"/>", "<!DOCTYPE x [<!ENTITY cmp \"&#60;\">]><x a=\"1 &cmp; 2\"/>",
+    ] {
+    match @xml.parse_document_with(src, @xml.strict_options()) {
+      Err(e) => assert_true(false, msg="X01 不应拒绝：" + e)
+      Ok(root) =>
+        match @xml.get_attr(root, "a") {
+          Some(v) => assert_true(v == "1 < 2", msg="属性值：" + v)
+          None => assert_true(false, msg="属性丢了")
+        }
+    }
+  }
+  // 替换文本里的字面 '<' 仍违反 WFC。
+  let bad = "<!DOCTYPE x [<!ENTITY cmp \"<\">]><x a=\"&cmp;\"/>"
+  match @xml.parse_document_with(bad, @xml.strict_options()) {
     Err(e) => assert_true(@util.contains(e, "WFC"), msg=e)
-    Ok(_) =>
-      assert_true(false, msg="数字引用产生的 '<' 不得进属性值")
+    Ok(_) => assert_true(false, msg="字面 '<' 仍必须拒绝")
   }
 }
 
@@ -1528,5 +1542,178 @@ test "X5 文档级处理指令按序保留" {
       assert_true(names[1] == "inside", msg="元素内 PI")
       assert_true(names[2] == "after", msg="epilog PI")
     }
+  }
+}
+
+///|
+/// X02：一般实体的替换文本按词法上下文展开。属性里的 `&quot;` 仍是引号，
+/// CDATA 里的字面实体引用保持原样，不能被提前展开。
+test "X02 实体替换文本保留属性与 CDATA 边界" {
+  let src = "<!DOCTYPE x [<!ENTITY e \"<p a='&quot;v&quot;'>ok<![CDATA[&raw;]]></p>\">]><x>&e;</x>"
+  match @xml.parse_document_with(src, @xml.strict_options()) {
+    Err(e) => assert_true(false, msg="X02 不应拒绝：" + e)
+    Ok(root) => {
+      let ps = @xml.child_elements(root)
+      assert_true(ps.length() == 1, msg="一个 p")
+      let p = ps[0]
+      match @xml.get_attr(p, "a") {
+        Some(v) => assert_true(v == "\"v\"", msg="属性值：" + v)
+        None => assert_true(false, msg="属性丢了")
+      }
+      assert_true(@xml.text_content(p) == "ok&raw;", msg="CDATA 字面引用")
+    }
+  }
+}
+
+///|
+/// X03：XMLDecl 按产生式校验——standalone 可以直接跟在 version 后，
+/// 但伪属性之间必须有空白，encoding 必须符合 EncName。
+test "X03 XMLDecl 的独立可选字段与 EncName" {
+  match
+    @xml.parse_document_with(
+      "<?xml version=\"1.0\" standalone=\"yes\"?><x/>",
+      @xml.strict_options(),
+    ) {
+    Ok(_) => ()
+    Err(e) => assert_true(false, msg="合法 standalone 声明：" + e)
+  }
+  for
+    src in [
+      "<?xml version=\"1.0\"standalone=\"yes\"?><x/>", "<?xml version=\"1.0\" encoding=\"1bad\"?><x/>",
+    ] {
+    match @xml.parse_document_with(src, @xml.strict_options()) {
+      Err(_) => ()
+      Ok(_) => assert_true(false, msg="非法 XMLDecl 不应通过：" + src)
+    }
+  }
+}
+
+///|
+/// X04：实体替换文本里的数字 TAB 在属性引用处归一成空格；
+/// 源文档直接写的 `&#9;` 保留 TAB（与 Expat 一致）。
+test "X04 数字 TAB 按引用来源归一化" {
+  let via = "<!DOCTYPE x [<!ENTITY t \"&#9;\">]><x a=\"[&t;]\"/>"
+  let direct = "<x a=\"[&#9;]\"/>"
+  match @xml.parse_document_with(via, @xml.strict_options()) {
+    Err(e) => assert_true(false, msg=e)
+    Ok(root) =>
+      match @xml.get_attr(root, "a") {
+        Some(v) => assert_true(v == "[ ]", msg="实体来源：" + v)
+        None => assert_true(false, msg="属性丢了")
+      }
+  }
+  match @xml.parse_document_with(direct, @xml.strict_options()) {
+    Err(e) => assert_true(false, msg=e)
+    Ok(root) =>
+      match @xml.get_attr(root, "a") {
+        Some(v) => assert_true(v == "[\t]", msg="直接来源：" + v)
+        None => assert_true(false, msg="属性丢了")
+      }
+  }
+}
+
+///|
+/// X05：参数实体替换文本构造时先处理字符引用，由 `&#60;` 拼出的
+/// 一般实体声明必须被识别。
+test "X05 参数实体替换文本中的数字引用生成声明" {
+  let src = "<!DOCTYPE x [<!ENTITY % defs \"&#60;!ENTITY t 'Moon'&#62;\">%defs;]><x>&t;</x>"
+  match @xml.parse_document_with(src, @xml.strict_options()) {
+    Err(e) => assert_true(false, msg="X05 不应拒绝：" + e)
+    Ok(root) =>
+      assert_true(@xml.text_content(root) == "Moon", msg="实体应被声明")
+  }
+}
+
+///|
+/// X06：同一属性重复 ATTLIST 时首次绑定生效，后续 NMTOKENS 不能覆盖。
+test "X06 ATTLIST 首次绑定生效" {
+  let src = "<!DOCTYPE x [<!ATTLIST x a CDATA \" a   b \"><!ATTLIST x a NMTOKENS \"z\">]><x/>"
+  match @xml.parse_document_with(src, @xml.strict_options()) {
+    Err(e) => assert_true(false, msg=e)
+    Ok(root) =>
+      match @xml.get_attr(root, "a") {
+        Some(v) => assert_true(v == " a   b ", msg="默认值：" + v)
+        None => assert_true(false, msg="属性丢了")
+      }
+  }
+}
+
+///|
+/// X07：PITarget 必须是合法 Name，且保留名 xml 不能当普通目标。
+test "X07 strict 拒绝非法处理指令目标" {
+  for src in ["<x><?1abc d?></x>", "<x><? d?></x>", "<x><?xml d?></x>"] {
+    match @xml.parse_document_with(src, @xml.strict_options()) {
+      Err(_) => ()
+      Ok(_) => assert_true(false, msg="非法 PI 目标不应通过：" + src)
+    }
+  }
+  match @xml.parse_document_with("<x><?ok d?></x>", @xml.strict_options()) {
+    Err(e) => assert_true(false, msg=e)
+    Ok(_) => ()
+  }
+}
+
+///|
+/// X08：NameChar 使用 XML 1.0 的精确范围，U+0080 不是名称续字符。
+test "X08 strict 拒绝 U+0080 名称字符" {
+  let src = "<x a\u{80}=\"1\"/>"
+  match @xml.parse_document_with(src, @xml.strict_options()) {
+    Err(_) => ()
+    Ok(_) => assert_true(false, msg="U+0080 不应是 NameChar")
+  }
+}
+
+///|
+/// X09：命名空间声明逐字匹配大小写，XMLNS:p 不能绑定前缀。
+test "X09 XMLNS 大写不算命名空间声明" {
+  let src = "<x XMLNS:p=\"urn:x\"><p:y/></x>"
+  match @xml.parse_document_with(src, @xml.strict_options()) {
+    Err(e) => assert_true(@util.contains(e, "未绑定"), msg=e)
+    Ok(_) => assert_true(false, msg="未绑定前缀不应通过")
+  }
+}
+
+///|
+/// X10：DOCTYPE 头按产生式核验；未引用的内部实体也要检查字符引用。
+test "X10 DOCTYPE 头与实体值字符引用" {
+  for
+    src in [
+      "<!DOCTYPE x SYSTEM><x/>", "<!DOCTYPE x PUBLIC \"a\"><x/>", "<!DOCTYPE x [<!ENTITY unused \"&#0;\">]><x/>",
+    ] {
+    match @xml.parse_document_with(src, @xml.strict_options()) {
+      Err(_) => ()
+      Ok(_) => assert_true(false, msg="非法 DOCTYPE 不应通过：" + src)
+    }
+  }
+}
+
+///|
+/// X11：ATTLIST 默认值遵守 AttValue 文法，解码错误在 strict 上报。
+test "X11 ATTLIST 默认值不得含裸尖括号或非法引用" {
+  for
+    src in [
+      "<!DOCTYPE x [<!ATTLIST x a CDATA \"<\">]><x/>", "<!DOCTYPE x [<!ATTLIST x a CDATA \"&nope;\">]><x/>",
+    ] {
+    match @xml.parse_document_with(src, @xml.strict_options()) {
+      Err(_) => ()
+      Ok(_) => assert_true(false, msg="非法默认值不应通过：" + src)
+    }
+  }
+}
+
+///|
+/// X12：实体展开有全局预算。超限返回可区分错误，而不是无界分配。
+test "X12 实体展开预算耗尽返回错误" {
+  let chars : Array[Char] = []
+  let mut i = 0
+  while i < 4194306 {
+    chars.push('a')
+    i = i + 1
+  }
+  let big = @util.from_chars(chars)
+  let src = "<!DOCTYPE x [<!ENTITY big \"" + big + "\">]><x a=\"&big;\"/>"
+  match @xml.parse_document_with(src, @xml.strict_options()) {
+    Err(e) => assert_true(@util.contains(e, "预算"), msg=e)
+    Ok(_) => assert_true(false, msg="超限实体不应成功")
   }
 }

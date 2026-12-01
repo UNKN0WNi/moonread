@@ -1,0 +1,245 @@
+#!/usr/bin/env python3
+"""Regression tests for tools/render_html.py (compatibility review H01-H16).
+
+Builds minimal EPUBs in memory, runs the exporter, and asserts the observable
+behaviour demanded by the review. Standard library only.
+
+Usage: python3 tools/test_render_html.py
+"""
+from __future__ import annotations
+
+import io
+import sys
+import zipfile
+import tempfile
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import render_html as R  # noqa: E402
+
+MIMETYPE = b"application/epub+zip"
+CONTAINER = """<?xml version="1.0"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+ <rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles>
+</container>"""
+
+
+def opf(items: str, spine: str, extras: str = "") -> str:
+    return f"""<?xml version="1.0" encoding="utf-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="uid">
+ <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+  <dc:identifier id="uid">urn:test:1</dc:identifier>
+  <dc:title>测试书</dc:title>{extras}
+ </metadata>
+ <manifest>
+  <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+  {items}
+ </manifest>
+ <spine {spine}>
+  <itemref idref="c1"/><itemref idref="c2"/>
+ </spine>
+</package>"""
+
+
+NAV = """<?xml version="1.0" encoding="utf-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">
+<body><nav epub:type="toc"><ol>
+ <li><a href="c1.xhtml">第一章</a></li>
+ <li><a href="c2.xhtml">第二章</a></li>
+</ol></nav></body></html>"""
+
+
+def make_epub(files: dict[str, bytes | str]) -> Path:
+    fd, name = tempfile.mkstemp(suffix=".epub")
+    import os
+    os.close(fd)
+    with zipfile.ZipFile(name, "w") as z:
+        zi = zipfile.ZipInfo("mimetype")
+        zi.compress_type = zipfile.ZIP_STORED
+        z.writestr(zi, MIMETYPE)
+        z.writestr("META-INF/container.xml", CONTAINER)
+        for path, data in files.items():
+            z.writestr(path, data.encode("utf-8") if isinstance(data, str) else data)
+    return Path(name)
+
+
+def book(ch1: str, ch2: str = "<html><body><p>二</p></body></html>", nav: str = NAV) -> Path:
+    items = ('<item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/>'
+             '<item id="c2" href="c2.xhtml" media-type="application/xhtml+xml"/>')
+    return make_epub({
+        "OEBPS/content.opf": opf(items, ""),
+        "OEBPS/nav.xhtml": nav,
+        "OEBPS/c1.xhtml": ch1,
+        "OEBPS/c2.xhtml": ch2,
+    })
+
+
+def export(p: Path) -> dict:
+    return R.parse_epub(p)
+
+
+def html_of(info: dict, i: int = 0) -> str:
+    return info["chapters"][i]["html"]
+
+
+RESULTS: list[tuple[str, bool, str]] = []
+
+
+def check(code: str, cond: bool, msg: str = "") -> None:
+    RESULTS.append((code, bool(cond), msg))
+
+
+XHTML = 'xmlns="http://www.w3.org/1999/xhtml"'
+
+# H01: 同章锚点与跨章链接
+info = export(book(
+    f'<html {XHTML}><body><p id="top">一</p><a href="c1.xhtml#top">同章锚点</a>'
+    f'<a href="c2.xhtml">去二章</a></body></html>'))
+h = html_of(info)
+check("H01", 'data-ch="0"' in h and 'data-ch="1"' in h and 'data-frag="top"' in h,
+      f"same-book+next-chapter links: {h}")
+
+# H02: CDATA 正文
+info = export(book(
+    f'<html {XHTML}><body><p><![CDATA[CDATA 正文内容]]></p></body></html>'))
+check("H02", "CDATA 正文内容" in html_of(info), f"CDATA text: {html_of(info)}")
+
+# H03: 内部一般实体
+info = export(book(
+    f'<!DOCTYPE html [<!ENTITY words "实体展开的文字">]><html {XHTML}><body>'
+    f'<p>&words;</p></body></html>'))
+check("H03", "实体展开的文字" in html_of(info) and "&words;" not in html_of(info),
+      f"general entity: {html_of(info)}")
+
+# H04: aria-hidden 可见内容保留
+info = export(book(
+    f'<html {XHTML}><body><p aria-hidden="true">可见但辅助隐藏</p></body></html>'))
+h = html_of(info)
+check("H04", "可见但辅助隐藏" in h and 'aria-hidden="true"' in h, f"aria-hidden: {h}")
+
+# H05: ol reversed
+info = export(book(
+    f'<html {XHTML}><body><ol reversed="reversed" start="5"><li>甲</li><li>乙</li></ol></body></html>'))
+h = html_of(info)
+check("H05", "reversed" in h and 'start="5"' in h, f"ol reversed: {h}")
+
+# H06: pre 内联树 + 隐藏后代
+info = export(book(
+    f'<html {XHTML}><body><pre>甲<span id="inside" hidden="hidden">隐藏</span>乙'
+    f'<code id="ci">码</code></pre></body></html>'))
+h = html_of(info)
+check("H06", "隐藏" not in h and 'id="ci"' in h and "甲" in h and "乙" in h,
+      f"pre tree: {h}")
+
+# H07: data: 图片
+png_data = ("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAF"
+            "AAH/q842iQAAAABJRU5ErkJggg==")
+info = export(book(
+    f'<html {XHTML}><body><p><img alt="点" src="data:image/png;base64,{png_data}"/></p></body></html>'))
+h = html_of(info)
+check("H07", "data:image/png" in h and "missing-image" not in h, f"data image: {h[:200]}")
+
+# H08: 内联 SVG 引用归档图片
+# 需要先造带图片的 epub
+img_epub = make_epub({
+    "OEBPS/content.opf": opf(
+        '<item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/>'
+        '<item id="c2" href="c2.xhtml" media-type="application/xhtml+xml"/>'
+        '<item id="pic" href="pic.png" media-type="image/png"/>', ""),
+    "OEBPS/nav.xhtml": NAV,
+    "OEBPS/c1.xhtml": (f'<html {XHTML}><body><svg xmlns="http://www.w3.org/2000/svg" '
+                       f'width="20" height="20"><image href="pic.png" width="20" height="20"/>'
+                       f'</svg></body></html>'),
+    "OEBPS/c2.xhtml": "<html><body><p>二</p></body></html>",
+    "OEBPS/pic.png": bytes.fromhex("89504e470d0a1a0a"),
+})
+info = export(img_epub)
+h = html_of(info)
+check("H08", "data:" in h and 'href="pic.png"' not in h, f"svg image ref: {h[:200]}")
+
+# H09: base href（图片放到 sub/ 下；链接指向 sub/ 里的后续章）
+_h09 = make_epub({
+    "OEBPS/content.opf": opf(
+        '<item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/>'
+        '<item id="c2" href="sub/c2.xhtml" media-type="application/xhtml+xml"/>', ""),
+    "OEBPS/nav.xhtml": NAV,
+    "OEBPS/c1.xhtml": (f'<html {XHTML}><head><base href="sub/"/></head><body>'
+                       f'<p><img alt="图" src="p.png"/></p><a href="c2.xhtml">链接</a></body></html>'),
+    "OEBPS/sub/c2.xhtml": "<html><body><p>二</p></body></html>",
+    "OEBPS/sub/p.png": bytes.fromhex("89504e470d0a1a0a"),
+})
+info = export(_h09)
+h = html_of(info)
+check("H09", "data:image/png" in h and 'data-ch="1"' in h, f"base href: {h}")
+
+# H10: 目录图文混排标签
+nav_img = """<?xml version="1.0" encoding="utf-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">
+<body><nav epub:type="toc"><ol>
+ <li><a href="c1.xhtml">图文<img alt="混排"/>目录</a></li>
+</ol></nav></body></html>"""
+info = export(book(f'<html {XHTML}><body><p>一</p></body></html>', nav=nav_img))
+titles = [t["title"] for t in info["toc"]]
+check("H10", any("混排" in t for t in titles), f"nav label: {titles}")
+
+# H11: 语义属性
+info = export(book(
+    f'<html {XHTML}><body><p><abbr title="世界卫生组织">WHO</abbr> '
+    f'<time datetime="2026-12-01">今天</time> '
+    f'<span aria-label="注意">!</span></p></body></html>'))
+h = html_of(info)
+check("H11", 'title="世界卫生组织"' in h and 'datetime="2026-12-01"' in h
+      and 'aria-label="注意"' in h, f"semantic attrs: {h}")
+
+# H12: body 锚点 ID + 锚点查询范围
+info = export(book(f'<html {XHTML}><body id="chapter-start"><p>一</p></body></html>'))
+h = html_of(info)
+check("H12", 'id="chapter-start"' in h, f"body id: {h}")
+
+# H13: SVG 主动内容清洗
+info = export(book(
+    f'<html {XHTML}><body><svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)">'
+    f'<script>alert(2)</script><circle r="1" onclick="alert(3)"/></svg></body></html>'))
+h = html_of(info)
+check("H13", "onload" not in h and "onclick" not in h and "<script" not in h
+      and "<circle" in h, f"svg sanitize: {h}")
+
+# H14: display:none;display:block 级联
+info = export(book(
+    f'<html {XHTML}><body><p style="display:none;display:block">最终可见</p></body></html>'))
+check("H14", "最终可见" in html_of(info), f"css cascade: {html_of(info)}")
+
+# H15: 空 alt 装饰图（用合法 data: 图保证进入 <img> 分支）
+info = export(book(
+    f'<html {XHTML}><body><p><img alt="" src="data:image/png;base64,{png_data}"/></p></body></html>'))
+h = html_of(info)
+check("H15", '<img alt="" ' in h, f"empty alt: {h}")
+
+# H16: 标题含 __CHAPTERS__ —— 用唯一标题构造
+_h16_opf = opf(
+    '<item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/>'
+    '<item id="c2" href="c2.xhtml" media-type="application/xhtml+xml"/>', "",
+).replace("<dc:title>测试书</dc:title>", "<dc:title>__CHAPTERS__ 字样</dc:title>")
+heavy = make_epub({
+    "OEBPS/content.opf": _h16_opf,
+    "OEBPS/nav.xhtml": NAV,
+    "OEBPS/c1.xhtml": f'<html {XHTML}><body><p>一</p></body></html>',
+    "OEBPS/c2.xhtml": f'<html {XHTML}><body><p>二</p></body></html>',
+})
+with tempfile.TemporaryDirectory() as td:
+    out = Path(td) / "out.html"
+    R.render(heavy, out)
+    doc = out.read_text(encoding="utf-8")
+check("H16", "var chapters = " in doc and "<title>__CHAPTERS__ 字样</title>" in doc,
+      f"template once: title kept, placeholder replaced once")
+
+
+if __name__ == "__main__":
+    ok = 0
+    for code, passed, msg in RESULTS:
+        flag = "PASS" if passed else "FAIL"
+        if passed:
+            ok += 1
+        print(f"[{flag}] {code} {msg}")
+    print(f"\n{ok}/{len(RESULTS)} passed")
+    sys.exit(0 if ok == len(RESULTS) else 1)

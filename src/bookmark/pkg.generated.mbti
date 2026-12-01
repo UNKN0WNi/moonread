@@ -48,6 +48,7 @@ pub(all) struct Store {
   book_key : String
   items : Array[Bookmark]
   mut next_serial : Int32
+  mut exhausted : Bool
 }
 
 // Type aliases

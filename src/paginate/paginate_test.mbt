@@ -715,3 +715,23 @@ test "R6 无合法切点时整块移到下一页再切" {
   assert_true(@paginate.approx_eq(r.pages[2].used, 2.0), msg="末页 2 行")
   all_pass("R6", blocks, p)
 }
+
+///|
+/// R13：连续标题作为一条 keep-with-next 链，能同页时不拆页。
+test "R13 连续标题链不被第二个标题拆开" {
+  let p = no_break_policy()
+  // 两级标题各 2.0，正文 3 行 × 1.0 = 3.0，总计 7.0 < 页内容高 10.0。
+  // 两个标题都带 break_before（heading_block 默认），第二个标题的断页
+  // 不能覆盖第一个标题的 keep_with_next。
+  let h1 = @paginate.heading_block("h1", 2.0)
+  let h2 = @paginate.heading_block("h2", 2.0)
+  let body = @paginate.text_block("body", 3, 1.0)
+  let blocks = [h1, h2, body]
+  let result = @paginate.paginate(blocks, p)
+  assert_true(result.error.length() == 0, msg=result.error)
+  assert_true(
+    result.pages.length() == 1,
+    msg="应同页，实际 " + result.pages.length().to_string(),
+  )
+  assert_true(result.pages[0].fragments.length() == 3, msg="三段都在首页")
+}
