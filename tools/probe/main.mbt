@@ -73,9 +73,15 @@ fn chapter_attrs_of(cp : @core.ChapterPages) -> Array[@jsonio.Json] {
 }
 
 ///|
-fn toc_evidence(b : @core.Book) -> (Array[@jsonio.Json], Array[@jsonio.Json]) {
+/// 目录证据：分开的标签/目标集合 + 有序的 [level, label, target] 三元组。
+/// T01：只分别核对标签集 / 目标集时，把两个条目的目标互换依然全过；
+/// 有序三元组把「标签、目标、层级」绑定在同一个条目上，互换或错层都会被发现。
+fn toc_evidence(
+  b : @core.Book,
+) -> (Array[@jsonio.Json], Array[@jsonio.Json], Array[@jsonio.Json]) {
   let labels : Array[@jsonio.Json] = []
   let targets : Array[@jsonio.Json] = []
+  let entries : Array[@jsonio.Json] = []
   let toc = @toc.from_book(b.epub)
   if toc.source != "spine-fallback" {
     for it in @toc.depth_first(toc.items) {
@@ -83,9 +89,16 @@ fn toc_evidence(b : @core.Book) -> (Array[@jsonio.Json], Array[@jsonio.Json]) {
       let target = it.path +
         (if it.fragment.length() > 0 { "#" + it.fragment } else { "" })
       targets.push(@jsonio.j_str(target))
+      entries.push(
+        @jsonio.j_arr([
+          @jsonio.j_int(it.level),
+          @jsonio.j_str(it.label),
+          @jsonio.j_str(target),
+        ]),
+      )
     }
   }
-  (labels, targets)
+  (labels, targets, entries)
 }
 
 ///|
@@ -137,6 +150,7 @@ fn probe_file(path : String, key : String) -> (String, @jsonio.Json) {
         ("chapter_nodes", @jsonio.j_arr([])),
         ("toc_labels", @jsonio.j_arr([])),
         ("toc_targets", @jsonio.j_arr([])),
+        ("toc_entries", @jsonio.j_arr([])),
         ("chapter_attrs", @jsonio.j_arr([])),
         ("chapter_titles", @jsonio.j_arr([])),
         ("modified", @jsonio.j_str("")),
@@ -199,7 +213,7 @@ fn probe_file(path : String, key : String) -> (String, @jsonio.Json) {
         }
         i = i + 1
       }
-      let (toc_labels, toc_targets) = toc_evidence(b)
+      let (toc_labels, toc_targets, toc_entries) = toc_evidence(b)
       [
         ("title", @jsonio.j_str(b.epub.metadata.title)),
         ("chapters", @jsonio.j_int(paths.length())),
@@ -226,6 +240,7 @@ fn probe_file(path : String, key : String) -> (String, @jsonio.Json) {
         ("chapter_nodes", @jsonio.j_arr(chapter_nodes)),
         ("toc_labels", @jsonio.j_arr(toc_labels)),
         ("toc_targets", @jsonio.j_arr(toc_targets)),
+        ("toc_entries", @jsonio.j_arr(toc_entries)),
         ("chapter_attrs", @jsonio.j_arr(chapter_attrs)),
         ("chapter_titles", @jsonio.j_arr(chapter_titles)),
         ("modified", @jsonio.j_str(b.epub.metadata.modified)),

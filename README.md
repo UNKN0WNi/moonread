@@ -35,9 +35,13 @@ python3 tools/render_html.py book.epub -o ./preview.html
 ```bash
 # 安装 MoonBit: https://www.moonbitlang.com/download/
 moon run --target native apps/epub-cli /path/to/book.epub
+# JS 目标同样可用（书路径取最后一个参数，与 native 一致）
+node _build/js/debug/build/apps/epub-cli/epub-cli.js /path/to/book.epub
 ```
 
 从磁盘读真实字节 → fzip 解压 → 内核打开 → 打印元数据、目录和逐章分页报告。
+native 与 JS 的 `@env.args()` 前缀长度不同（Node 的 `process.argv` 多一个脚本名），
+CLI 统一取末位作为书路径，两个后端都能直接打开合法 EPUB。
 
 ### 跑示例与验证
 
@@ -66,7 +70,7 @@ bash scripts/ci.sh              # 全部本地检查
 
 本仓库交付的是**阅读内核 + 最小 CLI**，不是完整阅读器应用；桌面壳见 [MoonRead Desktop](https://github.com/UNKN0WNi/moonread-desktop)，Web 壳由宿主提供。DRM / 加密 EPUB 只检测不解密，`Backend::Crater` 尚未接入真实渲染器。
 
-当前验证：四端 `moon check --deny-warn` 零警告、四端各 252 项测试通过、native / js / wasm-gc 输出一致，JSON 校验、`moon prove` 形式化证明，以及 29 本 EPUB（27 本自建 + 2 本真实公版书）的内核对账全部通过。27 本自建样书在 `tests/fixtures/manifest.json` 里逐本声明了 EPUBCheck 期望（16 本 `valid` 必须 0 错误、11 本 `invalid` 声明理由），由 `tools/epubcheck.py` 执行。
+当前验证：四端 `moon check --deny-warn` 零警告、四端测试通过、native / js / wasm-gc 输出一致，JSON 校验、`moon prove` 形式化证明，以及自建与复核样书的内核对账全部通过。语料断言按章定位、标签/目标/层级/属性成对校验（`tools/corpus_check.py --self-test` 可检出互换目标与跨章顶替），拼错的断言键会被 manifest 校验拒绝。`tests/fixtures/manifest.json` 与 `tests/review-cases/manifest.json` 逐本声明了 EPUBCheck 期望，由 `tools/epubcheck.py` 对两份清单执行。HTML 导出器另有 `tools/test_render_html.py`（H01–H16 回归）与 `tools/export_check.py`（浏览器侧导航/锚点/资源/隔离契约门禁），均在 CI 中运行。
 
 ## License
 

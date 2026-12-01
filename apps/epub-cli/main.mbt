@@ -1,5 +1,6 @@
 ///|
 /// 真实 EPUB 读取器：moon run --target native apps/epub-cli <path.epub>
+/// JS 目标同样可用：node _build/js/debug/build/apps/epub-cli/epub-cli.js <path.epub>
 ///
 /// 链路：@fs 读原始字节 -> @zipio(fzip) 解压 -> @core.open_book -> 结构报告。
 /// 这是「fzip 已真正接入」的可执行证据：输入是磁盘上的真实 .epub，
@@ -12,12 +13,28 @@ fn fail(msg : String) -> Unit {
 }
 
 ///|
+/// 取用户给的书路径。**按后端统一参数位置**（C01）：native 的 `@env.args()`
+/// 是 `[程序, 书]`；JS 目标底层是 Node 的 `process.argv`，为
+/// `[node, 脚本, 书]`——固定取 args[1] 在 JS 下会读到 CLI 自己的 .js 文件，
+/// 于是「普通合法 EPUB」也报 ZIP 缺 EOCD。两种后端里书都在**最后一个**参数，
+/// 取末位即可统一；native 仍保持原有行为。
+fn book_path(args : Array[String]) -> String? {
+  if args.length() < 2 {
+    return None
+  }
+  Some(args[args.length() - 1])
+}
+
+///|
 fn main {
   let args = @env.args()
-  if args.length() < 2 {
-    fail("用法：moon run --target native apps/epub-cli <path.epub>")
+  let path = match book_path(args) {
+    Some(p) => p
+    None => {
+      fail("用法：moon run --target native apps/epub-cli <path.epub>")
+      panic()
+    }
   }
-  let path = args[1]
   let raw = @fs.read_file_to_bytes(path) catch {
     _ => {
       fail("无法读取文件：" + path)

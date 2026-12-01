@@ -39,7 +39,39 @@ VERIFY_FIELDS = (
     "open_error_contains",
     "min_blocks",
     "min_pages_total",
+    # T01：按章定位 + 稳定 ID 的有序结构断言，标签/目标/层级/属性成对校验。
+    "toc_entries",
+    "toc_entry_at",
+    "nodes_at",
+    "attrs_at",
 )
+
+
+def validate_verify_spec(spec, tag: str) -> list[str]:
+    """T02：拼错的断言键不能悄悄退化成「没有断言」。
+
+    返回问题列表：未知 assertion 键必须报错；非空 verify 若没有任何有效检查
+    也必须报错（例如把 chapter_text_exact 拼错后，verify_checks 会返回空）。
+    """
+    problems: list[str] = []
+    if spec is None:
+        return problems
+    if not isinstance(spec, dict):
+        problems.append(f"{tag}: verify 必须是对象，实际 {type(spec).__name__}")
+        return problems
+    if not spec:
+        return problems
+    unknown = [k for k in spec if k not in VERIFY_FIELDS]
+    for k in unknown:
+        problems.append(f"{tag}: verify 含未知 assertion 键 {k!r}")
+    # 至少要有一条能被 verify_checks 真正执行的检查。
+    effective = [k for k in spec if k in VERIFY_FIELDS]
+    if not effective:
+        problems.append(
+            f"{tag}: verify 非空但没有有效 assertion（键 {sorted(spec)}）——"
+            "疑似拼写错误，拒绝静默跳过"
+        )
+    return problems
 
 
 def verify_self_test():
@@ -64,12 +96,43 @@ def verify_self_test():
         ({"open_error_contains": "OPF"}, good, True),
         ({"open_error_contains": "OPF"}, {**good, "open_error": ""}, False),
     ]
+    # T01：目录条目目标互换 / 层级错放必须被有序三元组检出。
+    toc_good = {
+        "toc_entries": [[0, "A", "a.xhtml"], [0, "B", "b.xhtml"]],
+        "chapter_nodes": [
+            [["strong", "Bold"], ["p", "One"]],
+            [["em", "Italic"]],
+        ],
+        "chapter_attrs": [[["p", "id", "one"]], []],
+    }
+    cases += [
+        ({"toc_entries": [[0, "A", "a.xhtml"], [0, "B", "b.xhtml"]]}, toc_good, True),
+        # 互换 A、B 的目标——旧版分开核对 labels/targets 集合时全过，新版必须失败。
+        ({"toc_entries": [[0, "A", "a.xhtml"], [0, "B", "b.xhtml"]]},
+         {**toc_good, "toc_entries": [[0, "A", "b.xhtml"], [0, "B", "a.xhtml"]]}, False),
+        # 层级错放也要失败。
+        ({"toc_entries": [[0, "A", "a.xhtml"], [0, "B", "b.xhtml"]]},
+         {**toc_good, "toc_entries": [[0, "A", "a.xhtml"], [1, "B", "b.xhtml"]]}, False),
+        ({"toc_entry_at": [[1, 0, "B", "b.xhtml"]]}, toc_good, True),
+        ({"toc_entry_at": [[1, 0, "B", "a.xhtml"]]}, toc_good, False),
+        # 节点跨章顶替：第 1 章没有 em，不能用第 2 章的 em 代过。
+        ({"nodes_at": [[0, "strong", "Bold"]]}, toc_good, True),
+        ({"nodes_at": [[0, "em", "Italic"]]}, toc_good, False),
+        ({"attrs_at": [[0, "p", "id", "one"]]}, toc_good, True),
+        ({"attrs_at": [[0, "p", "id", "two"]]}, toc_good, False),
+    ]
     for spec, evidence, expected in cases:
         results = verify_checks(spec, evidence)
         passed = bool(results) and all(ok for _, ok in results)
         if passed != expected:
             raise AssertionError(f"断言自检失败：{spec!r} / {evidence!r}")
-    print("== 断言自检：删中段 / 删光输出 / 丢节点 / 空错误均可被检出 ==")
+    # T02：未知键与非空但无有效断言必须被 manifest 校验拦下。
+    vbad = validate_verify_spec({"chapter_text_exacte": ["x"]}, "books/bad.epub")
+    if not vbad:
+        raise AssertionError("T02 自检失败：拼错的断言键未被拒绝")
+    if validate_verify_spec({"chapter_text": [["x"]]}, "books/ok.epub"):
+        raise AssertionError("T02 自检失败：合法断言被误拒")
+    print("== 断言自检：删中段/互换目标/跨章顶替/拼错断言键均可被检出 ==")
 
 
 def verify_checks(spec, got):
@@ -86,6 +149,7 @@ def verify_checks(spec, got):
     attrs = got.get("chapter_attrs", []) or []
     labels = got.get("toc_labels", []) or []
     targets = got.get("toc_targets", []) or []
+    entries = got.get("toc_entries", []) or []
     pages = got.get("chapter_pages", []) or []
 
     for field in VERIFY_FIELDS:
@@ -116,6 +180,31 @@ def verify_checks(spec, got):
                 else:
                     ok = needle in pool
                 add(f"{field}~{needle}", ok)
+        elif field == "toc_entries":
+            # T01：按 depth-first 顺序，[level, label, target] 三元组整条比对。
+            # 互换两个条目的目标 / 错放层级都会失败——旧版分开核对集合不会。
+            for i, triple in enumerate(want):
+                got_triple = entries[i] if i < len(entries) else None
+                add(f"toc_entries[{i}]={triple}", got_triple == list(triple))
+        elif field == "toc_entry_at":
+            # [index, level, label, target]：只断言指定序号的那一条，稳定序号定位。
+            for spec in want:
+                i, level, label, target = spec
+                got_triple = entries[i] if 0 <= i < len(entries) else None
+                add(f"toc_entry_at[{i}]={[level, label, target]}",
+                    got_triple == [level, label, target])
+        elif field == "nodes_at":
+            # [chapter_index, name, text]：节点必须出现在**指定章**，不能跨章顶替。
+            for spec in want:
+                i, name, text = spec
+                chapter = nodes[i] if 0 <= i < len(nodes) else []
+                add(f"nodes_at[{i}]={[name, text]}", [name, text] in chapter)
+        elif field == "attrs_at":
+            # [chapter_index, tag, attr, value]：属性按章定位，错误章的节点不能代过。
+            for spec in want:
+                i, tag, key, value = spec
+                chapter = attrs[i] if 0 <= i < len(attrs) else []
+                add(f"attrs_at[{i}]={[tag, key, value]}", [tag, key, value] in chapter)
         elif field == "nodes":
             flat = [pair for chapter in nodes for pair in chapter]
             for pair in want:
@@ -170,6 +259,7 @@ def check_manifests(corpus_dirs):
                 for k in REQUIRED_EXPECT:
                     if k not in exp:
                         problems.append(f"{tag}: expect 缺少 {k!r}")
+            problems.extend(validate_verify_spec(b.get("verify"), tag))
             book_path = (d / b.get("file", "")).resolve()
             if not book_path.exists():
                 problems.append(f"{tag}: 语料文件不存在 {b.get('file')}")

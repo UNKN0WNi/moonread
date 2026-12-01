@@ -103,6 +103,14 @@ def main() -> int:
         help="把实际错误码写回 manifest 的 check.codes（只对 expect=invalid 的样书）",
     )
     ap.add_argument("--verbose", action="store_true", help="打印每条错误信息")
+    ap.add_argument(
+        "--manifest",
+        action="append",
+        default=None,
+        help="要检查的 manifest 路径（可多次给）。默认只查 tests/fixtures；"
+             "T03 要求复核样书也声明输入合规预期，CI 会额外传入 "
+             "tests/review-cases/manifest.json",
+    )
     args = ap.parse_args()
 
     found = find_checker(args.jar)
@@ -116,56 +124,66 @@ def main() -> int:
     cmd, desc = found
     print(f"== EPUBCheck：{desc} ==")
 
-    manifest_path = FIXTURES / "manifest.json"
-    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    books = manifest.get("books", [])
+    # 默认只查自建 fixtures；--manifest 可追加复核样书等目录（T03）。
+    manifest_paths = (
+        [(ROOT / p).resolve() if not Path(p).is_absolute() else Path(p).resolve()
+         for p in args.manifest]
+        if args.manifest
+        else [FIXTURES / "manifest.json"]
+    )
     bad = 0
-    updated = False
-    for b in books:
-        name = b.get("name", Path(b["file"]).stem)
-        expect = b.get("check", {}).get("expect", "valid")
-        codes_expected = b.get("check", {}).get("codes", [])
-        epub = FIXTURES / b["file"]
-        if not epub.exists():
-            print(f"  FAIL {name}: 文件不存在 {epub}")
-            bad += 1
-            continue
-        try:
-            messages, _raw = run_checker(cmd, epub)
-        except (RuntimeError, OSError) as e:
-            print(f"  FAIL {name}: {e}")
-            bad += 1
-            continue
-        codes = messages_to_codes(messages)
-        errors = [m for m in messages if is_error(m)]
-        if expect == "valid":
-            if errors:
+    total = 0
+    for manifest_path in manifest_paths:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        base = manifest_path.parent
+        books = manifest.get("books", [])
+        print(f"-- {manifest_path.relative_to(ROOT)}（{len(books)} 本）")
+        updated = False
+        for b in books:
+            total += 1
+            name = b.get("name", Path(b["file"]).stem)
+            expect = b.get("check", {}).get("expect", "valid")
+            codes_expected = b.get("check", {}).get("codes", [])
+            epub = base / b["file"]
+            if not epub.exists():
+                print(f"  FAIL {name}: 文件不存在 {epub}")
                 bad += 1
-                print(f"  FAIL {name}: 期望 0 错误，实际 {len(errors)} 个 {codes}")
-                if args.verbose:
-                    for m in errors[:8]:
-                        print(f"        {code_of(m)} {m.get('message')}")
+                continue
+            try:
+                messages, _raw = run_checker(cmd, epub)
+            except (RuntimeError, OSError) as e:
+                print(f"  FAIL {name}: {e}")
+                bad += 1
+                continue
+            codes = messages_to_codes(messages)
+            errors = [m for m in messages if is_error(m)]
+            if expect == "valid":
+                if errors:
+                    bad += 1
+                    print(f"  FAIL {name}: 期望 0 错误，实际 {len(errors)} 个 {codes}")
+                    if args.verbose:
+                        for m in errors[:8]:
+                            print(f"        {code_of(m)} {m.get('message')}")
+                else:
+                    print(f"  ok   {name}: 0 错误")
             else:
-                print(f"  ok   {name}: 0 错误")
-        else:
-            reason = b.get("check", {}).get("reason", "")
-            if not errors:
-                bad += 1
-                print(f"  FAIL {name}: 声明为故意非法（{reason}），检查器却 0 错误")
-            elif codes_expected and codes != sorted(codes_expected):
-                bad += 1
-                print(f"  FAIL {name}: 期望错误码 {codes_expected}，实际 {codes}")
-            else:
-                print(f"  ok   {name}: 故意非法，{len(errors)} 个错误 {codes}")
-            if args.update_codes and codes != codes_expected:
-                b.setdefault("check", {})["codes"] = codes
-                updated = True
-    if args.update_codes and updated:
-        manifest_path.write_text(
-            json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
-        )
-        print("  已回填 manifest 的 check.codes")
-    total = len(books)
+                reason = b.get("check", {}).get("reason", "")
+                if not errors:
+                    bad += 1
+                    print(f"  FAIL {name}: 声明为故意非法（{reason}），检查器却 0 错误")
+                elif codes_expected and codes != sorted(codes_expected):
+                    bad += 1
+                    print(f"  FAIL {name}: 期望错误码 {codes_expected}，实际 {codes}")
+                else:
+                    print(f"  ok   {name}: 故意非法，{len(errors)} 个错误 {codes}")
+                if args.update_codes and codes != codes_expected:
+                    b.setdefault("check", {})["codes"] = codes
+                    updated = True
+        if args.update_codes and updated:
+            manifest_path.write_text(
+                json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+            )
+            print("  已回填 manifest 的 check.codes")
     print(f"  {total - bad}/{total} 本符合声明")
     return 1 if bad else 0
 

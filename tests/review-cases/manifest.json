@@ -114,7 +114,7 @@
         "chapters": 1,
         "toc_items": 1,
         "resources": 3,
-        "pages_total": 2
+        "pages_total": 1
       },
       "check": {
         "expect": "valid"
@@ -125,8 +125,12 @@
             "Café © 2008"
           ]
         ],
-        "toc_labels": [
-          "Wanted"
+        "toc_entry_at": [
+          [0, 0, "Wanted", "OPS/ch.xhtml"]
+        ],
+        "nodes_at": [
+          [0, "h2", "Tables"],
+          [0, "p", "Café © 2008"]
         ]
       }
     },
@@ -140,7 +144,7 @@
         "chapters": 1,
         "toc_items": 1,
         "resources": 3,
-        "pages_total": 2
+        "pages_total": 1
       },
       "check": {
         "expect": "valid"
