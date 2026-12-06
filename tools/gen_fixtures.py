@@ -424,7 +424,7 @@ def write_epub(path: Path, name: str, s, *, omit_container=False, mimetype_last=
                 z,
                 "META-INF/encryption.xml",
                 '<?xml version="1.0" encoding="utf-8"?>\n'
-                '<encryption xmlns="https://www.w3.org/2001/04/xmlenc#"\n'
+                '<encryption xmlns="http://www.w3.org/2001/04/xmlenc#"\n'
                 '           xmlns:epub="http://www.idpf.org/2007/ops">\n'
                 '  <EncryptedModule catalog="true" '
                 'NameSpace="urn:oasis:names:tc:opendocument:xmlns:container">\n'

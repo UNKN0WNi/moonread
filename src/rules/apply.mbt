@@ -667,10 +667,18 @@ pub fn set_attr(
   value : String,
 ) -> @xml.Element {
   let want = @util.ascii_lower(name)
+  let want_has_prefix = @util.contains(name, ":")
   let attrs : Array[(String, String)] = []
   let mut replaced = false
   for kv in el.attrs {
-    if @util.ascii_lower(@xml.local_name(kv.0)) == want {
+    // RUL-01：按完整限定名匹配。旧实现按 local_name 匹配，设置 `href` 时会
+    // 连带改写 `xlink:href`——XML Namespaces 1.0 下它们是两个不同属性。
+    let same = if want_has_prefix {
+      @util.ascii_lower(kv.0) == want
+    } else {
+      !@util.contains(kv.0, ":") && @util.ascii_lower(kv.0) == want
+    }
+    if same {
       attrs.push((kv.0, value))
       replaced = true
     } else {

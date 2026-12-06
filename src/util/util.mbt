@@ -113,9 +113,12 @@ pub fn ascii_lower(s : String) -> String {
 }
 
 ///|
-/// 去掉首尾空白（XML/JSON 的空白定义：空格、制表、换行、回车）。
+/// 去掉首尾空白（XML 1.0 §2.3 的 S：空格、制表、换行、回车）。
+///
+/// 不含 U+000C（FF）：它既不是 S，也不是 XML Char 产生式允许的码位，
+/// 旧实现把它当空白会让严格模式放行非良构文档（XML-08）。
 pub fn is_xml_space(c : Char) -> Bool {
-  c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\u{0c}'
+  c == ' ' || c == '\t' || c == '\n' || c == '\r'
 }
 
 ///|
@@ -628,11 +631,27 @@ pub fn is_digit(c : Char) -> Bool {
 
 ///|
 /// 从 `at` 起读一个数字段，返回数值与结束下标。
+///
+/// RUL-01：10 位以上的数字段会溢出 Int32（回绕后大小关系错乱）。这里在溢出
+/// 之前饱和到 Int32 最大值并继续吃掉后续数字位，段尾下标仍然正确；自然序只
+/// 关心先后，饱和值相等时退回前导零比较。
 fn read_num(cs : Array[Char], at : Int32) -> (Int32, Int32) {
   let mut i = at
   let mut v = 0
+  let mut saturated = false
   while i < cs.length() && is_digit(cs[i]) {
-    v = v * 10 + (char_to_int(cs[i]) - char_to_int('0'))
+    if !saturated {
+      if v > 214748364 {
+        v = 2147483647
+        saturated = true
+      } else {
+        v = v * 10 + (char_to_int(cs[i]) - char_to_int('0'))
+        if v < 0 || v > 2147483647 {
+          v = 2147483647
+          saturated = true
+        }
+      }
+    }
     i = i + 1
   }
   (v, i)

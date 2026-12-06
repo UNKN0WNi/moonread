@@ -424,7 +424,7 @@ fn ncx_xml(spec : FixtureSpec) -> String {
 ///|
 fn encryption_xml() -> String {
   @util.join_nl([
-    "<?xml version=\"1.0\" encoding=\"utf-8\"?>", "<encryption xmlns=\"https://www.w3.org/2001/04/xmlenc#\"",
+    "<?xml version=\"1.0\" encoding=\"utf-8\"?>", "<encryption xmlns=\"http://www.w3.org/2001/04/xmlenc#\"",
     "           xmlns:epub=\"http://www.idpf.org/2007/ops\">", "  <EncryptedModule catalog=\"true\" NameSpace=\"urn:oasis:names:tc:opendocument:xmlns:container\">",
     "    <EncryptionMethod Algorithm=\"http://www.w3.org/2001/04/xmlenc#rsa-oaep-mgf1p\"/>",
     "  </EncryptedModule>", "</encryption>",

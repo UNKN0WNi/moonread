@@ -20,6 +20,8 @@ pub const XHTML_NS : String = "http://www.w3.org/1999/xhtml"
 
 pub fn attr_ci(Element, String) -> String?
 
+pub fn attr_ci_forgiving(Element, String) -> String?
+
 pub fn attr_or_empty(Element, String) -> String
 
 pub fn child_elements(Element) -> Array[Element]
@@ -36,9 +38,13 @@ pub fn descendants(Element) -> Array[Element]
 
 pub fn element_is(Element, String, String) -> Bool
 
+pub fn element_is_legacy(Element, String, String) -> Bool
+
 pub fn find_all_child(Element, String) -> Array[Element]
 
 pub fn find_by_id(Element, String) -> Element?
+
+pub fn find_by_xml_id(Element, String) -> Element?
 
 pub fn find_child(Element, String) -> Element?
 
@@ -74,9 +80,13 @@ pub fn strict_options() -> ParseOptions
 
 pub fn tag_is(Element, String) -> Bool
 
+pub fn tag_is_forgiving(Element, String) -> Bool
+
 pub fn text_content(Element) -> String
 
 pub fn walk_paths(Element, String, Array[(String, Element)]) -> Unit
+
+pub fn xml_id(Element) -> String?
 
 // Errors
 

@@ -1064,6 +1064,49 @@ test "B2 文件型 base href 的锚点与相对路径" {
 }
 
 ///|
+/// EPUB-02：`<base href>` 的根 / 上跳 / 当前目录写法与空 `href` 都要落到
+/// 有效基址，不能因为规范化成归档根 "" 而被静默跳过。
+test "EPUB-02 base href 根、上跳、当前目录与空引用" {
+  let cases : Array[(String, String, String)] = [
+    ("../", "OEBPS/nav.xhtml", "ch1.xhtml"),
+    ("/", "OEBPS/nav.xhtml", "ch1.xhtml"),
+    (".", "OEBPS/nav.xhtml", "OEBPS/ch1.xhtml"),
+  ]
+  for c in cases {
+    let nav = @util.join_nl([
+      "<?xml version=\"1.0\"?>",
+      "<html xmlns=\"http://www.w3.org/1999/xhtml\" xmlns:epub=\"http://www.idpf.org/2007/ops\">",
+      "<head><base href=\"" +
+      c.0 +
+      "\"/></head><body><nav epub:type=\"toc\"><ol>",
+      "<li><a href=\"ch1.xhtml\">第一章</a></li>",
+      "</ol></nav></body></html>",
+    ])
+    match @epub.parse_nav(c.1, nav) {
+      Err(e) => assert_true(false, msg="nav 应解析成功：" + e)
+      Ok((points, _)) =>
+        assert_true(
+          points.length() == 1 && points[0].path == c.2,
+          msg="base=" + c.0 + " 的路径应为 " + c.2,
+        )
+    }
+  }
+  let nav_empty = @util.join_nl([
+    "<?xml version=\"1.0\"?>", "<html xmlns=\"http://www.w3.org/1999/xhtml\" xmlns:epub=\"http://www.idpf.org/2007/ops\">",
+    "<head><base href=\"Text/ch.xhtml\"/></head><body><nav epub:type=\"toc\"><ol>",
+    "<li><a href=\"\">回到基址文档</a></li>", "</ol></nav></body></html>",
+  ])
+  match @epub.parse_nav("OPS/nav.xhtml", nav_empty) {
+    Err(e) => assert_true(false, msg=e)
+    Ok((points, _)) =>
+      assert_true(
+        points.length() == 1 && points[0].path == "OPS/Text/ch.xhtml",
+        msg="空 href 指向有效基址文档",
+      )
+  }
+}
+
+///|
 /// B2：图文混排标签按内容顺序合并文字与 img 的替代文本。
 test "B2 图文混排标签保留替代文本" {
   let nav = @util.join_nl([
@@ -2098,5 +2141,91 @@ test "E11 二进制重名必须告警" {
   assert_true(
     count == 2,
     msg="二进制同名与文本同名都应告警：" + count.to_string(),
+  )
+}
+
+///|
+/// EPUB-05：重复 OPF 结构要告警，bindings 要解析，多条 cover meta 要逐条找可用项。
+test "EPUB-05 重复结构、bindings 与多条封面 meta" {
+  let opf = @util.join_nl([
+    "<?xml version=\"1.0\"?>", "<package xmlns=\"http://www.idpf.org/2007/opf\" version=\"3.0\" unique-identifier=\"uid\">",
+    "  <metadata xmlns:dc=\"http://purl.org/dc/elements/1.1/\">", "    <dc:identifier id=\"uid\">urn:uuid:epub05</dc:identifier>",
+    "    <dc:title>封面测试</dc:title><dc:language>zh</dc:language>", "    <meta name=\"cover\" content=\"missing\"/>",
+    "    <meta name=\"cover\" content=\"cover2\"/>", "  </metadata>", "  <metadata><dc:title>重复元数据</dc:title></metadata>",
+    "  <manifest>", "    <item id=\"ch1\" href=\"ch1.xhtml\" media-type=\"application/xhtml+xml\"/>",
+    "    <item id=\"cover2\" href=\"cover2.png\" media-type=\"image/png\"/>", "  </manifest>",
+    "  <manifest/>", "  <spine><itemref idref=\"ch1\"/></spine>", "  <spine/>", "  <bindings><mediaType media-type=\"application/mathml+xml\" handler=\"math\"/></bindings>",
+    "</package>",
+  ])
+  let b = open_custom("epub05.epub", opf, [])
+  assert_eq(b.bindings.length(), 1, msg="bindings 不应丢失")
+  assert_eq(
+    @epub.binding_handler_for(b, "application/mathml+xml; charset=utf-8"),
+    "math",
+    msg="媒体类型参数不应影响 handler 查询",
+  )
+  assert_eq(
+    b.metadata.cover_path,
+    "OEBPS/cover2.png",
+    msg="取第一条可用封面",
+  )
+  let mut dup_count = 0
+  for w in b.warnings {
+    if @util.contains(w, "出现多个 <") {
+      dup_count = dup_count + 1
+    }
+  }
+  assert_true(dup_count >= 3, msg="metadata/manifest/spine 重复都应告警")
+}
+
+///|
+/// EPUB-05：外来命名空间的 dc-metadata 包装不能冒充 OPF 遗留包装展开。
+test "EPUB-05 外来 dc-metadata 包装不得注入元数据" {
+  let opf = @util.join_nl([
+    "<?xml version=\"1.0\"?>", "<package xmlns=\"http://www.idpf.org/2007/opf\" version=\"2.0\" unique-identifier=\"uid\">",
+    "  <metadata xmlns:dc=\"http://purl.org/dc/elements/1.1/\" xmlns:x=\"urn:foreign\">",
+    "    <x:dc-metadata><dc:title>外来标题</dc:title></x:dc-metadata>", "  </metadata>",
+    "  <manifest><item id=\"ch1\" href=\"ch1.xhtml\" media-type=\"application/xhtml+xml\"/></manifest>",
+    "  <spine><itemref idref=\"ch1\"/></spine>", "</package>",
+  ])
+  let b = open_custom("epub05-ns.epub", opf, [])
+  assert_eq(
+    b.metadata.title,
+    "",
+    msg="外来包装内的标题不能进入 OPF 元数据",
+  )
+}
+
+///|
+/// EPUB-07：加密声明元素必须绑定到 xmlenc 命名空间；strict 失败按加密保守处理。
+test "EPUB-07 加密声明的命名空间守卫与 strict 重解析" {
+  let foreign = @util.join_nl([
+    "<?xml version=\"1.0\"?>", "<encryption xmlns=\"urn:foreign\">", "  <EncryptedData><EncryptionMethod Algorithm=\"urn:evil\"/></EncryptedData>",
+    "</encryption>",
+  ])
+  let a_foreign = @container.archive("foreign-enc.epub", [
+    ("META-INF/encryption.xml", foreign),
+  ])
+  let info_foreign = @epub.detect_encryption(a_foreign, "OEBPS/content.opf")
+  assert_eq(
+    info_foreign.encrypted,
+    false,
+    msg="外来命名空间不能声明加密",
+  )
+  assert_eq(info_foreign.entries.length(), 0)
+
+  let malformed = "<?xml version=\"1.0\"?><encryption><EncryptedData>"
+  let a_bad = @container.archive("bad-enc.epub", [
+    ("META-INF/encryption.xml", malformed),
+  ])
+  let info_bad = @epub.detect_encryption(a_bad, "OEBPS/content.opf")
+  assert_eq(
+    info_bad.encrypted,
+    true,
+    msg="strict 失败必须保守按加密处理",
+  )
+  assert_true(
+    @util.contains(info_bad.message, "严格良构"),
+    msg="诊断应说明 strict 失败：" + info_bad.message,
   )
 }

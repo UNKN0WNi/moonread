@@ -166,8 +166,10 @@ pub fn has_bytes(a : Archive, name : String) -> Bool {
 }
 
 ///|
+/// 条目总数。OCF-03：二进制条目同样是归档条目，旧实现只数 `items`，
+/// 纯图片书 / 字体混淆书的统计口径偏低。
 pub fn entry_count(a : Archive) -> Int32 {
-  a.items.length()
+  a.items.length() + a.binaries.length()
 }
 
 ///|
@@ -175,6 +177,9 @@ pub fn entries(a : Archive) -> Array[EntryInfo] {
   let out : Array[EntryInfo] = []
   for kv in a.items {
     out.push(EntryInfo::{ name: kv.0, byte_len: @util.utf8_len(kv.1), })
+  }
+  for kv in a.binaries {
+    out.push(EntryInfo::{ name: kv.0, byte_len: kv.1.length(), })
   }
   out
 }
@@ -237,6 +242,10 @@ pub fn build_checked_with_raw(
   let kept : Array[(String, String)] = []
   let kept_bin : Array[(String, Array[Int32])] = []
   let kept_raw : Array[(String, Array[Int32])] = []
+  // OCF-03：增量名称表。旧实现每查一次重名就调用
+  // `archive_with_binaries(name, kept, kept_bin)`，把已入库的全部文本重新
+  // utf8_encode 一遍，时间与分配呈平方级增长（大图集 / 多章节书打开明显变慢）。
+  let seen : Array[String] = []
   let mut total = 0
   let mut truncated = false
   for kv in items {
@@ -244,9 +253,10 @@ pub fn build_checked_with_raw(
       warnings.push("拒绝不安全条目名 '" + kv.0 + "'")
       continue
     }
-    match find_any_index(archive_with_binaries(name, kept, kept_bin), kv.0) {
+    match seen_index(seen, kv.0) {
       Some(_) => warnings.push("重复条目名 '" + kv.0 + "'，保留首个")
       None => {
+        seen.push(kv.0)
         let raw_bytes = raw_bytes_of(raw_items, kv.0, @util.utf8_encode(kv.1))
         let l = raw_bytes.length()
         if budget_bytes > 0 && total + l > budget_bytes {
@@ -271,9 +281,10 @@ pub fn build_checked_with_raw(
       warnings.push("拒绝不安全条目名 '" + kv.0 + "'")
       continue
     }
-    match find_any_index(archive_with_binaries(name, kept, kept_bin), kv.0) {
+    match seen_index(seen, kv.0) {
       Some(_) => warnings.push("重复条目名 '" + kv.0 + "'，保留首个")
       None => {
+        seen.push(kv.0)
         let l = kv.1.length()
         if budget_bytes > 0 && total + l > budget_bytes {
           warnings.push(
@@ -297,6 +308,19 @@ pub fn build_checked_with_raw(
     warnings,
     truncated,
   )
+}
+
+///|
+/// 增量名称表里的线性查找（OCF-03）。只比较名字，不构造归档、不重新编码。
+fn seen_index(seen : Array[String], name : String) -> Int32? {
+  let mut i = 0
+  while i < seen.length() {
+    if seen[i] == name {
+      return Some(i)
+    }
+    i = i + 1
+  }
+  None
 }
 
 ///|

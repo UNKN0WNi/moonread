@@ -420,8 +420,12 @@ test "访问器行为" {
     Err(_) => panic()
     Ok(root) => {
       assert_true(
-        opt_str_eq(@xml.attr_ci(root, "id"), "x"),
-        msg="attr_ci 大小写无关",
+        opt_none_str(@xml.attr_ci(root, "id")),
+        msg="attr_ci 大小写敏感",
+      )
+      assert_true(
+        opt_str_eq(@xml.attr_ci_forgiving(root, "id"), "x"),
+        msg="兼容入口仍可大小写无关回退",
       )
       assert_true(
         opt_str_eq(@xml.get_attr(root, "ID"), "x"),
@@ -1061,18 +1065,23 @@ test "命名空间：前缀绑定沿作用域继承" {
 
 ///|
 /// 未声明命名空间的历史语料保持兼容：URI 为空时按 local name 命中。
-test "命名空间：未声明前缀保持 local name 兼容" {
+test "命名空间：严格入口不混用无命名空间，兼容入口仍可回退" {
   let xml = "<metadata><title>兼容</title></metadata>"
   match @xml.parse_document(xml) {
     Err(_) => panic()
     Ok(root) =>
       match @xml.find_child(root, "title") {
         None => panic()
-        Some(t) =>
+        Some(t) => {
           assert_true(
-            @xml.element_is(t, "title", @xml.DC_NS),
-            msg="无命名空间声明时按 local name 命中",
+            !@xml.element_is(t, "title", @xml.DC_NS),
+            msg="严格入口不应把无命名空间 title 当成 dc:title",
           )
+          assert_true(
+            @xml.element_is_legacy(t, "title", @xml.DC_NS),
+            msg="兼容入口按 local name 命中",
+          )
+        }
       }
   }
 }
@@ -1391,21 +1400,45 @@ test "X1 间接引用预定义实体给出字符而不是标记" {
 }
 
 ///|
-/// X01：字符引用在属性值里给字符数据，不是 WFC 禁止的标记。
-/// 直接 `&#60;` 与经一般实体引入的 `&#60;` 都应得到字面小于号。
-test "X01 属性值里的数字字符引用给出字面小于号" {
-  for
-    src in [
-      "<x a=\"1 &#60; 2\"/>", "<!DOCTYPE x [<!ENTITY cmp \"&#60;\">]><x a=\"1 &cmp; 2\"/>",
-    ] {
-    match @xml.parse_document_with(src, @xml.strict_options()) {
-      Err(e) => assert_true(false, msg="X01 不应拒绝：" + e)
-      Ok(root) =>
-        match @xml.get_attr(root, "a") {
-          Some(v) => assert_true(v == "1 < 2", msg="属性值：" + v)
-          None => assert_true(false, msg="属性丢了")
-        }
-    }
+/// X01：属性值里**直接**的字符引用给字符数据，不是 WFC 禁止的标记。
+/// 与 Expat 对照：`a="1 &#60; 2"` 合法，得到字面小于号。
+test "X01 属性值里的直接数字字符引用给出字面小于号" {
+  let src = "<x a=\"1 &#60; 2\"/>"
+  match @xml.parse_document_with(src, @xml.strict_options()) {
+    Err(e) => assert_true(false, msg="X01 不应拒绝：" + e)
+    Ok(root) =>
+      match @xml.get_attr(root, "a") {
+        Some(v) => assert_true(v == "1 < 2", msg="属性值：" + v)
+        None => assert_true(false, msg="属性丢了")
+      }
+  }
+  // 实体值里的 `&#60;` 在 §4.5 声明期展开为字面 '<'，经一般实体引入属性值
+  // 违反 WFC「No < in Attribute Values」——Expat 同样拒绝（XML-02）。
+  let indirect = "<!DOCTYPE x [<!ENTITY cmp \"&#60;\">]><x a=\"1 &cmp; 2\"/>"
+  match @xml.parse_document_with(indirect, @xml.strict_options()) {
+    Err(e) =>
+      assert_true(@util.contains(e, "WFC"), msg="strict 应报 WFC：" + e)
+    Ok(_) => assert_true(false, msg="实体内 &#60; 引入属性必须拒绝")
+  }
+  // lenient 降级可用：仍给出字符数据。
+  match @xml.parse_document_lenient(indirect) {
+    Ok(root) =>
+      assert_true(
+        @xml.get_attr(root, "a") == Some("1 < 2"),
+        msg="lenient 应恢复为字符",
+      )
+    Err(e) => assert_true(false, msg="lenient 不应拒绝：" + e)
+  }
+  // 对照：`&lt;` 是一般实体引用，展开为字符数据，strict 也合法（X1）。
+  match
+    @xml.parse_document_with(
+      "<!DOCTYPE x [<!ENTITY cmp \"&lt;\">]><x a=\"1 &cmp; 2\"/>",
+      @xml.strict_options(),
+    ) {
+    Ok(root) =>
+      assert_true(@xml.get_attr(root, "a") == Some("1 < 2"), msg="&lt; 合法")
+    Err(e) =>
+      assert_true(false, msg="&lt; 经实体引入属性不应拒绝：" + e)
   }
   // 替换文本里的字面 '<' 仍违反 WFC。
   let bad = "<!DOCTYPE x [<!ENTITY cmp \"<\">]><x a=\"&cmp;\"/>"
@@ -1715,5 +1748,54 @@ test "X12 实体展开预算耗尽返回错误" {
   match @xml.parse_document_with(src, @xml.strict_options()) {
     Err(e) => assert_true(@util.contains(e, "预算"), msg=e)
     Ok(_) => assert_true(false, msg="超限实体不应成功")
+  }
+}
+
+///|
+/// XML-07：元素/属性名大小写敏感；无命名空间元素不能冒充带 URI 的词汇；
+/// `xml:id` 与 `id` 是两个不同属性，但可通过独立访问器查询。
+test "XML-07 名称大小写敏感、命名空间身份与 xml:id 访问器" {
+  match
+    @xml.parse_document(
+      "<r xmlns:dc=\"http://purl.org/dc/elements/1.1/\" id=\"plain\" xml:id=\"xmlonly\" LANG=\"en\"><dc:title>dc</dc:title><title>plain</title><P>up</P></r>",
+    ) {
+    Err(e) => assert_true(false, msg=e)
+    Ok(root) => {
+      let kids = @xml.child_elements(root)
+      assert_true(!@xml.tag_is(kids[2], "p"), msg="P 不应命中 p")
+      assert_true(
+        @xml.tag_is_forgiving(kids[2], "p"),
+        msg="兼容入口仍可回退",
+      )
+      assert_true(
+        !@xml.element_is(kids[1], "title", @xml.DC_NS),
+        msg="无命名空间 title 不应命中 DC_NS",
+      )
+      assert_true(
+        @xml.element_is_legacy(kids[1], "title", @xml.DC_NS),
+        msg="兼容入口保留无命名空间历史语料",
+      )
+      assert_true(
+        opt_none_str(@xml.attr_ci(root, "lang")),
+        msg="LANG 不应命中 lang",
+      )
+      assert_true(
+        opt_str_eq(@xml.attr_ci_forgiving(root, "lang"), "en"),
+        msg="兼容入口保留大写属性回退",
+      )
+      assert_true(
+        opt_str_eq(@xml.xml_id(root), "xmlonly"),
+        msg="xml:id 独立可读",
+      )
+      match @xml.find_by_xml_id(root, "xmlonly") {
+        Some(found) =>
+          assert_true(found.tag == "r", msg="xml:id 查找命中根")
+        None => assert_true(false, msg="xml:id 查找不应落空")
+      }
+      match @xml.find_by_id(root, "xmlonly") {
+        Some(_) => assert_true(false, msg="find_by_id 不应混用 xml:id")
+        None => ()
+      }
+    }
   }
 }

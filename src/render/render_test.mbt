@@ -502,3 +502,48 @@ test "R7/R8/R9 列表序号与块边界" {
     msg="两段不能压成 FirstSecond：" + first_text,
   )
 }
+
+///|
+/// REN-03：相邻行内元素与其间纯空白文本应合并成一个可见文本块。
+test "相邻行内元素合并并保留空白间隔" {
+  let blocks = measure_doc(
+    "<html><body><div><span>A</span> <span>B</span><p>C</p></div></body></html>",
+  )
+  assert_true(
+    blocks.length() == 2,
+    msg="合并后的行内文本 + p，共两块",
+  )
+  assert_true(
+    blocks[0].block.text == "A B",
+    msg="空白间隔：" + blocks[0].block.text,
+  )
+  assert_true(blocks[1].block.text == "C", msg="块级边界仍独立")
+}
+
+///|
+/// REN-03：caption 属于块级词汇，但带 caption 的 table 仍保持一个表格块。
+test "caption 不破坏表格的原子块模型" {
+  let blocks = measure_doc(
+    "<html><body><table><caption>表题</caption><tr><td>值</td></tr></table></body></html>",
+  )
+  assert_true(blocks.length() == 1, msg="表格仍是一个块")
+  assert_true(blocks[0].block.kind == @paginate.BKTable, msg="表格块类型")
+  assert_true(
+    @util.contains(blocks[0].block.text, "表题") &&
+    @util.contains(blocks[0].block.text, "值"),
+    msg="caption 与单元格文字都要保留：" + blocks[0].block.text,
+  )
+}
+
+///|
+/// PAG-01：所有 h1–h6 都是强制断页的标题块。
+test "h1 到 h6 均强制断页" {
+  let blocks = measure_doc(
+    "<html><body><h1>一</h1><h2>二</h2><h3>三</h3><h4>四</h4><h5>五</h5><h6>六</h6></body></html>",
+  )
+  assert_true(blocks.length() == 6, msg="六个标题块")
+  for b in blocks {
+    assert_true(b.block.kind == @paginate.BKHeading, msg="标题块类型")
+    assert_true(b.block.break_before, msg="标题必须强制断页")
+  }
+}

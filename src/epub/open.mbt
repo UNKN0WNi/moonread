@@ -183,10 +183,26 @@ pub fn open_with(
   // --- 7. mimetype 一致性（规范硬性要求，读取侧只告警） ---
   if !@container.has(a, "mimetype") {
     push_warning(all_warnings, "归档缺少 mimetype 条目")
-  } else if !@container.mimetype_is_first(a) {
-    push_warning(
-      all_warnings, "mimetype 不是第一个条目（违反 EPUB 规范，读取侧容忍）",
-    )
+  } else {
+    if !@container.mimetype_is_first(a) {
+      push_warning(
+        all_warnings, "mimetype 不是第一个条目（违反 EPUB 规范，读取侧容忍）",
+      )
+    }
+    // EPUB-07：`open_with` 直接接收 Archive 时绕过了 zipio 的字节级校验，
+    // 这里补上内容校验——必须精确为 application/epub+zip。
+    match @container.read(a, "mimetype") {
+      Ok(v) =>
+        if v != "application/epub+zip" {
+          push_warning(
+            all_warnings,
+            "mimetype 内容必须精确为 application/epub+zip，实际是 '" +
+            v +
+            "'",
+          )
+        }
+      Err(_) => ()
+    }
   }
   Ok(EpubBook::{
     opf_path: container_info.opf_path,
@@ -197,6 +213,7 @@ pub fn open_with(
     manifest: opf.manifest,
     spine: opf.spine,
     guide: opf.guide,
+    bindings: opf.bindings,
     nav_toc,
     ncx_toc,
     nav_sections,

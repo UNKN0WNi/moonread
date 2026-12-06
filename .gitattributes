@@ -1,4 +1,7 @@
 * text=auto
+# LICENSE must stay byte-identical to the OSI-approved Apache-2.0 text.
+LICENSE -text
+NOTICE -text
 *.epub binary
 *.cbz binary
 *.png binary

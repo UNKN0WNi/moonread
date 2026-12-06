@@ -234,6 +234,71 @@ check("H16", "var chapters = " in doc and "<title>__CHAPTERS__ 字样</title>" i
       f"template once: title kept, placeholder replaced once")
 
 
+# EXP-02: OPF 命名空间过滤与 meta refines 保留
+_refines_opf = opf(
+    '<item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/>'
+    '<item id="c2" href="c2.xhtml" media-type="application/xhtml+xml"/>', "",
+    '<meta refines="#c1" property="role" scheme="marc:relators">aut</meta>'
+    '<x:title xmlns:x="urn:foreign">外来标题</x:title>')
+info = export(make_epub({
+    "OEBPS/content.opf": _refines_opf,
+    "OEBPS/nav.xhtml": NAV,
+    "OEBPS/c1.xhtml": f'<html {XHTML}><body><p>一</p></body></html>',
+    "OEBPS/c2.xhtml": f'<html {XHTML}><body><p>二</p></body></html>',
+}))
+check("EXP-02", info["title"] == "测试书", f"外来 dc:title 不得污染标题: {info['title']}")
+check("EXP-02", any(r["property"] == "role" and r["value"] == "aut"
+                    for r in info["refines"]), f"meta refines: {info['refines']}")
+
+# EXP-02: linear="no" 不进入主翻页序列
+_linear_opf = opf(
+    '<item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/>'
+    '<item id="c2" href="c2.xhtml" media-type="application/xhtml+xml"/>', "",
+).replace('<itemref idref="c2"/>', '<itemref idref="c2" linear="no"/>')
+info = export(make_epub({
+    "OEBPS/content.opf": _linear_opf,
+    "OEBPS/nav.xhtml": NAV,
+    "OEBPS/c1.xhtml": f'<html {XHTML}><body><p>一</p></body></html>',
+    "OEBPS/c2.xhtml": f'<html {XHTML}><body><p>二</p></body></html>',
+}))
+check("EXP-02", len(info["chapters"]) == 1, f"linear=no 不应成为主章节: {len(info['chapters'])}")
+
+# EXP-02: 独立 SVG 章节内联 DOM，内部文字与锚点保留
+_svg_opf = opf(
+    '<item id="c1" href="c1.svg" media-type="image/svg+xml"/>'
+    '<item id="c2" href="c2.xhtml" media-type="application/xhtml+xml"/>', "",
+).replace('<itemref idref="c2"/>', '')
+info = export(make_epub({
+    "OEBPS/content.opf": _svg_opf,
+    "OEBPS/nav.xhtml": NAV,
+    "OEBPS/c1.svg": '<svg xmlns="http://www.w3.org/2000/svg"><text id="svg-label">矢量文字</text></svg>',
+    "OEBPS/c2.xhtml": f'<html {XHTML}><body><p>二</p></body></html>',
+}))
+h = html_of(info)
+check("EXP-02", "<svg" in h and "矢量文字" in h and 'id="svg-label"' in h,
+      f"SVG 章节内联: {h}")
+
+# EXP-02: .css 样式表与章节内 <style> 都保留
+_css_opf = opf(
+    '<item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/>'
+    '<item id="c2" href="c2.xhtml" media-type="application/xhtml+xml"/>'
+    '<item id="css" href="book.css" media-type="text/css"/>', "",
+)
+_css_book = make_epub({
+    "OEBPS/content.opf": _css_opf,
+    "OEBPS/nav.xhtml": NAV,
+    "OEBPS/book.css": "p{color:#123456}",
+    "OEBPS/c1.xhtml": f'<html {XHTML}><head><style>p{{font-weight:700}}</style></head><body><p>一</p></body></html>',
+    "OEBPS/c2.xhtml": f'<html {XHTML}><body><p>二</p></body></html>',
+})
+with tempfile.TemporaryDirectory() as td:
+    _out = Path(td) / "out.html"
+    R.render(_css_book, _out)
+    _doc = _out.read_text(encoding="utf-8")
+check("EXP-02", "#123456" in _doc and "font-weight:700" in _doc,
+      "CSS 样式表与内联 style 均保留")
+
+
 if __name__ == "__main__":
     ok = 0
     for code, passed, msg in RESULTS:

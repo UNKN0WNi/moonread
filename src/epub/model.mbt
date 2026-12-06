@@ -361,8 +361,10 @@ pub fn main_title(m : Metadata) -> String {
 /// 取某个 `<meta refines="#target" property="prop">` 的值；无匹配返回空串。
 /// `target` 传 `dc:title` / `dc:creator` 的 `@id`（不含 `#`）。
 pub fn refine(m : Metadata, target : String, property : String) -> String {
+  // EPUB-05：入参 property 也要小写化，否则 `refine(md, id, "File-As")` 查不到。
+  let want = @util.ascii_lower(property)
   for r in m.refines {
-    if r.target == target && @util.ascii_lower(r.property) == property {
+    if r.target == target && @util.ascii_lower(r.property) == want {
       return r.value
     }
   }
@@ -614,6 +616,26 @@ pub fn no_encryption() -> EncryptionInfo {
 }
 
 ///|
+/// OPF 3.0 `<bindings>`：给没有原生阅读器支持的媒体类型指定 handler。
+#derive(Debug, Eq)
+pub(all) struct MediaBinding {
+  media_type : String
+  handler_id : String
+}
+
+///|
+/// 按媒体类型查 `<bindings>` 的 handler id（精确匹配，媒体类型先剥参数）。
+pub fn binding_handler_for(b : EpubBook, media_type : String) -> String {
+  let want = @resource.media_type_base(media_type)
+  for binding in b.bindings {
+    if @resource.media_type_base(binding.media_type) == want {
+      return binding.handler_id
+    }
+  }
+  ""
+}
+
+///|
 /// 一本书的完整解析结果。
 #derive(Debug, Eq)
 pub(all) struct EpubBook {
@@ -626,6 +648,8 @@ pub(all) struct EpubBook {
   manifest : Array[ManifestItem]
   spine : Array[SpineItem]
   guide : Array[GuideRef]
+  /// OPF 3.0 `<bindings>`（EPUB-05）。
+  bindings : Array[MediaBinding]
   nav_toc : Array[NavPoint]
   ncx_toc : Array[NavPoint]
   /// 分类型的 nav 列表（toc / page-list / landmarks / 其他）（B4）。
@@ -843,7 +867,16 @@ pub fn landmarks(b : EpubBook) -> Array[NavPoint] {
 ///|
 /// NCX 的 `navList`（例如「插图」）；没有返回空数组。
 pub fn ncx_nav_lists(b : EpubBook) -> Array[NavPoint] {
-  nav_section_of(b.ncx_sections, "navList")
+  // NCX 允许多个 navList：旧实现只取第一份，其余插图/索引列表被丢弃。
+  let out : Array[NavPoint] = []
+  for s in b.ncx_sections {
+    if s.typ == "navList" {
+      for p in s.points {
+        out.push(p)
+      }
+    }
+  }
+  out
 }
 
 ///|

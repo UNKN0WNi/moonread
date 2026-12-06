@@ -74,4 +74,6 @@ bash scripts/ci.sh              # 全部本地检查
 
 ## License
 
-Apache-2.0。27 本自建语料与 2 本第三方公版 EPUB 的来源、许可与 SHA-256 分别见 `tests/fixtures/manifest.json` 与 `tests/corpus/manifest.json`。
+Apache-2.0。根目录 `LICENSE` 是来自 <https://www.apache.org/licenses/LICENSE-2.0>、与 OSI 批准条目逐字节一致的未删改原文（SHA-256 `cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30`），版权归属声明见 `NOTICE`。`tools/check_license.py` 在 CI 中校验这一一致性，防止出现实质删改的变体。
+
+语料来源：27 本自建 fixture 的许可与 SHA-256 见 `tests/fixtures/manifest.json`；2 本第三方公版 EPUB 的来源 URL 与 SHA-256 见 `tests/corpus/manifest.json`，其公版来源与声明已得到印证。`tests/review-cases/` 中审查方提供样本的分发许可另有具体未决项，未被表述为已确认授权或已确认侵权。

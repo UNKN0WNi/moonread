@@ -19,6 +19,12 @@ pub(all) struct TocItem {
   is_group : Bool
   /// HTML hidden 布尔属性（仅供机器处理的分支）。
   hidden : Bool
+  /// 首个 `LocalizedLabel.lang`（EPUB-06：TocItem 不再丢语言）。
+  lang : String
+  /// 链接自身的 `epub:type` token（landmarks 用途）。
+  purpose : String
+  /// 原始 `href` / `src`（含片段与百分号编码）。
+  href : String
 }
 
 ///|
@@ -40,6 +46,7 @@ fn flatten(
   for p in points {
     let ord = counter[0]
     counter[0] = ord + 1
+    let lang = if p.labels.length() > 0 { p.labels[0].lang } else { "" }
     out.push(TocItem::{
       label: p.label,
       path: p.path,
@@ -49,6 +56,9 @@ fn flatten(
       children: flatten(p.children, level + 1, counter),
       is_group: p.is_group,
       hidden: p.hidden,
+      lang,
+      purpose: p.purpose,
+      href: p.href,
     })
   }
   out
@@ -102,6 +112,9 @@ pub fn from_spine(b : @epub.EpubBook) -> Array[TocItem] {
       children: [],
       is_group: false,
       hidden: false,
+      lang: "",
+      purpose: "",
+      href: p,
     })
     ord = ord + 1
   }
@@ -171,4 +184,24 @@ pub fn render_text(t : Toc) -> String {
     lines.push("<空目录>")
   }
   @util.join_nl(lines)
+}
+
+///|
+test "EPUB-06 TocItem 保留 lang、purpose 与原始 href" {
+  let point = @epub.NavPoint::{
+    label: "正文",
+    path: "OPS/ch1.xhtml",
+    fragment: "top",
+    children: [],
+    purpose: "bodymatter",
+    labels: [@epub.LocalizedLabel::{ text: "正文", lang: "ja", }],
+    is_group: false,
+    hidden: false,
+    href: "ch1.xhtml#top",
+  }
+  let items = flatten([point], 0, [0])
+  assert_eq(items.length(), 1)
+  assert_eq(items[0].lang, "ja", msg="语言标签不应丢失")
+  assert_eq(items[0].purpose, "bodymatter", msg="landmarks 用途不应丢失")
+  assert_eq(items[0].href, "ch1.xhtml#top", msg="原始 href 不应丢失")
 }

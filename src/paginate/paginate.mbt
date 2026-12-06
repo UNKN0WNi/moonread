@@ -486,7 +486,7 @@ pub fn paginate(blocks : Array[Block], policy : PagePolicy) -> Paginated {
       // R13：连续标题要作为**一条** keep-with-next 链一起判断。
       // 只看下一块时，第二个标题会在第一个标题之后再次断页，
       // 把本来能同页的 h1+h2+正文拆成两页。
-      let need = keep_chain_height(blocks, k)
+      let need = keep_chain_height(blocks, k, policy.orphan_min)
       if limit - used + 0.000000001 < need && frag.length() > 0 {
         flush(pages, page_index, frag, used)
         page_index = page_index + 1
@@ -616,12 +616,16 @@ fn flush(
 }
 
 ///|
-/// 一个块至少需要占用的空间：不可拆块是整块高度，可拆块是一行。
-fn min_piece_height(b : Block) -> Double {
+/// 链尾块至少要占的高度：不可拆块是整块高度；可拆块按 `max(1, orphan_min)` 行。
+///
+/// PAG-01：旧实现只按 1 行计，于是「标题 + 1 行放得下、标题 + orphan_min 行
+/// 放不下」时，标题留在页底而正文被 `orphan_min` 整段推到下一页，标题被孤立。
+fn tail_piece_height(b : Block, orphan_min : Int32) -> Double {
   if b.height <= 0.0 {
     0.0
   } else if b.splittable {
-    b.line_height
+    let lines = if orphan_min > 1 { orphan_min } else { 1 }
+    b.line_height * lines.to_double()
   } else {
     b.height
   }
@@ -629,17 +633,30 @@ fn min_piece_height(b : Block) -> Double {
 
 ///|
 /// 从 `k` 开始的连续 keep-with-next 链的总高度。链内不可拆块用完整高度，
-/// 链尾可拆块只用最小片段——正文可以在页内继续拆，不应逼标题整章挪页。
-fn keep_chain_height(blocks : Array[Block], k : Int32) -> Double {
+/// 链尾可拆块按 `max(1, orphan_min)` 行——正文可以在页内继续拆，不应逼标题
+/// 整章挪页，但也不能只留 1 行（PAG-01）。高度为 0 的块不占空间，直接跳过。
+fn keep_chain_height(
+  blocks : Array[Block],
+  k : Int32,
+  orphan_min : Int32,
+) -> Double {
   let mut need = blocks[k].height
   let mut j = k + 1
   while j < blocks.length() {
     let b = blocks[j]
+    if b.height <= 0.0 {
+      // 零高度块不占空间，但仍在链上：继续按它的 keep_with_next 判断。
+      if b.keep_with_next {
+        j = j + 1
+        continue
+      }
+      break
+    }
     if b.keep_with_next {
       need = need + b.height
       j = j + 1
     } else {
-      need = need + min_piece_height(b)
+      need = need + tail_piece_height(b, orphan_min)
       break
     }
   }

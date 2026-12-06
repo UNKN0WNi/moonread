@@ -125,19 +125,21 @@ fn resolve_at_reported(
   if trimmed.length() == 0 {
     return Invalid("引用为空")
   }
+  // URL 规范：fragment 不参与资源定位，必须先剥离——`data:` 也一样。旧实现先
+  // 分流 `data:`，`data:text/plain,abc#frag` 把 `#frag` 留在了载荷里（RES-02）。
+  let without_fragment = @util.strip_fragment(trimmed)
   // 方案名大小写无关（RFC 3986 §3.1）：`DATA:...` 与 `data:...` 都是内嵌资源。
-  if @util.starts_with(@util.ascii_lower(trimmed), "data:") {
-    return decode_data_uri(trimmed, policy)
+  if @util.starts_with(@util.ascii_lower(without_fragment), "data:") {
+    return decode_data_uri(without_fragment, policy)
   }
-  if @util.has_scheme(trimmed) {
-    let s = @util.ascii_lower(@util.scheme_of(trimmed))
+  if @util.has_scheme(without_fragment) {
+    let s = @util.ascii_lower(@util.scheme_of(without_fragment))
     if s == "urn" {
       // OPF 的 `unique-identifier` / `dc:identifier` 常用 urn，不是可取用资源
       return Remote(s, trimmed, false)
     }
     return Remote(s, trimmed, policy.allow_remote)
   }
-  let without_fragment = @util.strip_fragment(trimmed)
   if without_fragment.length() == 0 {
     return Invalid("引用只有片段：'" + trimmed + "'")
   }
@@ -171,7 +173,9 @@ fn resolve_at_reported(
         } else {
           @util.path_normalize(base_dir, decoded)
         }
-        if norm.length() == 0 {
+        if norm.length() == 0 && !is_root_dir_ref(decoded) {
+          // 根引用（"/"、"../" 等）规范化后就是归档根目录 ""，这是合法
+          // 基址；其余空结果才是无目标引用（EPUB-02）。
           Invalid("规范化后为空路径：" + href)
         } else if has_dotdot_segment(norm) {
           Invalid("规范化后仍含上跳：" + norm)
@@ -180,6 +184,17 @@ fn resolve_at_reported(
         }
       }
   }
+}
+
+///|
+/// 引用是否显式指向目录（含归档根）：末尾斜杠、`.` / `..` 段都表示目录，
+/// 规范化为空时是合法的归档根路径（EPUB-02）。
+fn is_root_dir_ref(p : String) -> Bool {
+  @util.ends_with(p, "/") ||
+  p == "." ||
+  p == ".." ||
+  @util.ends_with(p, "/.") ||
+  @util.ends_with(p, "/..")
 }
 
 ///|
@@ -297,9 +312,14 @@ fn forgiving_base64_len(s : String) -> Result[Int32, String] {
   if n % 4 == 1 {
     return Err("data: 的 base64 载荷长度非法")
   }
+  // Infra forgiving-base64：只有去掉空白后长度整除 4 时才剥离末尾 1–2 个 '='。
+  // 旧实现对任意长度都剥离，`"QQ="`（3 字符）被当成合法 1 字节返回 Ok(1)
+  // （RES-02）。长度不是 4 的倍数时 '=' 留在载荷里，下面的字母表检查会拒绝。
   let mut pad = 0
-  while pad < 2 && n - 1 - pad >= 0 && clean[n - 1 - pad] == '=' {
-    pad = pad + 1
+  if n % 4 == 0 {
+    while pad < 2 && n - 1 - pad >= 0 && clean[n - 1 - pad] == '=' {
+      pad = pad + 1
+    }
   }
   let body = n - pad
   if body % 4 == 1 {
@@ -487,6 +507,12 @@ pub fn media_type_of(path : String) -> String {
     "audio/mpeg"
   } else if @util.ends_with(lower, ".mp4") {
     "video/mp4"
+  } else if @util.ends_with(lower, ".m4a") {
+    "audio/mp4"
+  } else if @util.ends_with(lower, ".ogg") || @util.ends_with(lower, ".oga") {
+    "audio/ogg"
+  } else if @util.ends_with(lower, ".webm") {
+    "video/webm"
   } else if @util.ends_with(lower, ".smil") {
     "application/smil+xml"
   } else if @util.ends_with(lower, ".json") {
@@ -507,8 +533,22 @@ pub fn media_type_of(path : String) -> String {
 /// 把 DTBook 从书里登记的正文当「非内容文档」，整本变成 0 章（B7）。
 /// 本内核不渲染 DTBook 的 DAISY 语义，但**必须**把它算进阅读顺序，
 /// 否则读者看到的是一本空书。
+
+///|
+/// 去掉 MIME 参数并小写化：`application/xhtml+xml; charset=utf-8` 的基础类型是
+/// `application/xhtml+xml`。旧实现整串精确比较，带参数的合法 MIME 全部失效
+/// （RES-03）。
+pub fn media_type_base(mt : String) -> String {
+  let trimmed = @util.trim(mt)
+  match @util.index_of(trimmed, ";") {
+    Some(i) => @util.ascii_lower(@util.trim(@util.slice_string(trimmed, 0, i)))
+    None => @util.ascii_lower(trimmed)
+  }
+}
+
+///|
 pub fn is_markup_media(mt : String) -> Bool {
-  let s = @util.ascii_lower(mt)
+  let s = media_type_base(mt)
   s == "application/xhtml+xml" ||
   s == "text/html" ||
   s == "text/xhtml" ||
@@ -519,17 +559,17 @@ pub fn is_markup_media(mt : String) -> Bool {
 
 ///|
 pub fn is_css_media(mt : String) -> Bool {
-  @util.ascii_lower(mt) == "text/css"
+  media_type_base(mt) == "text/css"
 }
 
 ///|
 pub fn is_image_media(mt : String) -> Bool {
-  @util.starts_with(@util.ascii_lower(mt), "image/")
+  @util.starts_with(media_type_base(mt), "image/")
 }
 
 ///|
 pub fn is_font_media(mt : String) -> Bool {
-  let s = @util.ascii_lower(mt)
+  let s = media_type_base(mt)
   @util.starts_with(s, "font/") ||
   s == "application/font-sfnt" ||
   s == "application/x-font-opentype" ||
@@ -539,7 +579,10 @@ pub fn is_font_media(mt : String) -> Bool {
   s == "application/vnd.ms-opentype" ||
   s == "application/font-woff" ||
   s == "application/font-woff2" ||
-  s == "application/x-font-woff"
+  s == "application/x-font-woff" ||
+  // RES-03：常用遗留别名与 OpenType 规范名。
+  s == "application/x-font-ttf" ||
+  s == "font/opentype"
 }
 
 ///|

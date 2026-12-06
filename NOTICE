@@ -1,0 +1,21 @@
+MoonRead
+Copyright 2026 MoonRead contributors
+
+This product includes software developed by the MoonRead contributors.
+
+The canonical, unmodified Apache License 2.0 text is in the LICENSE file at
+the root of this repository, verbatim from https://www.apache.org/licenses/LICENSE-2.0
+(SHA-256 cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30).
+The copyright notice that would otherwise occupy the APPENDIX template of the
+license is recorded here instead so that LICENSE stays byte-identical to the
+OSI-approved text.
+
+Bundled corpus
+--------------
+The self-built EPUB fixtures under tests/fixtures/ are Apache-2.0, as declared
+in tests/fixtures/manifest.json. The two third-party public-domain EPUBs under
+tests/corpus/ carry their source URLs and SHA-256 digests in
+tests/corpus/manifest.json; their public-domain source and declaration have
+been independently confirmed. Distribution terms for the reviewer-supplied
+sample EPUBs in tests/review-cases/ have specific open items and are not
+represented here as a confirmed grant or as confirmed infringement.

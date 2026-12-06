@@ -41,6 +41,9 @@ pub(all) struct TocItem {
   children : Array[TocItem]
   is_group : Bool
   hidden : Bool
+  lang : String
+  purpose : String
+  href : String
 }
 
 // Type aliases

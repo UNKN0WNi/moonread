@@ -755,6 +755,10 @@ fn read_attr_value_text(
     if !closed {
       return Err("'" + token + "' 的属性值引号未闭合")
     }
+    // RUL-01：闭合引号之后允许空白，`[role="note" ]` 以前直接报错。
+    while p.pos < p.src.length() && @util.is_xml_space(p.src[p.pos]) {
+      p.pos = p.pos + 1
+    }
     if p.pos >= p.src.length() || p.src[p.pos] != ']' {
       return Err("'" + token + "' 的属性选择器缺少 ']'")
     }

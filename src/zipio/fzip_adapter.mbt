@@ -83,9 +83,195 @@ fn le32(d : FixedArray[Byte], i : Int32) -> Int32 {
 }
 
 ///|
-/// 按 BOM 与内容把条目字节解码成文本：UTF-8 BOM 剥掉；UTF-16 LE/BE
-/// 按字节序解码（EPUB 允许 UTF-16 的 OPF/CSS）；其余按 UTF-8。
-fn decode_text_bytes(bytes : Array[Int32]) -> Result[String, String] {
+/// 无 BOM 的 UTF-16 探测（OCF-02）：返回 0=不是，1=LE，2=BE。
+///
+/// UTF-16LE 的 ASCII 字符是 `[byte, 0x00]`（NUL 落在奇数位），UTF-16BE 是
+/// `[0x00, byte]`（NUL 落在偶数位）。要求一侧 NUL 明显占优且另一侧为零，
+/// 避免把普通二进制误判成文本。
+fn utf16_endian_guess(bytes : Array[Int32]) -> Int32 {
+  let n = bytes.length()
+  if n < 4 {
+    return 0
+  }
+  let mut even_nul = 0
+  let mut odd_nul = 0
+  let mut i = 0
+  while i < n {
+    if bytes[i] == 0 {
+      if i % 2 == 0 {
+        even_nul = even_nul + 1
+      } else {
+        odd_nul = odd_nul + 1
+      }
+    }
+    i = i + 1
+  }
+  let half = n / 2
+  if odd_nul * 2 > half && even_nul == 0 {
+    return 1
+  }
+  if even_nul * 2 > half && odd_nul == 0 {
+    return 2
+  }
+  0
+}
+
+///|
+/// Windows-1252 的 0x80–0x9F 区间；未定义码位按 Latin-1 保留。
+fn cp1252_char(b : Int32) -> Char? {
+  let cp = match b {
+    0x80 => 0x20ac
+    0x82 => 0x201a
+    0x83 => 0x0192
+    0x84 => 0x201e
+    0x85 => 0x2026
+    0x86 => 0x2020
+    0x87 => 0x2021
+    0x88 => 0x02c6
+    0x89 => 0x2030
+    0x8a => 0x0160
+    0x8b => 0x2039
+    0x8c => 0x0152
+    0x8e => 0x017d
+    0x91 => 0x2018
+    0x92 => 0x2019
+    0x93 => 0x201c
+    0x94 => 0x201d
+    0x95 => 0x2022
+    0x96 => 0x2013
+    0x97 => 0x2014
+    0x98 => 0x02dc
+    0x99 => 0x2122
+    0x9a => 0x0161
+    0x9b => 0x203a
+    0x9c => 0x0153
+    0x9e => 0x017e
+    0x9f => 0x0178
+    _ => b
+  }
+  @util.codepoint_to_char(cp)
+}
+
+///|
+/// 单字节编码兜底（ISO-8859-1 / Windows-1252）。字节越界返回 None。
+fn latin1_fallback(bytes : Array[Int32]) -> String? {
+  let out : Array[Char] = []
+  for b in bytes {
+    if b < 0 || b > 0xff {
+      return None
+    }
+    let c = if b >= 0x80 && b <= 0x9f {
+      cp1252_char(b)
+    } else {
+      @util.codepoint_to_char(b)
+    }
+    match c {
+      Some(ch) => out.push(ch)
+      None => return None
+    }
+  }
+  Some(@util.from_chars(out))
+}
+
+///|
+/// 条目名是否属于文本类资源：只有这类条目才允许非 UTF-8 兜底解码，
+/// 否则二进制图片 / 字体会被误当成文本（OCF-02）。
+fn is_text_like_name(name : String) -> Bool {
+  let lower = @util.ascii_lower(name)
+  @util.ends_with(lower, ".xhtml") ||
+  @util.ends_with(lower, ".html") ||
+  @util.ends_with(lower, ".htm") ||
+  @util.ends_with(lower, ".xml") ||
+  @util.ends_with(lower, ".opf") ||
+  @util.ends_with(lower, ".ncx") ||
+  @util.ends_with(lower, ".css") ||
+  @util.ends_with(lower, ".js") ||
+  @util.ends_with(lower, ".json") ||
+  @util.ends_with(lower, ".txt") ||
+  @util.ends_with(lower, ".smil") ||
+  @util.ends_with(lower, ".svg")
+}
+
+///|
+/// 从 XML 声明里读 encoding。多字节码表只在声明存在时使用，避免把普通
+/// UTF-8 或二进制条目误判成 Shift_JIS / GBK（OCF-02）。
+fn declared_encoding(bytes : Array[Int32], name : String) -> String {
+  if !is_text_like_name(name) {
+    return ""
+  }
+  let n = if bytes.length() < 512 { bytes.length() } else { 512 }
+  let chars : Array[Char] = []
+  let mut i = 0
+  while i < n {
+    let b = bytes[i]
+    if b >= 0x20 && b < 0x7f {
+      match @util.codepoint_to_char(b) {
+        Some(c) => chars.push(c)
+        None => chars.push(' ')
+      }
+    } else {
+      chars.push(' ')
+    }
+    i = i + 1
+  }
+  let prefix = @util.ascii_lower(@util.from_chars(chars))
+  match @util.index_of(prefix, "encoding") {
+    None => ""
+    Some(pos) => {
+      let all = @util.to_chars(prefix)
+      let mut k = pos + 8
+      while k < all.length() &&
+            (all[k] == ' ' || all[k] == '\t' || all[k] == '\n') {
+        k = k + 1
+      }
+      if k >= all.length() || all[k] != '=' {
+        return ""
+      }
+      k = k + 1
+      while k < all.length() &&
+            (all[k] == ' ' || all[k] == '\t' || all[k] == '\n') {
+        k = k + 1
+      }
+      if k >= all.length() {
+        return ""
+      }
+      let quote = all[k]
+      if quote == '"' || quote == '\'' {
+        k = k + 1
+        let start = k
+        while k < all.length() && all[k] != quote {
+          k = k + 1
+        }
+        @util.from_chars(@util.slice_chars(all, start, k))
+      } else {
+        let start = k
+        while k < all.length() &&
+              (
+                (all[k] >= 'a' && all[k] <= 'z') ||
+                (all[k] >= '0' && all[k] <= '9') ||
+                all[k] == '-' ||
+                all[k] == '_' ||
+                all[k] == '.'
+              ) {
+          k = k + 1
+        }
+        @util.from_chars(@util.slice_chars(all, start, k))
+      }
+    }
+  }
+}
+
+///|
+/// 按 BOM、XML 声明与内容把条目字节解码成文本：UTF-8 BOM 剥掉；UTF-16
+/// LE/BE 按字节序解码；Shift_JIS / GBK 按 XML 声明选码表；其余按 UTF-8。
+///
+/// OCF-02：无 BOM 的 UTF-16 与 ISO-8859-1 / Windows-1252 的合法旧书资源
+/// 以前会因 `utf8_decode` 失败或 `has_nul` 被归入 `Archive.binaries`，
+/// 内核读不到它们。
+fn decode_text_bytes(
+  bytes : Array[Int32],
+  name : String,
+) -> Result[String, String] {
   let n = bytes.length()
   if n >= 3 && bytes[0] == 0xef && bytes[1] == 0xbb && bytes[2] == 0xbf {
     return @util.utf8_decode(slice_ints(bytes, 3, n))
@@ -96,7 +282,35 @@ fn decode_text_bytes(bytes : Array[Int32]) -> Result[String, String] {
   if n >= 2 && bytes[0] == 0xfe && bytes[1] == 0xff {
     return @util.utf16_decode(slice_ints(bytes, 2, n), false)
   }
-  @util.utf8_decode(bytes)
+  let guess = utf16_endian_guess(bytes)
+  if guess == 1 {
+    return @util.utf16_decode(bytes, true)
+  }
+  if guess == 2 {
+    return @util.utf16_decode(bytes, false)
+  }
+  let enc = declared_encoding(bytes, name)
+  if enc == "shift_jis" ||
+    enc == "sjis" ||
+    enc == "windows-31j" ||
+    enc == "x-sjis" {
+    return decode_shift_jis(bytes)
+  }
+  if enc == "gbk" || enc == "gb2312" || enc == "gb18030" || enc == "x-gbk" {
+    return decode_gbk(bytes)
+  }
+  match @util.utf8_decode(bytes) {
+    Ok(v) => Ok(v)
+    Err(e) =>
+      if is_text_like_name(name) {
+        match latin1_fallback(bytes) {
+          Some(v) => Ok(v)
+          None => Err(e)
+        }
+      } else {
+        Err(e)
+      }
+  }
 }
 
 ///|
@@ -198,6 +412,20 @@ fn mimetype_warning(d : FixedArray[Byte]) -> String? {
       le16(d, 8).to_string(),
     )
   }
+  // OCF 3.3 §3.3：mimetype 不得带 extra field，也不得加密（通用标志位 bit 0）。
+  // 旧实现漏掉这两项（OCF-01）。
+  let extra_len = le16(d, 28)
+  if extra_len != 0 {
+    return Some(
+      "mimetype 不得带 extra field，实际 extra field length=" +
+      extra_len.to_string(),
+    )
+  }
+  if (le16(d, 6) & 1) != 0 {
+    return Some(
+      "mimetype 不得加密（本地头通用标志位 bit 0 已置位）",
+    )
+  }
   None
 }
 
@@ -276,9 +504,11 @@ pub fn open_archive_from_bytes(
         Err(_) => None
       }
     } else {
-      match decode_text_bytes(bytes) {
+      match decode_text_bytes(bytes, entry_name) {
         Ok(t) =>
-          if has_nul(bytes) && !has_utf16_bom(bytes) {
+          if has_nul(bytes) &&
+            !has_utf16_bom(bytes) &&
+            utf16_endian_guess(bytes) == 0 {
             None
           } else {
             Some(t)

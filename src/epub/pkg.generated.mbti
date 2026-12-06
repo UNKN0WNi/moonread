@@ -16,6 +16,8 @@ pub fn all_fixtures() -> Array[(String, FixtureSpec)]
 
 pub fn all_spine_paths(EpubBook) -> Array[String]
 
+pub fn binding_handler_for(EpubBook, String) -> String
+
 pub fn build(FixtureSpec) -> @container.Archive
 
 pub fn chapter_paths(EpubBook) -> Array[String]
@@ -172,6 +174,7 @@ pub(all) struct EpubBook {
   manifest : Array[ManifestItem]
   spine : Array[SpineItem]
   guide : Array[GuideRef]
+  bindings : Array[MediaBinding]
   nav_toc : Array[NavPoint]
   ncx_toc : Array[NavPoint]
   nav_sections : Array[NavSection]
@@ -242,6 +245,12 @@ pub(all) struct ManifestItem {
   media_overlay : String
   location : String
   resolve_error : String
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct MediaBinding {
+  media_type : String
+  handler_id : String
 }
 
 #derive(Eq, @debug.Debug)
@@ -321,6 +330,7 @@ pub(all) struct OpfInfo {
   manifest : Array[ManifestItem]
   spine : Array[SpineItem]
   guide : Array[GuideRef]
+  bindings : Array[MediaBinding]
   ncx_id : String
   package_version : String
   unique_id : String

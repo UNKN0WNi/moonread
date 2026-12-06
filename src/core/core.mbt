@@ -308,10 +308,22 @@ fn prefix_before(
         if @render.is_hidden_element(child) {
           continue
         }
-        let (sub, found) = prefix_before(child, stop, cp)
-        out = out + sub
-        if found {
-          return (out, true)
+        // PAG-01：`<br>` 与 `<img alt>` 必须按 `text_of` 的口径计入前缀，
+        // 否则偏移与折叠后的块文本长度不一致，跨页段落内的锚点页码偏后。
+        let tag = @util.ascii_lower(@xml.local_name(child.tag))
+        if tag == "br" {
+          out = out + " "
+        } else if tag == "img" {
+          match @xml.attr_ci(child, "alt") {
+            Some(v) => out = out + v
+            None => ()
+          }
+        } else {
+          let (sub, found) = prefix_before(child, stop, cp)
+          out = out + sub
+          if found {
+            return (out, true)
+          }
         }
       }
     }
@@ -331,7 +343,9 @@ fn anchor_offset_in_block(
   for kv in all {
     if kv.0 == block_path {
       let (prefix, _) = prefix_before(kv.1, target, block_path)
-      return @util.utf8_len(@util.trim(prefix))
+      // PAG-01：块文本是空白折叠后的结果（`normalize_ws`），前缀必须按同一
+      // 口径折叠，否则「偏移 / 折叠后长度」的比例偏后。
+      return @util.utf8_len(@util.collapse_ws(prefix))
     }
   }
   0

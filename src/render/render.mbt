@@ -85,6 +85,23 @@ fn is_block_tag(tag : String) -> Bool {
   t == "article" ||
   t == "ol" ||
   t == "ul" ||
+  // HTML5 分区与分组元素（REN-03）。`caption` 故意不加：它会让带标题的
+  // `<table>` 从叶子块（BKTable）变成被遍历的结构，改变既有表格块模型。
+  t == "header" ||
+  t == "footer" ||
+  t == "nav" ||
+  t == "aside" ||
+  t == "main" ||
+  t == "figcaption" ||
+  t == "dl" ||
+  t == "dt" ||
+  t == "dd" ||
+  t == "address" ||
+  t == "details" ||
+  t == "summary" ||
+  t == "caption" ||
+  // MathML：整体作为原子块，分数等结构不会被拆到两页（REN-03）。
+  t == "math" ||
   // SVG：`svg` 是容器，视觉叶子各自成原子块，纯图形章节才不会零页。
   t == "svg" ||
   is_svg_visual(t)
@@ -143,17 +160,82 @@ pub fn is_hidden_element(el : @xml.Element) -> Bool {
 /// CSS display 的最后一次声明为 none 即隐藏。规则链产生的 style 与作者
 /// 源码走同一判断，Hide 动作不能再出现「规则命中但正文照排」（R2）。
 fn style_hides(style : String) -> Bool {
+  // CSS 注释里的 `display:none` 不是声明；`display: none !important` 与
+  // `display:none` 同义（REN-03）。
+  let cleaned = strip_css_comments(style)
   let mut hidden = false
-  for decl in @util.split_char(style, ';') {
+  for decl in @util.split_char(cleaned, ';') {
     let parts = @util.split_char(decl, ':')
     if parts.length() < 2 {
       continue
     }
     if @util.ascii_lower(@util.trim(parts[0])) == "display" {
-      hidden = @util.ascii_lower(@util.trim(parts[1])) == "none"
+      let mut value = parts[1]
+      let mut k = 2
+      while k < parts.length() {
+        value = value + ":" + parts[k]
+        k = k + 1
+      }
+      hidden = is_none_value(value)
     }
   }
   hidden
+}
+
+///|
+/// `display` 的值是否为 `none`，忽略 `!important` 与首尾空白。
+fn is_none_value(raw : String) -> Bool {
+  let cs = @util.to_chars(@util.ascii_lower(@util.trim(raw)))
+  let bang = @util.to_chars("!important")
+  let mut end = cs.length()
+  if end >= bang.length() {
+    let mut same = true
+    let mut i = 0
+    while i < bang.length() {
+      if cs[end - bang.length() + i] != bang[i] {
+        same = false
+        break
+      }
+      i = i + 1
+    }
+    if same {
+      end = end - bang.length()
+    }
+  }
+  let mut j = 0
+  while j < end && @util.is_xml_space(cs[j]) {
+    j = j + 1
+  }
+  let mut e = end
+  while e > j && @util.is_xml_space(cs[e - 1]) {
+    e = e - 1
+  }
+  if e - j != 4 {
+    return false
+  }
+  cs[j] == 'n' && cs[j + 1] == 'o' && cs[j + 2] == 'n' && cs[j + 3] == 'e'
+}
+
+///|
+/// 去掉 CSS 注释 `/* … */`（未闭合的注释按到结尾处理）。
+fn strip_css_comments(s : String) -> String {
+  let cs = @util.to_chars(s)
+  let n = cs.length()
+  let out : Array[Char] = []
+  let mut i = 0
+  while i < n {
+    if cs[i] == '/' && i + 1 < n && cs[i + 1] == '*' {
+      i = i + 2
+      while i + 1 < n && !(cs[i] == '*' && cs[i + 1] == '/') {
+        i = i + 1
+      }
+      i = i + 2
+    } else {
+      out.push(cs[i])
+      i = i + 1
+    }
+  }
+  @util.from_chars(out)
 }
 
 ///|
@@ -260,9 +342,9 @@ fn collect_leaf_blocks(
   let has_block_child = contains_block_child(el)
   let tag_l = @util.ascii_lower(@xml.local_name(el.tag))
   // figure 的图片与图注必须同页：整体作为不可拆块，不拆成两个块。
-  if tag_l == "figure" || tag_l == "svg" {
-    // 一张 SVG 画布是一个不可拆的整体：同一画布里的多个图元不能被拆成
-    // 多个可分页块，否则页边界会把一幅图切到两页（R1）。
+  if tag_l == "figure" || tag_l == "svg" || tag_l == "math" || tag_l == "table" {
+    // 画布、公式与表格（含 caption）是一个不可拆的整体：内部标题/图元不能
+    // 被拆成多个可分页块，否则页边界会把一幅图或一张表切到两页（R1/REN-03）。
     out.push(measure_one(el, my_path, chars_per_line, line_height))
     return
   }
@@ -277,11 +359,9 @@ fn collect_leaf_blocks(
     match c {
       @xml.EPi(_, _) => ()
       @xml.EText(t) =>
-        // 块容器里「块子节点之前/之后」的裸文本同样可见（HTML5 混合内容）。
-        // 旧实现要求 !is_block_tag(el.tag)，会让 div 中的裸文本彻底没有度量块。
-        if @util.trim(t).length() > 0 {
-          pending = pending + t
-        }
+        // 保留原始空白：相邻行内元素之间的空格只有留在 pending 里才不会
+        // 把 "A B" 压成 "AB"；纯空白块在 flush_text 处自然被丢掉。
+        pending = pending + t
       @xml.EElement(child) => {
         // R01：DOM 序号包含被隐藏的兄弟。度量路径必须与 `@xml.walk_paths`
         // 一致，否则隐藏段之后的可见段落会拿到 p[0] 而 DOM 是 p[1]。
@@ -292,17 +372,30 @@ fn collect_leaf_blocks(
           // 的内容不能计入可见文本，也不能为它留页（R2）。
           continue
         }
-        flush_text(pending, my_path, text_idx, out, chars_per_line, line_height)
-        if @util.trim(pending).length() > 0 {
-          text_idx = text_idx + 1
-        }
-        pending = ""
-        if is_list_tag(child.tag) {
-          collect_list(child, cp, out, chars_per_line, line_height, list_depth)
-        } else {
-          collect_leaf_blocks(
-            child, cp, out, chars_per_line, line_height, list_depth,
+        if is_list_tag(child.tag) ||
+          is_block_tag(child.tag) ||
+          contains_block_child(child) ||
+          @xml.attr_ci(child, "id") != None {
+          // 只有遇到真正的块边界才切断 pending；相邻行内元素合并为同一个
+          // 文本块，避免 `<span>A</span> <span>B</span>` 被拆成两块（REN-03）。
+          flush_text(
+            pending, my_path, text_idx, out, chars_per_line, line_height,
           )
+          if @util.trim(pending).length() > 0 {
+            text_idx = text_idx + 1
+          }
+          pending = ""
+          if is_list_tag(child.tag) {
+            collect_list(
+              child, cp, out, chars_per_line, line_height, list_depth,
+            )
+          } else {
+            collect_leaf_blocks(
+              child, cp, out, chars_per_line, line_height, list_depth,
+            )
+          }
+        } else {
+          pending = pending + text_of(child)
         }
       }
     }
@@ -367,11 +460,16 @@ fn emit_list_item(
 ) -> Unit {
   let mut buf = ""
   let mut seg = 0
+  // 真实元素子节点序号（含隐藏兄弟），用于构造与 `@xml.walk_paths` 一致的
+  // 嵌套列表路径；旧实现误用块分段序号 seg（REN-02）。
+  let mut child_idx = 0
   for c in li.children {
     match c {
       @xml.EText(t) => buf = buf + t
       @xml.EPi(_, _) => ()
       @xml.EElement(child) => {
+        let this_idx = child_idx
+        child_idx = child_idx + 1
         if is_hidden_element(child) {
           continue
         }
@@ -381,7 +479,7 @@ fn emit_list_item(
             buf, cp, seg, out, chars_per_line, line_height, depth, item, ordered,
           )
           buf = ""
-          let nested_cp = @xml.child_path(cp, child.tag, seg)
+          let nested_cp = @xml.child_path(cp, child.tag, this_idx)
           seg = seg + 1
           collect_list(
             child,
@@ -500,11 +598,13 @@ fn collect_list(
     match c {
       @xml.EElement(li) =>
         if @util.ascii_lower(@xml.local_name(li.tag)) == "li" {
+          // R01：DOM 序号包含被隐藏的兄弟。隐藏项也要消耗一个下标，否则其后的
+          // `<li>` 路径与 `@xml.walk_paths` 失配，锚点与断页规则失效（REN-02）。
+          let cp = @xml.child_path(my_path, li.tag, idx)
+          idx = idx + 1
           if is_hidden_element(li) {
             continue
           }
-          let cp = @xml.child_path(my_path, li.tag, idx)
-          idx = idx + 1
           // `li value` 覆盖当前序号。
           let li_item = match @xml.attr_ci(li, "value") {
             Some(v) =>
@@ -681,6 +781,10 @@ fn text_of(el : @xml.Element) -> String {
         } else if tag == "img" {
           // 插图没有文字子节点；替代文字就是它进入可见文本的唯一表示（R1）。
           out = out + alt_text(child)
+        } else if tag == "rp" {
+          // `<rp>` 是 ruby 不被支持时才显示的回退括号，正常渲染下不可见，
+          // 不进入可见文本；`<rt>` 注音仍保留（REN-03）。
+          ()
         } else if tag == "td" || tag == "th" {
           // 单元格之间给一个可辨认的边界，否则 2×2 表格压成 Cost20Tax3（R5）。
           out = out + " " + text_of(child)
@@ -1010,8 +1114,17 @@ pub fn invariant_visible_text_preserved(
 }
 
 ///|
-/// 不变式专用的期望文本：与 `text_of` 同语义，但在块级子元素之间插入
-/// 边界标记。这样缩进行首/块间空白与紧凑排版得到同一结果（R6）。
+/// 不变式专用的期望文本：与度量侧（`collect_leaf_blocks` / `collect_list` /
+/// `measure_one`）**同构**，只在真正产生独立度量块的位置插入边界标记。
+///
+/// 旧实现在**所有**元素之后无条件追加 `BLOCK_MARK`，于是
+/// `<p><em>hel</em>lo</p>` 的期望串变成 `hel lo`，与 `measure_one` 的
+/// `hello` 不等，对合法章节误报不变式失败；表格单元格与多段 `figure` /
+/// `table` 同样必然失败（REN-01）。现在：
+/// - 作为叶子块被度量的元素（figure / svg / math / 无块子节点的块级元素）
+///   整体取与 `measure_one` 同源的文本，内部不再插边界；
+/// - 列表按条目与嵌套结构取边界；
+/// - 其余元素逐子节点递归，只有块级与列表子节点前后才有边界。
 fn expected_visible_text(el : @xml.Element) -> String {
   let mut out = ""
   for c in el.children {
@@ -1022,22 +1135,109 @@ fn expected_visible_text(el : @xml.Element) -> String {
         if is_hidden_element(child) {
           continue
         }
-        if is_block_tag(child.tag) || is_list_tag(child.tag) {
+        if is_list_tag(child.tag) {
+          out = out + BLOCK_MARK.to_string()
+          out = out + expected_list_text(child)
+          out = out + BLOCK_MARK.to_string()
+        } else if is_leaf_block_element(child) {
+          out = out + BLOCK_MARK.to_string()
+          out = out + leaf_expected_text(child)
+          out = out + BLOCK_MARK.to_string()
+        } else {
+          out = out + BLOCK_MARK.to_string()
+          out = out + expected_visible_text(child)
           out = out + BLOCK_MARK.to_string()
         }
+      }
+    }
+  }
+  out
+}
+
+///|
+/// 与 `collect_leaf_blocks` 的叶子判定保持一致：figure / svg / math 永远整体
+/// 成块；其余块级元素在没有块子节点时才是叶子块。
+fn is_leaf_block_element(el : @xml.Element) -> Bool {
+  let t = @util.ascii_lower(@xml.local_name(el.tag))
+  if t == "figure" || t == "svg" || t == "math" || t == "table" {
+    return true
+  }
+  is_block_tag(el.tag) && !contains_block_child(el)
+}
+
+///|
+/// 叶子块的期望文本，与 `measure_one` 逐分支同源。
+fn leaf_expected_text(el : @xml.Element) -> String {
+  let t = @util.ascii_lower(@xml.local_name(el.tag))
+  if t == "img" || t == "svg" || is_svg_visual(t) {
+    alt_text(el)
+  } else if t == "hr" {
+    ""
+  } else if t == "pre" {
+    raw_text(el)
+  } else {
+    text_of(el)
+  }
+}
+
+///|
+/// 列表的期望文本，与 `collect_list` 同构：每个 `li` 是一个带边界的条目，
+/// 列表里的其它元素子节点按 `collect_leaf_blocks` 递归。
+fn expected_list_text(list : @xml.Element) -> String {
+  let mut out = ""
+  for c in list.children {
+    match c {
+      @xml.EText(_) => ()
+      @xml.EPi(_, _) => ()
+      @xml.EElement(child) => {
+        if is_hidden_element(child) {
+          continue
+        }
+        if @util.ascii_lower(@xml.local_name(child.tag)) == "li" {
+          out = out + BLOCK_MARK.to_string()
+          out = out + expected_list_item_text(child)
+          out = out + BLOCK_MARK.to_string()
+        } else {
+          out = out + BLOCK_MARK.to_string()
+          out = out + expected_visible_text(child)
+          out = out + BLOCK_MARK.to_string()
+        }
+      }
+    }
+  }
+  out
+}
+
+///|
+/// `li` 的期望文本，与 `emit_list_item` 同构：嵌套列表与块级子节点各自成段，
+/// 内联子节点并入当前条目文本。
+fn expected_list_item_text(li : @xml.Element) -> String {
+  let mut out = ""
+  for c in li.children {
+    match c {
+      @xml.EText(t) => out = out + t
+      @xml.EPi(_, _) => ()
+      @xml.EElement(child) => {
+        if is_hidden_element(child) {
+          continue
+        }
         let tag = @util.ascii_lower(@xml.local_name(child.tag))
-        if tag == "br" {
+        if is_list_tag(child.tag) {
+          out = out + BLOCK_MARK.to_string()
+          out = out + expected_list_text(child)
+          out = out + BLOCK_MARK.to_string()
+        } else if tag == "br" {
           out = out + BR_MARK.to_string()
         } else if tag == "img" {
-          // 与 text_of 一致：图片的 alt 是它进入可见文本的唯一表示。
           out = out + alt_text(child)
-        } else if tag == "pre" {
-          out = out + raw_text(child)
+        } else if is_block_tag(child.tag) {
+          // `emit_list_item` 对块级子节点取 `text_of(child)` 作为独立续段。
+          out = out + BLOCK_MARK.to_string()
+          out = out + text_of(child)
+          out = out + BLOCK_MARK.to_string()
         } else {
-          out = out + expected_visible_text(child)
+          out = out + text_of(child)
         }
-        // 块之后同样有边界：`<p>A</p>尾文字` 的 A 与尾文字是两个块。
-        out = out + BLOCK_MARK.to_string()
       }
     }
   }

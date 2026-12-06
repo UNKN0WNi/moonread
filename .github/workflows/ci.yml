@@ -46,6 +46,9 @@ jobs:
       - name: Strict JSON self-check
         run: python tools/validate_json.py
 
+      - name: License text is the verbatim OSI-approved Apache-2.0
+        run: python tools/check_license.py
+
       - name: Corpus manifest and kernel reconciliation
         run: python tools/corpus_check.py --require-manifest --require-probe --self-test
 

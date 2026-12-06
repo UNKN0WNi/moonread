@@ -24,6 +24,8 @@ pub fn is_markup_media(String) -> Bool
 
 pub fn is_page_image(String) -> Bool
 
+pub fn media_type_base(String) -> String
+
 pub fn media_type_of(String) -> String
 
 pub fn resolve(String, String) -> ResourceRef

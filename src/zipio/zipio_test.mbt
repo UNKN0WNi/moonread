@@ -39,7 +39,9 @@ test "fzip 解压：二进制条目降级不进 Archive" {
   match @zipio.open_archive_from_bytes("sample.epub", z, 1048576) {
     Err(_) => panic()
     Ok(r) => {
-      assert_eq(@container.entry_count(r.archive), 1)
+      // OCF-03：entry_count 是归档条目总数，文本 + 二进制都计入；二进制
+      // 不混进 items，单独由 binary_names 记录。
+      assert_eq(@container.entry_count(r.archive), 2)
       assert_eq(r.binary_names.length(), 1)
       assert_eq(r.binary_names[0], "OEBPS/Images/cover.jpg")
     }
@@ -223,5 +225,59 @@ test "E12 非正预算在解压前拒绝" {
   match @zipio.open_archive_from_bytes("bad-budget.epub", z, 0) {
     Err(e) => assert_true(@util.contains(e, "预算必须为正"), msg=e)
     Ok(_) => assert_true(false, msg="非正预算不应打开")
+  }
+}
+
+///|
+fn append_ascii(out : Array[Int32], text : String) -> Unit {
+  for ch in @util.to_chars(text) {
+    out.push(@util.char_to_int(ch))
+  }
+}
+
+///|
+/// OCF-02：XML 声明写明 Shift_JIS / GBK 的多字节文本必须进入文本通道。
+test "OCF-02 声明 Shift_JIS 与 GBK 的旧书条目可解码" {
+  let sjis : Array[Int32] = []
+  append_ascii(sjis, "<?xml version=\"1.0\" encoding=\"Shift_JIS\"?><title>")
+  sjis.push(0x93)
+  sjis.push(0xfa)
+  sjis.push(0x96)
+  sjis.push(0x7b)
+  sjis.push(0x8c)
+  sjis.push(0xea)
+  append_ascii(sjis, "</title>")
+  let gbk : Array[Int32] = []
+  append_ascii(gbk, "<?xml version=\"1.0\" encoding=\"GBK\"?><title>")
+  gbk.push(0xd6)
+  gbk.push(0xd0)
+  gbk.push(0xce)
+  gbk.push(0xc4)
+  gbk.push(0xb2)
+  gbk.push(0xe2)
+  gbk.push(0xca)
+  gbk.push(0xd4)
+  append_ascii(gbk, "</title>")
+  let z = make_zip([
+    ("mimetype", @fzip.str_to_u8("application/epub+zip")),
+    ("OPS/sjis.opf", ints_to_fixed(sjis)),
+    ("OPS/gbk.xml", ints_to_fixed(gbk)),
+    ("OPS/cover.png", FixedArray::make(4, b'\xff')),
+  ])
+  match @zipio.open_archive_from_bytes("legacy.epub", z, 1048576) {
+    Err(e) => assert_true(false, msg=e)
+    Ok(r) => {
+      match @container.read(r.archive, "OPS/sjis.opf") {
+        Err(e) => assert_true(false, msg="Shift_JIS 条目应可读：" + e)
+        Ok(t) => assert_true(@util.contains(t, "日本語"), msg="SJIS：" + t)
+      }
+      match @container.read(r.archive, "OPS/gbk.xml") {
+        Err(e) => assert_true(false, msg="GBK 条目应可读：" + e)
+        Ok(t) =>
+          assert_true(@util.contains(t, "中文测试"), msg="GBK：" + t)
+      }
+      // 二进制仍按字节降级，不因新增码表被误当文本。
+      assert_eq(r.binary_names.length(), 1)
+    }
   }
 }

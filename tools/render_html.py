@@ -65,15 +65,66 @@ def local_name(tag: str) -> str:
     return tag.lower()
 
 
+def tag_uri(el) -> str:
+    """ElementTree 元素的命名空间 URI；无命名空间返回空串。"""
+    tag = getattr(el, "tag", "")
+    if isinstance(tag, str) and tag.startswith("{"):
+        return tag[1:].partition("}")[0]
+    return ""
+
+
+def is_ns(el, name: str, uri: str, allow_legacy: bool = True) -> bool:
+    """按展开名判断元素身份。
+
+    外来命名空间的同名入口必须忽略；未声明命名空间的历史语料在
+    `allow_legacy=True` 时仍按 local name 兼容（与内核 `foreign_ns` 一致）。
+    """
+    tag = getattr(el, "tag", "")
+    if not isinstance(tag, str):
+        return False
+    found = tag_uri(el)
+    if found:
+        return found == uri and local_name(tag) == name.lower()
+    return allow_legacy and local_name(tag) == name.lower()
+
+
+def ns_attr(el, name: str, uri: str) -> str:
+    """取指定命名空间的属性；没有时不回退到同名无命名空间属性。"""
+    return el.attrib.get("{%s}%s" % (uri, name), "")
+
+
+def kids_ns(el, name: str, uri: str, allow_legacy: bool = True):
+    return [c for c in list(el) if is_ns(c, name, uri, allow_legacy)]
+
+
+def first_ns(el, name: str, uri: str, allow_legacy: bool = True):
+    for c in list(el):
+        if is_ns(c, name, uri, allow_legacy):
+            return c
+    return None
+
+
 def norm_zip_path(path: str) -> str:
-    """归一归档内路径：处理 `.`/`..`、多余分隔符与前导斜杠。"""
+    """归一归档内路径：处理 `.`/`..`、多余分隔符与前导斜杠。
+
+    EXP-02：越界的 `..` 钳制到归档根——旧实现会把 `../../etc/passwd` 归一成
+    带 `../` 前缀的路径，能逃出归档根目录。
+    """
     path = path.replace("\\", "/")
     if path.startswith("/"):
         path = path[1:]
     norm = posixpath.normpath(path)
     if norm == ".":
         return ""
-    return norm.lstrip("./") if norm.startswith("./") else norm
+    parts: list[str] = []
+    for seg in norm.split("/"):
+        if seg == "..":
+            # 根目录之上没有可退的层级。
+            if parts:
+                parts.pop()
+            continue
+        parts.append(seg)
+    return "/".join(parts)
 
 
 def split_href(href: str) -> tuple[str, str]:
@@ -164,8 +215,21 @@ def _skip_markup(text: str, i: int) -> int:
 
 
 def _find_internal_subset(text: str) -> tuple[int, int]:
-    """返回 DOCTYPE 内部子集 `[` / `]` 的下标；没有内部子集返回 (-1, -1)。"""
-    start = text.upper().find("<!DOCTYPE")
+    """返回 DOCTYPE 内部子集 `[` / `]` 的下标；没有内部子集返回 (-1, -1)。
+
+    EXP-02：注释 / 处理指令里的 `<!DOCTYPE` 不是声明，必须先跳过再找。
+    """
+    upper = text.upper()
+    start = -1
+    i = 0
+    while i < len(text):
+        if text.startswith("<!--", i) or text.startswith("<?", i):
+            i = _skip_markup(text, i)
+            continue
+        if upper.startswith("<!DOCTYPE", i):
+            start = i
+            break
+        i += 1
     if start < 0:
         return -1, -1
     i = start
@@ -268,7 +332,8 @@ def _expand_subset_once(subset: str, params: dict[str, str]) -> str:
             out.append(subset[i:end])
             i = end
             continue
-        if subset.startswith("<!ENTITY", i):
+        # EXP-02：实体声明关键字大小写不敏感（`<!entity` 也是合法写法）。
+        if subset.upper().startswith("<!ENTITY", i):
             name, value, is_param, end = _entity_decl(subset, i)
             if is_param and name:
                 params[name] = _expand_pe_values(value, params)
@@ -294,7 +359,7 @@ def _expand_subset_once(subset: str, params: dict[str, str]) -> str:
 
 def expand_doctype_pes(text: str) -> str:
     """把 DOCTYPE 内部子集中 DeclSep 位置的参数实体引用就地展开。"""
-    if "%" not in text or "<!ENTITY" not in text:
+    if "%" not in text or "<!ENTITY" not in text.upper():
         return text
     lb, rb = _find_internal_subset(text)
     if lb < 0:
@@ -406,7 +471,25 @@ class ZipBook:
         self._z = z
         self._by_name: dict[str, zipfile.ZipInfo] = {}
         for info in z.infolist():
-            self._by_name[norm_zip_path(fix_zip_name(info))] = info
+            key = norm_zip_path(fix_zip_name(info))
+            # EXP-02：重名条目取**首条**（与内核一致）；旧实现取尾条。
+            if key not in self._by_name:
+                self._by_name[key] = info
+        # EXP-02：mimetype 一致性（首个条目 + 精确内容）。只记录，不阻断导出，
+        # 免得纯图片 CBZ 之类没有 mimetype 的输入被判失败。
+        self.mimetype_warning: str | None = None
+        names = list(self._by_name)
+        if names and names[0] != "mimetype":
+            self.mimetype_warning = "mimetype 不是第一个条目（违反 EPUB 规范）"
+        elif names:
+            try:
+                raw = self._z.read(self._by_name["mimetype"])
+            except Exception:
+                raw = b""
+            if raw != b"application/epub+zip":
+                self.mimetype_warning = (
+                    "mimetype 内容必须精确为 application/epub+zip"
+                )
 
     def namelist(self) -> list[str]:
         return list(self._by_name)
@@ -433,7 +516,9 @@ def find_rootfile(z: zipfile.ZipFile) -> str:
         try:
             root = xml_root(raw)
             for rf in iter_all(root, "rootfile"):
-                full = attr(rf, "full-path")
+                if not is_ns(rf, "rootfile", "urn:oasis:names:tc:opendocument:xmlns:container"):
+                    continue
+                full = ns_attr(rf, "full-path", "urn:oasis:names:tc:opendocument:xmlns:container") or attr(rf, "full-path")
                 if full:
                     return resolve_href("", full)[0]
         except ET.ParseError:
@@ -449,27 +534,48 @@ def parse_opf(z: zipfile.ZipFile, opf_path: str) -> dict:
     base = posixpath.dirname(opf_path)
 
     package = root
-    if local_name(root.tag) != "package":
-        package = next(iter_all(root, "package"), root)
+    if not is_ns(root, "package", W_OPF):
+        package = next((p for p in iter_all(root, "package")
+                        if is_ns(p, "package", W_OPF)), root)
 
-    md = first(package, "metadata")
+    md = first_ns(package, "metadata", W_OPF)
     title = ""
     author = ""
+    refines = []
     if md is not None:
         for t in iter_all(md, "title"):
+            if not is_ns(t, "title", W_DC):
+                continue
             title = "".join(t.itertext()).strip()
             break
         for c in iter_all(md, "creator"):
+            if not is_ns(c, "creator", W_DC):
+                continue
             author = "".join(c.itertext()).strip()
             break
-    unique_id = attr(package, "unique-identifier")
+        # EXP-02：meta refines 不能丢；宿主可据此还原 role / file-as 等修饰关系。
+        for m in iter_all(md, "meta"):
+            if not is_ns(m, "meta", W_OPF):
+                continue
+            target = ns_attr(m, "refines", W_OPF) or attr(m, "refines")
+            if not target:
+                continue
+            refines.append({
+                "target": target.lstrip("#"),
+                "property": ns_attr(m, "property", W_OPF) or attr(m, "property"),
+                "scheme": ns_attr(m, "scheme", W_OPF) or attr(m, "scheme"),
+                "value": re.sub(r"\s+", " ", "".join(m.itertext())).strip(),
+            })
+    unique_id = ns_attr(package, "unique-identifier", W_OPF) or attr(package, "unique-identifier")
     identifiers = []
     if md is not None:
         for ident in iter_all(md, "identifier"):
+            if not is_ns(ident, "identifier", W_DC):
+                continue
             identifiers.append({
                 "id": attr(ident, "id"),
                 "value": "".join(ident.itertext()).strip(),
-                "scheme": attr(ident, "scheme"),
+                "scheme": ns_attr(ident, "scheme", W_OPF) or attr(ident, "scheme"),
             })
     book_id = ""
     for it in identifiers:
@@ -480,8 +586,8 @@ def parse_opf(z: zipfile.ZipFile, opf_path: str) -> dict:
         book_id = identifiers[0]["value"]
 
     manifest = {}
-    man = first(package, "manifest")
-    items = kids(man, "item") if man is not None else []
+    man = first_ns(package, "manifest", W_OPF)
+    items = kids_ns(man, "item", W_OPF) if man is not None else []
     for it in items:
         iid = attr(it, "id")
         if not iid:
@@ -498,11 +604,11 @@ def parse_opf(z: zipfile.ZipFile, opf_path: str) -> dict:
         }
     media = {v["path"].lower(): v["media_type"] for v in manifest.values()}
 
-    spine_el = first(package, "spine")
+    spine_el = first_ns(package, "spine", W_OPF)
     spine = []
     toc_id = attr(spine_el, "toc") if spine_el is not None else ""
     if spine_el is not None:
-        for ir in kids(spine_el, "itemref"):
+        for ir in kids_ns(spine_el, "itemref", W_OPF):
             idref = attr(ir, "idref")
             it = manifest.get(idref)
             spine.append({
@@ -515,6 +621,7 @@ def parse_opf(z: zipfile.ZipFile, opf_path: str) -> dict:
         "base": base,
         "title": title,
         "author": author,
+        "refines": refines,
         "book_id": book_id,
         "manifest": manifest,
         "media": media,
@@ -531,7 +638,7 @@ def parse_opf(z: zipfile.ZipFile, opf_path: str) -> dict:
 VOID = {"br", "hr", "img", "area", "base", "col", "embed", "input", "link",
         "meta", "param", "source", "track", "wbr"}
 
-DROP = {"script", "style", "head", "title", "meta", "link", "template",
+DROP = {"script", "head", "title", "meta", "link", "template",
         "noscript", "iframe", "object", "audio", "video", "canvas"}
 
 KEEP = {
@@ -541,7 +648,7 @@ KEEP = {
     "section", "article", "header", "footer", "aside", "main", "nav",
     "a", "em", "strong", "i", "b", "u", "s", "span", "sup", "sub", "code",
     "kbd", "samp", "mark", "q", "cite", "abbr", "time", "small", "big",
-    "ruby", "rt", "rp", "bdi", "bdo", "br", "img",
+    "ruby", "rt", "rp", "bdi", "bdo", "br", "img", "style",
 }
 
 BLOCK = {"h1", "h2", "h3", "h4", "h5", "h6", "p", "div", "blockquote",
@@ -594,17 +701,42 @@ _HIDDEN_DISPLAY = {"none"}
 _HIDDEN_VISIBILITY = {"hidden", "collapse"}
 
 
+# EXP-02：CSS 注释里的声明不生效，级联前先剥掉。
+_CSS_COMMENT = re.compile(r"/\*.*?\*/", re.S)
+
+
+def sanitize_css(css: str) -> str:
+    """把 CSS 文本安全放进 <style>：尖括号用 CSS 转义，不能闭合标签。"""
+    return (css or "").replace("<", "\\3c ").replace(">", "\\3e ")
+
+
 def _style_cascade(style: str) -> dict[str, str]:
-    """把内联 style 解析成「属性 -> 最后一次声明值」；非法片段忽略。"""
+    """把内联 style 解析成「属性 -> 最后一次声明值」；非法片段忽略。
+
+    EXP-02：先剥离 CSS 注释 `/* … */`，并让 `!important` 声明胜过同属性的
+    普通声明（旧实现把 `display: none !important` 当成 `none !important`）。
+    """
     out: dict[str, str] = {}
-    for decl in style.split(";"):
+    important: set[str] = set()
+    cleaned = _CSS_COMMENT.sub("", style or "")
+    for decl in cleaned.split(";"):
         if ":" not in decl:
             continue
         prop, _, value = decl.partition(":")
         prop = prop.strip().lower()
         value = value.strip().lower()
-        if prop and value:
-            out[prop] = value
+        is_important = False
+        if value.endswith("!important"):
+            value = value[: -len("!important")].strip()
+            is_important = True
+        if not prop or not value:
+            continue
+        if prop in important and not is_important:
+            # 已有 !important 声明，普通声明不能覆盖它。
+            continue
+        out[prop] = value
+        if is_important:
+            important.add(prop)
     return out
 
 
@@ -629,24 +761,85 @@ def is_hidden(node: Node) -> bool:
 _SVG_ACTIVE = {
     "script", "handler", "foreignobject", "animate", "animatetransform",
     "animatecolor", "animatemotion", "set", "discard",
+    # EXP-01：SVG <style> 可向单文件阅读器注入任意全局 CSS（隐藏外壳 UI、
+    # 用 url(...) 外发信息）；MathML <annotation-xml> 可夹带 XHTML/SVG 内容。
+    "style", "annotation-xml",
 }
 # 资源引用属性：要做白名单 URL 校验与归档内解析。
 _SVG_HREF = {"href", "xlink:href", "src"}
 # data: 图中允许的内嵌媒体类型。
 _DATA_IMAGE_TYPES = {
-    "image/png", "image/jpeg", "image/gif", "image/webp", "image/svg+xml",
+    "image/png", "image/jpeg", "image/gif", "image/webp",
     "image/x-icon", "image/bmp",
 }
+# data: 里可执行 / 可导航的类型：点击或嵌套即可在单文件阅读器里执行脚本（EXP-01）。
+_DATA_BLOCKED_TYPES = {
+    "image/svg+xml", "application/xhtml+xml", "application/xhtml",
+    "text/html", "text/xml", "application/xml",
+    "text/javascript", "application/javascript", "text/ecmascript",
+    "application/ecmascript",
+}
+# <a href> 允许的协议白名单（EXP-01）：只放行 #片段、相对路径与下列 scheme。
+_NAV_SCHEMES = ("http:", "https:", "mailto:")
+
+
+def _strip_url_control_chars(url: str) -> str:
+    """按 WHATWG URL 解析行为剥离控制字符（EXP-01）。
+
+    浏览器会先去掉首尾 C0 控制字符与空格，并删除所有 ASCII tab / LF / CR，
+    再判定协议——所以 `java\\tscript:alert(1)`、`\\x01javascript:alert(1)`
+    这类变体能绕过「按前缀比黑名单」的旧实现。
+    """
+    u = url.strip("".join(chr(c) for c in range(0x00, 0x21)))
+    return u.replace("\t", "").replace("\n", "").replace("\r", "")
+
+
+def _url_scheme(u: str) -> str:
+    """取小写 scheme（含冒号）；无 scheme 返回空串。"""
+    i = 0
+    n = len(u)
+    while i < n and (u[i].isalnum() or u[i] in "+-."):
+        i += 1
+    if i > 0 and i < n and u[i] == ":":
+        return u[: i + 1].lower()
+    return ""
+
+
+def _is_safe_data_type(url: str) -> bool:
+    """data: 载荷的类型是否安全：只放行栅格图片。"""
+    head = url[5:].split(",", 1)[0]
+    mime = head.split(";", 1)[0].strip().lower()
+    if not mime or mime in _DATA_BLOCKED_TYPES:
+        return False
+    return mime in _DATA_IMAGE_TYPES
+
+
+def _safe_nav_href(href: str) -> str:
+    """<a href> 的协议白名单（EXP-01）。
+
+    返回可安全输出的 href；不安全时返回 `"#"`。只允许 `#fragment`、无 scheme 的
+    相对路径（`//host` 形式的协议相对 URL 不算）与 http/https/mailto。
+    """
+    u = _strip_url_control_chars(href)
+    if not u:
+        return ""
+    if u.startswith("#"):
+        return u
+    scheme = _url_scheme(u)
+    if scheme == "":
+        return "#" if u.startswith("//") else u
+    if scheme in _NAV_SCHEMES:
+        return u
+    return "#"
 
 
 def _safe_url(url: str) -> bool:
-    """仅允许相对路径 / 片段 / 安全 data: 图；拒绝脚本与外部协议（H13）。"""
-    u = url.strip().lower()
+    """仅允许相对路径 / 片段 / 安全 data: 图；拒绝脚本与外部协议（H13/EXP-01）。"""
+    u = _strip_url_control_chars(url).lower()
     if not u or u.startswith("#"):
         return True
     if u.startswith("data:"):
-        mime = u[5:].split(";", 1)[0].split(",", 1)[0]
-        return mime in _DATA_IMAGE_TYPES
+        return _is_safe_data_type(u)
     if "://" in u or u.startswith("//") or ":" in u.split("/", 1)[0]:
         return False
     return True
@@ -760,7 +953,16 @@ class Exporter:
             for c in node.children:
                 self.walk(c, out)
             return
+        if tag == "head":
+            # EXP-02：head 不是正文，但其中的 <style> 是书籍排版语义。
+            for c in node.children:
+                if c.tag == "style":
+                    self.walk(c, out)
+            return
         if tag in DROP or is_hidden(node):
+            return
+        if tag == "style":
+            out.append("<style>%s</style>" % sanitize_css("".join(text_of(node))))
             return
         if tag in ("svg", "math"):
             out.append(raw_xml(node, self))
@@ -773,7 +975,17 @@ class Exporter:
             return
         if tag == "a":
             href = node.attrs.get("href", "")
-            target = self.rewrite_link(href) if href else None
+            # EXP-01：先剥控制字符再判协议；白名单外的 scheme（javascript:、
+            # vbscript:、data: 等）一律降级为 "#"，并且不交给 rewrite_link。
+            cleaned = _strip_url_control_chars(href) if href else ""
+            scheme = _url_scheme(cleaned) if cleaned else ""
+            nav_ok = (
+                not cleaned
+                or cleaned.startswith("#")
+                or scheme == ""
+                or scheme in _NAV_SCHEMES
+            )
+            target = self.rewrite_link(href) if (href and nav_ok) else None
             attrs = []
             if target is not None:
                 attrs.append('data-ch="%d"' % target[0])
@@ -781,14 +993,13 @@ class Exporter:
                     attrs.append('data-frag="%s"' % htmlescape(target[1], quote=True))
                 attrs.append('href="#"')
             elif href:
-                # H13：书籍内容与阅读器外壳隔离，javascript:/data: 等非导航 URL
-                # 不能进入导出物成为可执行的点击目标。
-                low = href.strip().lower()
-                if low.startswith("javascript:") or low.startswith("vbscript:") or \
-                   low.startswith("data:text/html") or low.startswith("data:application/javascript"):
-                    attrs.append('href="#"')
+                # H13/EXP-01：书籍内容与阅读器外壳隔离，javascript:/data: 等非导航
+                # URL 不能进入导出物成为可执行的点击目标。
+                safe = _safe_nav_href(href) if nav_ok else "#"
+                if safe and safe != "#":
+                    attrs.append('href="%s"' % htmlescape(safe, quote=True))
                 else:
-                    attrs.append('href="%s"' % htmlescape(href, quote=True))
+                    attrs.append('href="#"')
             add_common(node, attrs)
             out.append("<a %s>" % " ".join(attrs) if attrs else "<a>")
             for c in node.children:
@@ -843,19 +1054,42 @@ def _is_safe_attr(name: str) -> bool:
     return low in _SAFE_ATTRS
 
 
+def _attr_any(node: Node, name: str):
+    """属性查找：先逐字匹配，再退到大小写无关（脏语料兼容，与内核 `attr_ci` 一致）。
+
+    EXP-02：旧实现只做逐字匹配，XML 路径上的 `HREF` / `ID` 取不到。
+    """
+    attrs = node.attrs
+    if name in attrs:
+        return attrs[name]
+    low = name.lower()
+    for k, v in attrs.items():
+        if k.lower() == low:
+            return v
+    return None
+
+
 def add_common(node: Node, attrs: list[str]) -> None:
     """按白名单保留结构 + 语义属性，杜绝事件属性等主动内容。"""
-    for name in _SAFE_ATTRS:
-        v = node.attrs.get(name)
+    emitted: set[str] = set()
+    # EXP-02：xml:lang 优先；它与无前缀 lang 同时存在时只输出一个 lang，
+    # 旧实现会输出两个重复的 lang 属性。
+    order = ["xml:lang"] + [n for n in _SAFE_ATTRS if n != "xml:lang"]
+    for name in order:
+        v = _attr_any(node, name)
         if v is None or v == "":
             # reversed 等布尔属性即使空值也要保留语义
-            if name == "reversed" and name in node.attrs:
+            if name == "reversed" and _attr_any(node, name) is not None:
                 attrs.append("reversed")
+                emitted.add("reversed")
             continue
         key = "lang" if name == "xml:lang" else name
+        if key in emitted:
+            continue
+        emitted.add(key)
         attrs.append('%s="%s"' % (key, htmlescape(v, quote=True)))
     # epub:type → data-epub-type（脚注 / 术语等角色语义）。
-    v = node.attrs.get("epub:type")
+    v = _attr_any(node, "epub:type")
     if v:
         attrs.append('data-epub-type="%s"' % htmlescape(v, quote=True))
 
@@ -923,6 +1157,8 @@ def doc_base_dir(root, path: str) -> tuple[str, str]:
     指向该文件而不是当前文档本身（H3）。
     """
     for b in iter_all(root, "base"):
+        if not is_ns(b, "base", W_XHTML):
+            continue
         href = attr(b, "href").strip()
         if href:
             p, _frag = resolve_href(posixpath.dirname(path), href)
@@ -933,61 +1169,89 @@ def doc_base_dir(root, path: str) -> tuple[str, str]:
     return d, path
 
 
+def _elem_hidden(el) -> bool:
+    """ElementTree 元素的 `hidden` / `display:none` / `visibility:hidden` 判断。
+
+    EXP-02：parse_nav 拿到的是 ElementTree 元素（不是 `Node`），不能直接用
+    `is_hidden`；`hidden="false"` 按内核口径不算隐藏。
+    """
+    a = el.attrib
+    style = ""
+    for k, v in a.items():
+        if local_name(k) == "hidden" and v.strip().lower() != "false":
+            return True
+        if local_name(k) == "style":
+            style = v
+    if not style:
+        return False
+    cascade = _style_cascade(style)
+    return (cascade.get("display", "") in _HIDDEN_DISPLAY
+            or cascade.get("visibility", "") in _HIDDEN_VISIBILITY)
+
+
 def parse_nav(z: zipfile.ZipFile, path: str, base: str) -> list[dict]:
     root = xml_root(z.read(path))
     base, base_doc = doc_base_dir(root, path)
     nav = None
-    for cand in iter_all(root, "nav"):
-        etype = ""
-        for k, v in cand.attrib.items():
-            if local_name(k) == "type":
-                etype = v
+    nav_candidates = [c for c in iter_all(root, "nav") if is_ns(c, "nav", W_XHTML)]
+    for cand in nav_candidates:
+        etype = ns_attr(cand, "type", W_EPUB) or attr(cand, "type")
         if "toc" in etype.split():
             nav = cand
             break
-    if nav is None:
-        nav = next(iter_all(root, "nav"), None)
+    if nav is None and nav_candidates:
+        nav = nav_candidates[0]
     if nav is None:
         return []
     out = []
 
-    def walk(ol, level):
-        for li in kids(ol, "li"):
+    def walk(ol, level, hidden):
+        for li in kids_ns(ol, "li", W_XHTML):
+            # EXP-02：hidden 要沿 <nav> → <ol> → 父 <li> 向下继承。
+            li_hidden = hidden or _elem_hidden(li)
             label = ""
             target = ""
             for c in li:
-                if local_name(c.tag) in ("a", "span"):
+                if is_ns(c, "a", W_XHTML) or is_ns(c, "span", W_XHTML):
                     label = node_label(c)
                     target = attr(c, "href")
                     break
-            if label:
-                if target.strip().startswith("#"):
+            if label and not li_hidden:
+                t = target.strip()
+                if not t:
+                    # EXP-02：空 href 按 URL 规范指向基址文档自身，不是无效引用。
+                    p, frag = base_doc, ""
+                elif t.startswith("#"):
                     # 纯锚点：文件型 base 下指向 base 文档，不是 nav 自身。
-                    p, frag = base_doc, unquote(target.strip()[1:])
+                    p, frag = base_doc, unquote(t[1:])
                 else:
                     p, frag = resolve_href(base, target)
                 out.append({"level": level, "title": label, "path": p, "frag": frag})
-            for sub in kids(li, "ol"):
-                walk(sub, level + 1)
+            for sub in kids_ns(li, "ol", W_XHTML):
+                walk(sub, level + 1, li_hidden or _elem_hidden(sub))
 
-    for ol in kids(nav, "ol"):
-        walk(ol, 0)
+    for ol in kids_ns(nav, "ol", W_XHTML):
+        walk(ol, 0, _elem_hidden(nav) or _elem_hidden(ol))
         break
     return out
 
 
 def parse_ncx(z: zipfile.ZipFile, path: str, base: str) -> list[dict]:
     root = xml_root(z.read(path))
-    navmap = next(iter_all(root, "navmap"), None)
+    navmap = next((n for n in iter_all(root, "navmap") if is_ns(n, "navMap", W_NCX)), None)
     out = []
 
     def walk(parent, level):
-        for np in kids(parent, "navpoint"):
+        for np in kids_ns(parent, "navpoint", W_NCX):
             label = ""
-            for t in iter_all(np, "text"):
-                label = re.sub(r"\s+", " ", "".join(t.itertext())).strip()
+            # EXP-02：只取该 navPoint 的**直接子** navLabel/text。旧实现用
+            # iter_all(np, "text")，父节点缺标题时会误抓子节点的标题。
+            for nl in kids_ns(np, "navlabel", W_NCX):
+                t = first_ns(nl, "text", W_NCX)
+                if t is not None:
+                    label = re.sub(r"\s+", " ", "".join(t.itertext())).strip()
                 break
-            c = first(np, "content")
+            c = first_ns(np, "content", W_NCX)
             src = attr(c, "src") if c is not None else ""
             p, frag = resolve_href(base, src)
             out.append({"level": level, "title": label or posixpath.basename(p),
@@ -1043,6 +1307,9 @@ def build_chapters(z: zipfile.ZipFile, opf: dict, names: set[str]) -> tuple[list
     # 先确定要读的 xhtml/svg 章节（跟随 fallback 链）
     plan = []
     for entry in opf["spine"]:
+        # EXP-02：linear="no" 是辅助阅读序列（封面、索引等），不进主翻页。
+        if not entry.get("linear", True):
+            continue
         it = entry["item"]
         if it is None:
             warnings.append("spine 引用了不存在的 manifest id：%s" % entry["idref"])
@@ -1081,10 +1348,23 @@ def build_chapters(z: zipfile.ZipFile, opf: dict, names: set[str]) -> tuple[list
         lang = ""
         direction = ""
         if item["media_type"] == SVG_TYPE:
-            # 独立 SVG：作为一张图保留，至少一页可见内容
-            b64 = base64.b64encode(raw).decode("ascii")
-            html = ('<div class="svg-page"><img alt="%s" src="data:image/svg+xml;base64,%s"></div>'
-                    % (htmlescape(posixpath.basename(path)), b64))
+            # EXP-02：独立 SVG 章节要内联 DOM，不能降级成 data: 图片——否则
+            # SVG 内部文字与锚点全部丢失。解析失败才退回图片，保证至少一页。
+            try:
+                svg_root = node_from_element(xml_root(raw))
+                for t in iter_all_html(svg_root, "title"):
+                    title = clean_title_text(t)
+                    if title:
+                        break
+                exporter.base = posixpath.dirname(path)
+                exporter.base_doc = path
+                svg_out: list[str] = []
+                exporter.walk(svg_root, svg_out)
+                html = "".join(svg_out)
+            except ET.ParseError:
+                b64 = base64.b64encode(raw).decode("ascii")
+                html = ('<div class="svg-page"><img alt="%s" src="data:image/svg+xml;base64,%s"></div>'
+                        % (htmlescape(posixpath.basename(path)), b64))
         else:
             root_node, base, base_doc = parse_chapter_tree(raw, path)
             body = None
@@ -1120,11 +1400,29 @@ def build_chapters(z: zipfile.ZipFile, opf: dict, names: set[str]) -> tuple[list
                 if ident:
                     out.append('<span class="anchor" id="%s"></span>'
                                % htmlescape(ident, quote=True))
+            # EXP-02：<head><style> 是书籍排版语义，正文循环只走 body，
+            # 这里显式把 head 里的样式表补进章节。
+            for head in iter_all_html(root_node, "head"):
+                for c in head.children:
+                    if c.tag == "style":
+                        exporter.walk(c, out)
             for c in body.children:
                 exporter.walk(c, out)
             html = "".join(out)
         chapters.append({"title": title, "html": html, "lang": lang, "dir": direction})
     return chapters, paths, warnings
+
+
+def collect_book_css(z: zipfile.ZipFile, opf: dict, names: set[str]) -> str:
+    """收集 manifest 中的 .css 样式表，注入单文件阅读器（EXP-02）。"""
+    parts: list[str] = []
+    for it in opf["manifest"].values():
+        path = it["path"]
+        mt = it.get("media_type", "").split(";", 1)[0].strip().lower()
+        if path not in names or (mt != "text/css" and not path.lower().endswith(".css")):
+            continue
+        parts.append(decode_markup(z.read(path)))
+    return "\n".join(parts)
 
 
 def iter_all_html(node: Node, tag: str):
@@ -1261,6 +1559,8 @@ body.night #page pre{background:#2c2925}
   #page{padding:28px 22px 90px; font-size:17px}
   #meta .t{max-width:40vw}
 }
+/* 书籍自带样式表：在原样式之后注入，允许覆盖默认排版。 */
+__BOOK_CSS__
 </style>
 </head>
 <body>
@@ -1421,8 +1721,10 @@ def parse_epub(epub_path: Path) -> dict:
         return {
             "title": opf["title"] or "（无标题）",
             "author": opf["author"],
+            "refines": opf.get("refines", []),
             "book_id": opf["book_id"],
             "chapters": chapters,
+            "book_css": sanitize_css(collect_book_css(z, opf, names)),
             "toc": toc,
             "toc_source": source or "none",
             "warnings": warnings,
@@ -1465,6 +1767,7 @@ def render(epub_path: Path, out_path: Path) -> dict:
         "__LANG__": htmlescape(lang),
         "__TITLE__": htmlescape(info["title"]),
         "__AUTHOR__": htmlescape(info["author"]),
+        "__BOOK_CSS__": info.get("book_css", ""),
         "__CHAPTERS__": jdump(info["chapters"]),
         "__TOC__": jdump(info["toc"]),
     })

@@ -154,6 +154,16 @@ pub fn has_scheme(r : String) -> Bool {
   match index_of(r, ":") {
     Some(i) => {
       let cs = to_chars(r)
+      if i == 0 {
+        return false
+      }
+      // RFC 3986 §3.1：scheme 首字符必须是 ALPHA。旧实现允许数字 / '+' / '-' /
+      // '.' 开头，把 `01:intro.xhtml`、`1:2.png` 这类合法相对路径误判成远程
+      // URL，章节与资源因此定位失败（RES-01）。
+      let first = cs[0]
+      if !((first >= 'a' && first <= 'z') || (first >= 'A' && first <= 'Z')) {
+        return false
+      }
       let mut k = 0
       while k < i {
         let c = cs[k]
@@ -168,7 +178,7 @@ pub fn has_scheme(r : String) -> Bool {
         }
         k = k + 1
       }
-      i > 0
+      true
     }
     None => false
   }
