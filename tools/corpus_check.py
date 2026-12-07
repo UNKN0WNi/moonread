@@ -44,6 +44,9 @@ VERIFY_FIELDS = (
     "toc_entry_at",
     "nodes_at",
     "attrs_at",
+    # REN-03/PAG-01：锚点落在真实页上（章内页序号，0 起），
+    # 防止行内合并/强制断页这类改动把段首锚点推到末页。
+    "anchor_page_at",
 )
 
 
@@ -104,6 +107,7 @@ def verify_self_test():
             [["em", "Italic"]],
         ],
         "chapter_attrs": [[["p", "id", "one"]], []],
+        "anchor_pages": [[["one", 0]], []],
     }
     cases += [
         ({"toc_entries": [[0, "A", "a.xhtml"], [0, "B", "b.xhtml"]]}, toc_good, True),
@@ -120,6 +124,10 @@ def verify_self_test():
         ({"nodes_at": [[0, "em", "Italic"]]}, toc_good, False),
         ({"attrs_at": [[0, "p", "id", "one"]]}, toc_good, True),
         ({"attrs_at": [[0, "p", "id", "two"]]}, toc_good, False),
+        # REN-03：锚点被推到末页（行内合并回归）必须被语料级断言检出。
+        ({"anchor_page_at": [[0, "one", 0]]}, toc_good, True),
+        ({"anchor_page_at": [[0, "one", 9]]}, toc_good, False),
+        ({"anchor_page_at": [[1, "one", 0]]}, toc_good, False),  # 锚点跨章顶替
     ]
     for spec, evidence, expected in cases:
         results = verify_checks(spec, evidence)
@@ -225,6 +233,17 @@ def verify_checks(spec, got):
             add(f"min_blocks[{i}]>={n}", blocks >= n)
         elif field == "min_pages_total":
             add(f"min_pages_total>={want}", got.get("pages_total", 0) >= want)
+        elif field == "anchor_page_at":
+            # 每条断言 [chapter_index, id, page]：锚点必须在指定章、指定页。
+            anchors = got.get("anchor_pages") or []
+            for i, anchor, page in want:
+                actual = None
+                if i < len(anchors):
+                    for pair in anchors[i]:
+                        if pair[0] == anchor:
+                            actual = pair[1]
+                            break
+                add(f"anchor_page_at[{i}]={anchor}@{page}", actual == page)
     return out
 
 

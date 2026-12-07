@@ -245,7 +245,16 @@ pub fn build_checked_with_raw(
   // OCF-03：增量名称表。旧实现每查一次重名就调用
   // `archive_with_binaries(name, kept, kept_bin)`，把已入库的全部文本重新
   // utf8_encode 一遍，时间与分配呈平方级增长（大图集 / 多章节书打开明显变慢）。
-  let seen : Array[String] = []
+  // 2026-12-07：seen 与 raw 索引改用 HashMap，把剩余的两处线性扫描也降为
+  // 均摊 O(1)，整个归档构建不再有 O(N²) 路径。
+  let seen : @hashmap.HashMap[String, Bool] = @hashmap.HashMap([])
+  let raw_index : @hashmap.HashMap[String, Array[Int32]] = @hashmap.HashMap([])
+  for kv in raw_items {
+    // 与旧 raw_bytes_of 的「取首条」语义一致：后到的同名项不得覆盖。
+    if raw_index.get(kv.0) == None {
+      raw_index.set(kv.0, kv.1)
+    }
+  }
   let mut total = 0
   let mut truncated = false
   for kv in items {
@@ -253,11 +262,14 @@ pub fn build_checked_with_raw(
       warnings.push("拒绝不安全条目名 '" + kv.0 + "'")
       continue
     }
-    match seen_index(seen, kv.0) {
+    match seen.get(kv.0) {
       Some(_) => warnings.push("重复条目名 '" + kv.0 + "'，保留首个")
       None => {
-        seen.push(kv.0)
-        let raw_bytes = raw_bytes_of(raw_items, kv.0, @util.utf8_encode(kv.1))
+        seen.set(kv.0, true)
+        let raw_bytes = match raw_index.get(kv.0) {
+          Some(b) => b
+          None => @util.utf8_encode(kv.1)
+        }
         let l = raw_bytes.length()
         if budget_bytes > 0 && total + l > budget_bytes {
           warnings.push(
@@ -281,10 +293,10 @@ pub fn build_checked_with_raw(
       warnings.push("拒绝不安全条目名 '" + kv.0 + "'")
       continue
     }
-    match seen_index(seen, kv.0) {
+    match seen.get(kv.0) {
       Some(_) => warnings.push("重复条目名 '" + kv.0 + "'，保留首个")
       None => {
-        seen.push(kv.0)
+        seen.set(kv.0, true)
         let l = kv.1.length()
         if budget_bytes > 0 && total + l > budget_bytes {
           warnings.push(
@@ -308,33 +320,6 @@ pub fn build_checked_with_raw(
     warnings,
     truncated,
   )
-}
-
-///|
-/// 增量名称表里的线性查找（OCF-03）。只比较名字，不构造归档、不重新编码。
-fn seen_index(seen : Array[String], name : String) -> Int32? {
-  let mut i = 0
-  while i < seen.length() {
-    if seen[i] == name {
-      return Some(i)
-    }
-    i = i + 1
-  }
-  None
-}
-
-///|
-fn raw_bytes_of(
-  raw_items : Array[(String, Array[Int32])],
-  name : String,
-  fallback : Array[Int32],
-) -> Array[Int32] {
-  for kv in raw_items {
-    if kv.0 == name {
-      return kv.1
-    }
-  }
-  fallback
 }
 
 ///|
@@ -368,4 +353,32 @@ pub fn sort_natural(arr : Array[String]) -> Unit {
     arr[j + 1] = key
     i = i + 1
   }
+}
+
+///|
+/// OCF-03：HashMap 化后，重名保留首个、raw 字节按名取、文本与二进制共享
+/// 名称表。这三条是线性扫描改 Map 时最容易悄悄改变的行为。
+test "OCF-03 名称表 HashMap 化：重名与原始字节语义不变" {
+  let items = [("a.txt", "first"), ("b.txt", "second"), ("a.txt", "dup")]
+  let raw = [("a.txt", [65, 66]), ("b.txt", [67]), ("a.txt", [88, 89, 90])]
+  let bins = [("b.txt", [68, 69]), ("c.bin", [70])]
+  let (a, w, cut) = build_checked_with_raw("t", items, bins, raw, 0)
+  assert_eq(cut, false)
+  // 文本重名取首个；二进制与文本重名也被拒。
+  assert_eq(read(a, "a.txt"), Ok("first"))
+  assert_eq(read(a, "b.txt"), Ok("second"))
+  assert_eq(entry_count(a), 3)
+  // raw 索引按名字取首条，不受后来重名项影响。
+  assert_eq(read_bytes(a, "a.txt"), Ok([65, 66]))
+  let mut dup_warnings = 0
+  for x in w {
+    if @util.contains(x, "重复条目名") {
+      dup_warnings = dup_warnings + 1
+    }
+  }
+  assert_eq(
+    dup_warnings,
+    2,
+    msg="文本重名与二进制重名各一条告警",
+  )
 }

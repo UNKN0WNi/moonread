@@ -73,6 +73,38 @@ fn chapter_attrs_of(cp : @core.ChapterPages) -> Array[@jsonio.Json] {
 }
 
 ///|
+/// 锚点页码证据：逐章提取 DOM 里带 @id 的元素，调用内核 page_of_anchor
+/// 算出它实际落在第几页（章内页序号，0 起）。REN-03 的锚点回归说明：
+/// 只测 page_of_anchor 的单元路径不够，语料级必须能看到「锚点落对页」。
+fn chapter_anchor_pages(cp : @core.ChapterPages) -> Array[@jsonio.Json] {
+  let out : Array[@jsonio.Json] = []
+  let seen : Array[String] = []
+  for d in @xml.descendants(cp.doc) {
+    match @xml.attr_ci(d, "id") {
+      Some(id) => {
+        let mut duplicate = false
+        for s in seen {
+          if s == id {
+            duplicate = true
+          }
+        }
+        if id.length() > 0 && !duplicate {
+          seen.push(id)
+          out.push(
+            @jsonio.j_arr([
+              @jsonio.j_str(id),
+              @jsonio.j_int(@core.page_of_anchor(cp, id)),
+            ]),
+          )
+        }
+      }
+      None => ()
+    }
+  }
+  out
+}
+
+///|
 /// 目录证据：分开的标签/目标集合 + 有序的 [level, label, target] 三元组。
 /// T01：只分别核对标签集 / 目标集时，把两个条目的目标互换依然全过；
 /// 有序三元组把「标签、目标、层级」绑定在同一个条目上，互换或错层都会被发现。
@@ -153,6 +185,7 @@ fn probe_file(path : String, key : String) -> (String, @jsonio.Json) {
         ("toc_entries", @jsonio.j_arr([])),
         ("chapter_attrs", @jsonio.j_arr([])),
         ("chapter_titles", @jsonio.j_arr([])),
+        ("anchor_pages", @jsonio.j_arr([])),
         ("modified", @jsonio.j_str("")),
         ("open_error", @jsonio.j_str(open_error)),
       ]
@@ -173,6 +206,7 @@ fn probe_file(path : String, key : String) -> (String, @jsonio.Json) {
       let chapter_nodes : Array[@jsonio.Json] = []
       let chapter_attrs : Array[@jsonio.Json] = []
       let chapter_titles : Array[@jsonio.Json] = []
+      let anchor_pages : Array[@jsonio.Json] = []
       let mut failed = 0
       let mut empty = 0
       let mut pages_total = 0
@@ -196,6 +230,7 @@ fn probe_file(path : String, key : String) -> (String, @jsonio.Json) {
             chapter_nodes.push(@jsonio.j_arr(chapter_nodes_of(cp)))
             chapter_attrs.push(@jsonio.j_arr(chapter_attrs_of(cp)))
             chapter_titles.push(@jsonio.j_str(@core.chapter_title(b, i)))
+            anchor_pages.push(@jsonio.j_arr(chapter_anchor_pages(cp)))
           }
           Err(e) => {
             failed = failed + 1
@@ -209,6 +244,7 @@ fn probe_file(path : String, key : String) -> (String, @jsonio.Json) {
             chapter_nodes.push(@jsonio.j_arr([]))
             chapter_attrs.push(@jsonio.j_arr([]))
             chapter_titles.push(@jsonio.j_str(""))
+            anchor_pages.push(@jsonio.j_arr([]))
           }
         }
         i = i + 1
@@ -243,6 +279,7 @@ fn probe_file(path : String, key : String) -> (String, @jsonio.Json) {
         ("toc_entries", @jsonio.j_arr(toc_entries)),
         ("chapter_attrs", @jsonio.j_arr(chapter_attrs)),
         ("chapter_titles", @jsonio.j_arr(chapter_titles)),
+        ("anchor_pages", @jsonio.j_arr(anchor_pages)),
         ("modified", @jsonio.j_str(b.epub.metadata.modified)),
         ("open_error", @jsonio.j_str("")),
       ]

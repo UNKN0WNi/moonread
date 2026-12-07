@@ -65,6 +65,15 @@ moonread 的 XML 解析器是 XML 1.0 §5.1 意义上的**非验证处理器**�
 
 由此，「合法文档语义不丢失」的承诺范围是：**非验证处理器按规范应当处理的部分**（文档实体、内部子集、内部一般实体），其语义在内核结果中不丢失；规范不要求非验证处理器处理的部分，内核明确声明不处理，而不是用近似实现冒充。
 
+### 产品级决策（非规范符合性问题）
+
+以下两项是项目主动选择的行为，不是规范缺陷，也不是待修 bug；在此登记以免被后续审查误判为回归。
+
+| 决策 | 当前行为 | 理由与约束 |
+|---|---|---|
+| **h1–h6 全部强制断页** | `src/render/render.mbt` 的 `is_heading` 覆盖 h1–h6；`src/paginate/paginate.mbt` 的 `heading_block` 令标题块不可拆、从新页开始并与下一块同页。回归：`src/render/render_test.mbt`「h1 到 h6 均强制断页」 | EPUB 阅读的章内小节习惯以标题起新页；这在重排阅读器里是排版策略，不影响文字语义。代价是页数可能增多，且这是 PAG-01 后引入的产品行为变化。语料级“锚点落对页”由 `tools/corpus_check.py` 的 `anchor_page_at` 守护（kepub 第 0 章 4 个锚点），避免断页策略把锚点推到错误页。 |
+| **XML 名称大小写敏感 + legacy 兼容边界** | `tag_is` / `attr_ci` / `element_is` / `plain_attr` 按 XML 规范做大小写敏感、命名空间精确匹配（`src/xml/xml.mbt`）；历史脏语料通过显式 `tag_is_forgiving` / `attr_ci_forgiving` / `element_is_legacy` 回退 | 大小写敏感是 XML 1.0 / Namespaces 1.0 的正确行为；legacy 入口只为已确认需要兼容的历史语料保留，且生产调用点由 `tools/check_legacy_entries.py` 做成白名单（当前仅 `src/epub/parse.mbt` 的 nav 识别 1 处）。新增调用必须显式更新白名单，从而在 code review 时强制说明「这条路径为何允许脏写法」。 |
+
 ## 2. 规范条款 → 实现 → 断言
 
 以下条款均引自 EPUB 3.3 规范正文（W3C Recommendation）。

@@ -2,7 +2,13 @@
 """从 Python 标准 codec 生成 src/zipio/legacy_codecs.mbt。
 
 仅在需要更新 Shift_JIS / GBK 码表时运行；日常开发不需要。
+`--check` 离线校验生成物与脚本一致（CI 门禁，不写文件）。
 """
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
 from pathlib import Path
 
 OUT = Path(__file__).resolve().parents[1] / "src" / "zipio" / "legacy_codecs.mbt"
@@ -28,7 +34,7 @@ def table_fn(name: str, enc: str, lead_range: range) -> list[str]:
     return lines
 
 
-def main() -> int:
+def build() -> str:
     lines = [
         "/// 旧书多字节编码（OCF-02）。",
         "///",
@@ -111,7 +117,53 @@ def main() -> int:
         "}",
         "",
     ]
-    OUT.write_text("\n".join(lines), encoding="utf-8")
+    return "\n".join(lines)
+
+
+def main() -> int:
+    content = build()
+    if "--check" in sys.argv:
+        if not OUT.is_file():
+            print(f"FAIL: 生成物缺失 {OUT}")
+            return 1
+        # 仓库里的生成物提交前经 moon fmt 格式化。门禁在临时目录里复现
+        # 「生成 → moon fmt」，再与已提交文件逐字节比对，全程不碰工作树。
+        moon = shutil.which("moon")
+        if moon is None:
+            print("FAIL: --check 需要 PATH 中有 moon（生成物提交前经 moon fmt 格式化）")
+            return 1
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            (tmp / "src" / "zipio").mkdir(parents=True)
+            target = tmp / "src" / "zipio" / OUT.name
+            target.write_text(content, encoding="utf-8")
+            # moon fmt 需要项目根标识；复制 moon.mod / moon.work 与 zipio 包配置。
+            for name in ("moon.mod", "moon.work.json"):
+                src = Path(__file__).resolve().parents[1] / name
+                if src.is_file():
+                    shutil.copy(src, tmp / name)
+            src_pkg = OUT.parent / "moon.pkg"
+            if src_pkg.is_file():
+                shutil.copy(src_pkg, tmp / "src" / "zipio" / "moon.pkg")
+            env = dict(os.environ)
+            env["TOOLCHAIN_ENV_QUIET"] = "1"
+            r = subprocess.run(
+                [moon, "fmt"], cwd=tmp, env=env, capture_output=True, text=True,
+            )
+            if r.returncode != 0:
+                print("FAIL: moon fmt 生成物失败: " + r.stderr.strip()[:300])
+                return 1
+            expected = target.read_text(encoding="utf-8")
+        actual = OUT.read_text(encoding="utf-8")
+        if actual != expected:
+            print(
+                "FAIL: legacy_codecs.mbt 与生成脚本+moon fmt 的输出不一致；"
+                "请运行 python tools/gen_legacy_codecs.py && moon fmt 后重新提交",
+            )
+            return 1
+        print(f"OK: legacy_codecs.mbt 与生成脚本一致 ({len(actual)} chars)")
+        return 0
+    OUT.write_text(content, encoding="utf-8")
     print(f"生成 {OUT} ({OUT.stat().st_size} bytes)")
     return 0
 

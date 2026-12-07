@@ -705,9 +705,284 @@ _HIDDEN_VISIBILITY = {"hidden", "collapse"}
 _CSS_COMMENT = re.compile(r"/\*.*?\*/", re.S)
 
 
+# EXP-02/SEC：书籍 CSS 进入单文件阅读器前的安全清洗。
+#
+# EXP-01 曾因「SVG <style> 可用 url(...) 外发信息、隐藏外壳 UI」而把 SVG style
+# 列入 _SVG_ACTIVE 主动丢弃。EXP-02 为保留排版语义放行了正文 <style> 与 .css，
+# 同一攻击面从正文重新打开。这里按 at-rule / 规则块 / 声明三级白名单过滤：
+#   - 禁 @import、外部 url()、expression()/behavior/-moz-binding 等脚本式 CSS；
+#   - 禁命中阅读器外壳（#bar/#meta/#page/.toc-item…）与 html/body/* 的布局属性；
+#   - 保留 @media / @supports / @font-face / @keyframes 与常规排版声明。
+# 尖括号仍转义，保证 CSS 不能闭合 <style>。
+
+_CSS_ESCAPE_RE = re.compile(r"\\([0-9a-fA-F]{1,6})\s?|\\(.)", re.S)
+_SHELL_IDS = frozenset({
+    "bar", "meta", "main", "side", "read", "reader", "page", "nav", "toclist",
+    "tocbtn", "smaller", "bigger", "night", "prev", "next", "pos",
+})
+_SHELL_CLASSES = frozenset({
+    "btn", "spacer", "toc-item", "toc-group", "target", "hide", "pos", "night",
+})
+_ALLOWED_AT_RULES = frozenset({
+    "@media", "@supports", "@font-face", "@keyframes", "@-webkit-keyframes", "@page",
+})
+_SCRIPT_PROPS = frozenset({
+    "behavior", "-ms-behavior", "-moz-binding", "-webkit-binding", "binding",
+    "expression",
+})
+_SHELL_LAYOUT_PROPS = frozenset({
+    "display", "visibility", "opacity", "position", "z-index", "transform",
+})
+_ROOT_SELECTORS = frozenset({"html", "body", "*"})
+
+
+def _css_unescape(text: str) -> str:
+    """解 CSS 转义，供检测使用；引号保留转义以维持字符串边界。"""
+    def repl(m: re.Match) -> str:
+        raw = m.group(0)
+        if m.group(1):
+            try:
+                ch = chr(int(m.group(1), 16))
+            except ValueError:
+                return raw
+            if ch in ('"', "'"):
+                return raw
+            return ch
+        ch = m.group(2) or ""
+        return raw if ch in ('"', "'") else ch
+    return _CSS_ESCAPE_RE.sub(repl, text)
+
+
+def _strip_css_comments(text: str) -> str:
+    """剥 CSS 注释，但不碰字符串里的 /* 字面量。"""
+    out: list[str] = []
+    i = 0
+    n = len(text)
+    quote = ""
+    while i < n:
+        ch = text[i]
+        if quote:
+            out.append(ch)
+            if ch == "\\" and i + 1 < n:
+                out.append(text[i + 1])
+                i += 2
+                continue
+            if ch == quote:
+                quote = ""
+            i += 1
+            continue
+        if ch in ('"', "'"):
+            quote = ch
+            out.append(ch)
+            i += 1
+            continue
+        if ch == "/" and i + 1 < n and text[i + 1] == "*":
+            end = text.find("*/", i + 2)
+            i = n if end < 0 else end + 2
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _css_statements(text: str):
+    """把 CSS 切成 (kind, prelude, block)；kind 为 'block' 或 'decl'。"""
+    i = 0
+    n = len(text)
+    start = 0
+    paren = 0
+    quote = ""
+    while i < n:
+        ch = text[i]
+        if quote:
+            if ch == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if ch == quote:
+                quote = ""
+            i += 1
+            continue
+        if ch in ('"', "'"):
+            quote = ch
+            i += 1
+            continue
+        if ch == "(":
+            paren += 1
+            i += 1
+            continue
+        if ch == ")":
+            paren = max(0, paren - 1)
+            i += 1
+            continue
+        if ch == "{":
+            prelude = text[start:i]
+            j = i + 1
+            depth = 1
+            inner_quote = ""
+            while j < n and depth > 0:
+                c = text[j]
+                if inner_quote:
+                    if c == "\\" and j + 1 < n:
+                        j += 2
+                        continue
+                    if c == inner_quote:
+                        inner_quote = ""
+                elif c in ('"', "'"):
+                    inner_quote = c
+                elif c == "{":
+                    depth += 1
+                elif c == "}":
+                    depth -= 1
+                j += 1
+            yield "block", prelude, text[i + 1:j - 1]
+            i = j
+            start = i
+            continue
+        if ch == ";" and paren == 0:
+            yield "decl", text[start:i], ""
+            i += 1
+            start = i
+            continue
+        i += 1
+    tail = text[start:].strip()
+    if tail:
+        yield "decl", tail, ""
+
+
+def _css_url_ok(raw: str) -> bool:
+    u = _strip_url_control_chars(raw.strip().strip("\"'"))
+    low = u.lower()
+    if not low or low.startswith("#"):
+        return True
+    if low.startswith("data:"):
+        # 书内嵌字体同样安全；可执行类型沿用 EXP-01 的 data 白名单。
+        if _is_safe_data_type(u):
+            return True
+        return low.split(",", 1)[0].split(";", 1)[0] in _CSS_FONT_TYPES
+    if low.startswith("//"):
+        return False
+    if _url_scheme(u):
+        return False
+    return True
+
+
+_CSS_FONT_TYPES = frozenset({
+    "data:font/woff", "data:font/woff2", "data:font/ttf", "data:font/otf",
+    "data:application/font-woff", "data:application/x-font-ttf",
+})
+
+
+def _css_decls_ok(value: str) -> bool:
+    low = value.lower()
+    if "expression(" in low or "expression (" in low:
+        return False
+    for m in re.finditer(r"url\s*\(\s*([^)]*)\)", value, re.I | re.S):
+        if not _css_url_ok(m.group(1)):
+            return False
+    return True
+
+
+def _css_safe_selector(sel: str) -> str | None:
+    for m in re.finditer(r"#([A-Za-z_][\w-]*)", sel):
+        if m.group(1).lower() in _SHELL_IDS:
+            return None
+    for m in re.finditer(r"\.([A-Za-z_][\w-]*)", sel):
+        if m.group(1).lower() in _SHELL_CLASSES:
+            return None
+    for m in re.finditer(r"(?:id|class)\s*=\s*[\"']?([^\"'\] ]+)", sel, re.I):
+        val = m.group(1).lower()
+        if val in _SHELL_IDS or val in _SHELL_CLASSES:
+            return None
+    return sel
+
+
+def _split_css_decls(text: str) -> list[str]:
+    """按分号拆声明，但不拆 data: URI 的参数分号与字符串里的分号。"""
+    out: list[str] = []
+    start = 0
+    paren = 0
+    quote = ""
+    i = 0
+    while i < len(text):
+        ch = text[i]
+        if quote:
+            if ch == "\\" and i + 1 < len(text):
+                i += 2
+                continue
+            if ch == quote:
+                quote = ""
+        elif ch in ('"', "'"):
+            quote = ch
+        elif ch == "(":
+            paren += 1
+        elif ch == ")":
+            paren = max(0, paren - 1)
+        elif ch == ";" and paren == 0:
+            out.append(text[start:i])
+            start = i + 1
+        i += 1
+    out.append(text[start:])
+    return out
+
+
+def _sanitize_css_decls(text: str, root_rule: bool = False) -> str:
+    kept: list[str] = []
+    for part in _split_css_decls(text):
+        if ":" not in part:
+            continue
+        prop, _, value = part.partition(":")
+        prop = prop.strip().lower()
+        value = value.strip()
+        if not prop or not value or prop in _SCRIPT_PROPS:
+            continue
+        if root_rule and prop in _SHELL_LAYOUT_PROPS:
+            continue
+        if not _css_decls_ok(value):
+            continue
+        kept.append(prop + ":" + value)
+    return ";".join(kept) + (";" if kept else "")
+
+
+def _sanitize_css_tree(text: str) -> str:
+    out: list[str] = []
+    for kind, prelude, body in _css_statements(text):
+        p = prelude.strip()
+        if not p:
+            continue
+        low = p.lower()
+        if kind == "block":
+            if low.startswith("@"):
+                # 匹配 at-rule 名本身，@keyframes abc / @media(...) 都要取到关键字。
+                name = re.match(r"@[\w-]+", low)
+                if name is None or name.group(0) not in _ALLOWED_AT_RULES:
+                    continue
+                inner = _sanitize_css_tree(body)
+                if inner:
+                    out.append(p + "{" + inner + "}")
+            else:
+                sel = _css_safe_selector(p)
+                if sel is None:
+                    continue
+                root = all(s.strip().lower() in _ROOT_SELECTORS for s in sel.split(","))
+                decls = _sanitize_css_decls(body, root_rule=root)
+                if decls:
+                    out.append(sel + "{" + decls + "}")
+        elif not low.startswith("@"):
+            decls = _sanitize_css_decls(p)
+            if decls:
+                out.append(decls)
+    return "\n".join(out)
+
+
 def sanitize_css(css: str) -> str:
-    """把 CSS 文本安全放进 <style>：尖括号用 CSS 转义，不能闭合标签。"""
-    return (css or "").replace("<", "\\3c ").replace(">", "\\3e ")
+    """把书内 CSS 安全放进 <style>：白名单过滤 + 尖括号转义（EXP-01/EXP-02）。
+
+    合法排版（字体、颜色、@media、@font-face、data: 图）保留；会外发信息、
+    执行脚本或遮盖阅读器外壳的构造被移除。尖括号转义保证不能闭合标签。
+    """
+    cleaned = _strip_css_comments(_css_unescape(css or ""))
+    safe = _sanitize_css_tree(cleaned)
+    return safe.replace("<", "\\3c ").replace(">", "\\3e ")
 
 
 def _style_cascade(style: str) -> dict[str, str]:

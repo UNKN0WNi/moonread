@@ -29,6 +29,30 @@
         "chapters": 11,
         "toc_items": 11,
         "resources": 17
+      },
+      "verify": {
+        "anchor_page_at": [
+          [
+            0,
+            "book-columns",
+            0
+          ],
+          [
+            0,
+            "kobo.2.1",
+            1
+          ],
+          [
+            0,
+            "kobo.3.1",
+            1
+          ],
+          [
+            0,
+            "kobo.8.1",
+            1
+          ]
+        ]
       }
     }
   ]

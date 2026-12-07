@@ -49,6 +49,12 @@ jobs:
       - name: License text is the verbatim OSI-approved Apache-2.0
         run: python tools/check_license.py
 
+      - name: Generated legacy codec table matches its generator
+        run: python tools/gen_legacy_codecs.py --check
+
+      - name: XML legacy compatibility entry points are whitelisted
+        run: python tools/check_legacy_entries.py
+
       - name: Corpus manifest and kernel reconciliation
         run: python tools/corpus_check.py --require-manifest --require-probe --self-test
 
