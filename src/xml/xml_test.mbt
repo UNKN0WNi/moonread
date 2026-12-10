@@ -306,9 +306,18 @@ test "lenient 模式容忍 HTML 空元素与大小写" {
     },
     msg="结束标签大小写不一致",
   )
+  // P8：宽松模式对真正错配做隐式闭合恢复，保证脏 XHTML 整章可读；
+  // strict 侧仍必须明确报「不匹配」。
   assert_true(
-    lenient_err_text("<A><b>x</c></A>").length() > 0,
-    msg="真正不匹配的结束标签仍应报错",
+    match @xml.parse_document_lenient("<A><b>x</c></A>") {
+      Ok(_) => true
+      Err(_) => false
+    },
+    msg="宽松模式应从错配中恢复",
+  )
+  assert_true(
+    @util.contains(doc_err_text("<A><b>x</c></A>"), "不匹配"),
+    msg="strict 仍应报告错配",
   )
   assert_true(
     match @xml.parse_document_lenient("<body><p>a<br>b</p></body>") {
@@ -1797,5 +1806,56 @@ test "XML-07 名称大小写敏感、命名空间身份与 xml:id 访问器" {
         None => ()
       }
     }
+  }
+}
+
+///|
+/// S1：lenient 在实体声明值里展开 `%name;` 时必须扣 EXPANSION_BUDGET。
+/// 输入只有几百字节，旧的「引用期才扣费」实现会在声明期分配百 MB 字符串。
+test "S1 参数实体声明期展开受预算约束" {
+  let mut decls = "<!DOCTYPE x [<!ENTITY % p0 \"aaaaaaaaaa\">"
+  let mut level = 0
+  while level < 7 {
+    let mut refs = ""
+    let mut r = 0
+    while r < 10 {
+      refs = refs + "%p" + level.to_string() + ";"
+      r = r + 1
+    }
+    decls = decls +
+      "<!ENTITY % p" +
+      (level + 1).to_string() +
+      " \"" +
+      refs +
+      "\">"
+    level = level + 1
+  }
+  let src = decls + "]><x/>"
+  match @xml.parse_document_with(src, @xml.lenient_options()) {
+    Err(e) => assert_true(@util.contains(e, "预算"), msg=e)
+    Ok(_) => assert_true(false, msg="声明期放大不应绕过展开预算")
+  }
+}
+
+///|
+/// P1：章节正文带 XML 声明时，宽松兜底不能因为包装片段而被「声明必须在
+/// 文档开头」的检查挡掉。
+test "P1 parse_fragment 剥离前置 XML 声明" {
+  let text = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><p>正文</p>"
+  match @xml.parse_fragment(text, @xml.strict_options()) {
+    Err(e) => assert_true(false, msg=e)
+    Ok(root) =>
+      assert_true(
+        @xml.text_content(root) == "正文",
+        msg=@xml.text_content(root),
+      )
+  }
+  match @xml.parse_fragment(text, @xml.lenient_options()) {
+    Err(e) => assert_true(false, msg=e)
+    Ok(root) =>
+      assert_true(
+        @xml.text_content(root) == "正文",
+        msg=@xml.text_content(root),
+      )
   }
 }

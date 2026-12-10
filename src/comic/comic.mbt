@@ -2,7 +2,7 @@
 ///
 /// 首发只实现 **CBZ**（基于归档抽象，因此与 EPUB 共用 `Archive`）。
 /// CBR / CB7 通过 `FormatHandler` 登记表接入：内核**不内置任何解压实现**，
-/// 避免把 RAR/7z 的专利与许可问题带进 Apache-2.0 仓库（）。
+/// 避免把 RAR/7z 的专利与许可问题带进 Apache-2.0 仓库。
 ///
 /// RTL 与跨页对齐是「按什么顺序把页交给宿主」的语义问题，不是渲染问题，
 /// 因此放在 L2，让 L4/L5 只消费结果。
@@ -61,7 +61,7 @@ pub fn handlers() -> Array[FormatHandler] {
       extension: "cbr",
       family: "rar",
       available: false,
-      note: "需要外部 RAR 解压实现。RAR 规范非开放许可，内核不内置解码器（）。",
+      note: "需要外部 RAR 解压实现。RAR 规范非开放许可，内核不内置解码器（外部插件提供）。",
     },
     FormatHandler::{
       extension: "cb7",
@@ -208,7 +208,10 @@ fn is_wide(p : ComicPage, threshold : Double) -> Bool {
 ///| 4. 其余两两配对。
 
 ///|
-/// 5. `rtl` 时，配对内部顺序为「右页在前、左页在后」。
+/// 5. `rtl` 时，配对内部顺序为「右页在前、左页在后」。`pages` 数组是
+///    **自然阅读序**（`ComicPage.index` 即 0 起自然序），右页在前意味着
+///    仍是 `[i, i + 1]`；`rtl` 只描述交付方向，不能二次倒序。旧实现
+///    写成 `[i + 1, i]`，与自己声明的规则相反。
 pub fn spreads(b : ComicBook, policy : SpreadPolicy) -> Array[Spread] {
   let out : Array[Spread] = []
   let n = b.pages.length()
@@ -245,7 +248,7 @@ pub fn spreads(b : ComicBook, policy : SpreadPolicy) -> Array[Spread] {
           i = i + 1
         } else if i + 1 < n &&
           !is_wide(b.pages[i + 1], policy.wide_ratio_threshold) {
-          let pair = if policy.rtl { [i + 1, i] } else { [i, i + 1] }
+          let pair = [i, i + 1]
           out.push(Spread::{
             index: out.length(),
             pages: pair,

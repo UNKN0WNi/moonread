@@ -3,6 +3,7 @@ package "moonread/moonread/src/core"
 
 import {
   "moonbitlang/core/debug",
+  "moonread/moonread/src/bookmark",
   "moonread/moonread/src/config",
   "moonread/moonread/src/container",
   "moonread/moonread/src/epub",
@@ -15,11 +16,19 @@ import {
 }
 
 // Values
+pub fn add_bookmark(@bookmark.Store, String, String, @paginator.Locator, String) -> Int32
+
 pub fn anchor_offset_on_page(ChapterPages, Int32, String) -> Int32
 
 pub fn block_ids_on_page(ChapterPages, Int32) -> Array[String]
 
 pub fn book_key(Book) -> String
+
+pub fn bookmarks(@bookmark.Store) -> Array[@bookmark.Bookmark]
+
+pub fn bookmarks_from_json(String) -> Result[@bookmark.Store, String]
+
+pub fn bookmarks_to_json(@bookmark.Store) -> String
 
 pub fn chapter_count(Book) -> Int32
 
@@ -36,6 +45,8 @@ pub fn current_section(Book, ChapterPages, Int32) -> @toc.TocItem?
 pub fn goto_chapter(Reader, Int32) -> Result[Reader, String]
 
 pub fn kernel_info() -> String
+
+pub fn new_bookmarks(String) -> @bookmark.Store
 
 pub fn new_reader(Book) -> Reader
 
@@ -58,6 +69,8 @@ pub fn prev_page(Reader) -> Result[Reader, String]
 pub fn progress_of(Reader, ChapterPages, String) -> @paginator.Progress
 
 pub fn reader_chapter_count(Reader) -> Int32
+
+pub fn remove_bookmark(@bookmark.Store, Int32) -> (@bookmark.Store, Bool)
 
 pub fn render_chapter(Book, Int32) -> Result[ChapterPages, String]
 
@@ -94,6 +107,21 @@ pub(all) struct ChapterPages {
   footers : Array[String]
   effects : @rules.RuleEffects
   warnings : Array[String]
+  diagnostics : Array[Diagnostic]
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct Diagnostic {
+  kind : DiagnosticKind
+  message : String
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum DiagnosticKind {
+  Defect
+  Recovery
+  Effect
+  Info
 }
 
 #derive(Eq, @debug.Debug)
@@ -106,6 +134,7 @@ pub(all) struct PageHint {
   mut config : @config.Config
   mut backend : @render.Backend
   mut rules : @rules.RuleSet
+  mut counts : Array[(Int32, Int32)]
 }
 
 #derive(Eq, @debug.Debug)

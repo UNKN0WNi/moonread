@@ -7,7 +7,7 @@
 /// 增加一个后端 = 增加一个变体 + 一个分支，编译器会强制所有 `match` 补全，
 /// 比 trait 更容易审计，也不依赖工具链的 trait 语法版本。
 ///
-/// ## 依赖方向（）
+/// ## 依赖方向
 ///
 /// L3 **只允许对 crater 做加法**，且不得依赖 L4。因此本层只接收
 /// 「DOM 元素树 + 视口尺寸」，输出「块序列 + 块路径」；
@@ -273,7 +273,7 @@ pub fn measure(
 ///| 行数 = ceil(空白折叠后的码位数 / chars_per_line)。全程整数/有限小数运算，
 
 ///|
-/// 三端结果一致（）。
+/// 三端结果一致（native/js/wasm）。
 fn measure_null(req : RenderRequest) -> Result[Array[MeasuredBlock], String] {
   if req.viewport_width <= 0.0 {
     return Err(

@@ -91,20 +91,27 @@ pub fn entries_to_archive(
   let raw_items : Array[(String, Array[Int32])] = []
   let binary_names : Array[String] = []
   let warnings : Array[String] = []
-  let mut total = 0
+  // S2：用「剩余额度」累加，而不是 `total = total + e.byte_len`。
+  // 后者在总和越过 2^31 时回绕成负数，`total > budget` 恒假，64 MiB
+  // 预算被静默跳过；两个非负数相减则永不回绕。
+  let mut left = budget_bytes
   for e in entries {
     if e.byte_len < 0 {
       return Err("条目 '" + e.name + "' 长度为负，解压结果不可信")
     }
-    total = total + e.byte_len
-    if total > budget_bytes {
+    if e.byte_len > left {
       // A7：过去这里是 `break` —— 归档只剩前半本，调用方却拿到 Ok，
       // 于是「第一章能读、第二章没了」被当成正常打开。缺章不是降级，
       // 是内容丢失，只能整体失败，让宿主显式提高预算后重来。
+      let used = budget_bytes - left
       return Err(
-        "解压后总量 " +
-        total.to_string() +
-        " 字节超出预算 " +
+        "解压后累计 " +
+        used.to_string() +
+        " 字节，加上条目 '" +
+        e.name +
+        "' 的 " +
+        e.byte_len.to_string() +
+        " 字节后超出预算 " +
         budget_bytes.to_string() +
         "（在条目 '" +
         e.name +
@@ -114,6 +121,7 @@ pub fn entries_to_archive(
         " 字节）",
       )
     }
+    left = left - e.byte_len
     match e.text {
       Some(t) => {
         text_items.push((e.name, t))
@@ -164,7 +172,7 @@ pub fn entries_to_archive(
     text_names: @container.names(a),
     binary_names,
     warnings,
-    total_bytes: total,
+    total_bytes: budget_bytes - left,
   })
 }
 

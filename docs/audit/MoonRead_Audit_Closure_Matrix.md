@@ -49,3 +49,73 @@
 | 本地一键验证 | `scripts/verify_all.sh` | 已加 |
 | OCF-03 剩余线性扫描 | `src/container/container.mbt` 改用 `@hashmap.HashMap`；回归测试「OCF-03 名称表 HashMap 化」 | 已修，重名取首条 / raw 字节语义守恒 |
 | 产品决策文档化 | `docs/EPUB-CONFORMANCE.md`「产品级决策」节 | 已加 h1–h6 断页、XML 大小写边界 |
+
+## 2026-12-10 追加闭环
+
+按「安全 → 性能 → 治理」顺序处理上一轮审查中确认属实的问题。原文报告未落盘，以下只登记**代码可证实**的项；未确认的编号不冒充闭环。
+
+| 优先级 | 项 | 门禁 / 断言 | 状态 |
+|---|---|---|---|
+| P0 | ZIP 加密条目未由项目自身显式检测 | `src/zipio/fzip_adapter.mbt::scan_central_directory` 在 `unzip_list` / `unzip_sync` 之前按通用标志位 bit 0 拒绝；`tools` 测试 `SEC-ZIP 加密条目在解压前被显式拒绝` | 已修 |
+| P0 | ZIP 路径穿越守卫只在解压后端生效 | 同一前置扫描用 `@util.zip_path_is_unsafe` 拒绝不安全条目名；`SEC-ZIP 路径穿越条目在解压前被显式拒绝` | 已修 |
+| P0 | 解压预算累加存在 Int32 回绕口子 | `charge_declared` 用 `budget - total` 减法形式核算，ZIP64 哨兵按未知大小跳过并保留 fzip 总量防线 | 已修 |
+| P1 | 资源解析的上跳守卫恒假 | `path_normalize` 先折叠 `..`，旧代码再查 `has_dotdot_segment(norm)` 永远为假；改为规范化前 `escapes_root` 判定并写诊断，兼容的截断行为不变；`越根引用仍截断到根，但留下上跳诊断` | 已修 |
+| P1 | `current_section` 每个目录片段重复 walk DOM | 抽出 `dom_paths` / `anchor_target` / `page_of_target`，单次遍历共享路径表并缓存片段页码；`PERF-ANCHOR current_section 复用路径表不改变小节归属` | 已修 |
+
+## 2026-12-10 长报告逐项闭环（原文已补齐）
+
+用户补贴报告原文后，按 S1–S5 → 解析正确性 → 性能/API → 治理逐条核对；以下状态以当前 HEAD 代码与测试为准。
+
+### 安全与资源边界
+
+| 编号 | 修复 | 状态 |
+|---|---|---|
+| S1 | `expand_param_value` 在声明期按输出长度扣 `EXPANSION_BUDGET`；lenient 的实体值 PE 展开不再绕过预算；回归 `S1 参数实体声明期展开受预算约束` | 已修 |
+| S2 | `entries_to_archive` 改用剩余额度减法累加，两个 1.2 GiB 条目无法回绕跳过预算；`S2 解压预算累加不因 Int32 回绕失效` | 已修 |
+| S3 | 前置扫描拒绝超条目数、按压缩比校核声明大小、ZIP64 哨兵不再整条跳过；`unzip_list` 结果再卡一次条目数；`S3 伪造的中央目录声明大小在解压前拒绝` | 已修 |
+| S4 | 无流式接口前用「输入体积 ≤ 预算 ×4」在字节转换前挡住 GB 级归档；`S4 超大归档在字节转换前拒绝` | 已缓解；流式接口仍是后续项 |
+| S5 | `data:` 载荷先零分配预数解码字节再判预算（base64 忽略空白与填充）；`S5 data URI 载荷解码前预检预算` | 已修 |
+| 补充 | 越根守卫改在规范化前判定并留诊断；加密 ZIP 由项目自身前置拒绝 | 已修（上一轮） |
+
+### 解析正确性
+
+| 编号 | 修复 | 状态 |
+|---|---|---|
+| P1 片段 XML 声明 | `parse_fragment` 包装前剥离 XML 声明（含 BOM、引号内 `?>`），strict/lenient 都回归 | 已修 |
+| P2 目录型 base + 纯锚点 | `effective_base` 目录型 base 的 `doc` 固定为当前文档，只有 `dir` 改成解析出的目录 | 已修 |
+| P3 NCX media-type / properties | 比较统一走 `@resource.media_type_base`；manifest `properties` 小写化 | 已修 |
+| P4 manifest 缺 media-type | 按扩展名回退并告警，无法推断也明确告警 | 已修 |
+| P5 spine 重复 idref | 保留首个、告警；与 manifest 重复 id 处理对称 | 已修 |
+| P6 百分号解码顺序 | 相对引用先解码再剥离 fragment / query；`data:` / 外部 scheme 不受影响 | 已修 |
+| P7 漫画 RTL 顺序 | `spreads` 按自然阅读序 `[i, i+1]`，新增 comic 包首条回归测试 | 已修 |
+| P8 lenient 标签错配 | 宽松模式按隐式闭合恢复（含 EOF 隐式闭合）；strict 仍报「不匹配」 | 已修 |
+| P9 旧码表覆盖 | 生成器改用 `cp932`，声明 windows-31j 的扩展字符可读；GB18030 四字节序列仍不受支持，但降级为二进制时**必须告警** | 部分修复：GB18030 四字节为已知限制 |
+
+### 性能与 API
+
+| 项 | 修复 | 状态 |
+|---|---|---|
+| 不变式热路径 | `invariant_no_content_loss` 的「每块 × 每碎片」改成按序一次遍历，O(B×F) → O(B+F) | 已修 |
+| 单章页数缓存 | `PageHint.counts` 增加跨章页数缓存，输入变化即清空；`step` 大位移不再逐章重排 | 已修 |
+| 恢复进度双回调 | `restore_reader` 用同一份 `ChapterPages` 缓存，页数与锚点回调不再各渲染一遍 | 已修 |
+| `chapter_title()` | 只读源码 + 解析 DOM，不再跑规则/度量/分页完整管线 | 已修 |
+| 配置无消费者 | `docs/DEV-GUIDE.md` 新增「配置字段的消费边界」，明确 `column_gap` 暂不生效、theme/behavior/storage 由宿主消费、orphan/widow 固定值 | 已文档化 |
+| bookmark 未入门面 | `core` import bookmark，新增 `new_bookmarks` / `add_bookmark` / `bookmarks` / `remove_bookmark` / `*_to_json` / `*_from_json` | 已修 |
+| warnings 混装 | `ChapterPages.diagnostics` 与 `warnings` 一一对应，按 `Defect/Recovery/Effect/Info` 分类 | 已修 |
+| O(n²) 拼接 | `xml.text_content` 与 `core.prefix_before` 改为字符数组收集 | 已修 |
+| legacy codecs 每行数组分配 | 生成器仍按行表输出；CP932 表扩大后分配成本仍在，列为后续项 | 未修（已知限制） |
+
+### 工程治理与文档可信度
+
+| 项 | 修复 | 状态 |
+|---|---|---|
+| fixture SHA-256 | 27 本自建 + 30 本复核样本全部写入 manifest；`corpus_check.py` 把 `sha256` 列为必填并校验格式/内容 | 已修 |
+| tests/README 许可与册数 | 改为如实描述复核样本许可未决；册数改为 27/2/30 | 已修 |
+| 两套 fixture 生成器对账 | `gen_fixtures.py` 生成时同步写 SHA-256，`corpus_check.py` 用内核探针 + 哈希三方对账 | 已修 |
+| 本地脚本与 CI 门禁分叉 | `scripts/ci.sh` 改为转发 `scripts/verify_all.sh` | 已修 |
+| 工具链/依赖钉版 | setup-moonbit 钉 `0.1.20261117` 并校验；cache-key 含版本；jsonschema `==4.23.0` | 已修 |
+| z3 无哈希校验 | apt 安装走签名包；release 退路必须显式提供 `Z3_SHA256` 否则失败 | 已修 |
+| 仅 Ubuntu CI | 新增 windows-latest native smoke job | 已修 |
+| 过期数字 | DEV-GUIDE 测试数不再钉死；tests/README 册数校正 | 已修 |
+| 残缺注释 | 清理 17 处 `（）` 与悬空短语 | 已修 |
+| SECURITY.md / CODEOWNERS / Dependabot | 三个文件已新增 | 已修 |

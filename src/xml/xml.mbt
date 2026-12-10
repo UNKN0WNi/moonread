@@ -288,13 +288,54 @@ pub fn parse_document_strict_first(
 }
 
 ///|
+/// 片段里的 XML 声明不能留在包装后的文档里：`<?xml ...?>` 只允许出现在
+/// 文档第一个字符，包一层 `<moonread-fragment>` 后位置必然不为 0，strict
+/// 与 lenient 都会报「XML 声明只能出现在文档开头」，于是 core 的宽松重试
+/// 形同虚设。XHTML 章节几乎都带声明，这里在包装前把它剥掉；声明本身不是
+/// 内容节点，按 XML 1.0 §2.8 也不属于外部解析实体。
+fn strip_fragment_xml_decl(text : String) -> String {
+  let cs = @util.to_chars(text)
+  let n = cs.length()
+  let mut i = 0
+  if n > 0 && @util.char_to_int(cs[0]) == 0xfeff {
+    i = 1
+  }
+  if !@util.matches_at(cs, i, @util.to_chars("<?xml")) {
+    return text
+  }
+  // 声明名后必须是空白或 `?>`，避免把 `<?xml-stylesheet?>` 当声明剥掉。
+  if i + 5 >= n || !(@util.is_xml_space(cs[i + 5]) || cs[i + 5] == '?') {
+    return text
+  }
+  let mut j = i + 5
+  let mut quote : Char? = None
+  while j < n {
+    let c = cs[j]
+    match quote {
+      Some(q) => if c == q { quote = None }
+      None =>
+        if c == '"' || c == '\'' {
+          quote = Some(c)
+        } else if c == '?' && j + 1 < n && cs[j + 1] == '>' {
+          return @util.from_chars(@util.slice_chars(cs, j + 2, n))
+        }
+    }
+    j = j + 1
+  }
+  // 声明未闭合：原样交回解析器报错，不在这里吞掉畸形输入。
+  text
+}
+
+///|
 /// 解析一个外部解析片段（章节正文常见做法：只有一段 body 内容）。
 pub fn parse_fragment(
   text : String,
   opts : ParseOptions,
 ) -> Result[Element, String] {
   parse_document_with(
-    "<moonread-fragment>" + text + "</moonread-fragment>",
+    "<moonread-fragment>" +
+    strip_fragment_xml_decl(text) +
+    "</moonread-fragment>",
     opts,
   )
 }
@@ -1575,6 +1616,13 @@ fn expand_param_value(
   let mut i = 0
   while i < n {
     if cs[i] != '%' {
+      // S1：声明期展开也必须扣同一份预算。旧的唯一扣费点在引用一般实体
+      // 时（expansion site），三层 `%a;` 嵌套可在声明期把几百字节放大到
+      // 百 MB，再挑一个实体引用才扣费——此时内存已经分配完了。
+      match charge_expansion(p, 1) {
+        Ok(_) => ()
+        Err(e) => return Err(e)
+      }
       out.push(cs[i])
       i = i + 1
       continue
@@ -1611,7 +1659,11 @@ fn expand_param_value(
     match found {
       None =>
         if p.opts.lenient {
-          // 宽松模式保留字面，避免脏 DTD 阻断阅读
+          // 宽松模式保留字面，避免脏 DTD 阻断阅读；同样按输出长度扣费。
+          match charge_expansion(p, name_buf.length() + 2) {
+            Ok(_) => ()
+            Err(e) => return Err(e)
+          }
           out.push('%')
           for ch in name_buf {
             out.push(ch)
@@ -1620,20 +1672,26 @@ fn expand_param_value(
         } else {
           return Err("未声明的参数实体 '%" + name + ";'")
         }
-      Some(v) =>
+      Some(v) => {
         // §4.4.8 的「替换文本」构造要先处理字符引用。旧实现只替换 `%name;`，
         // 由 `&#60;!ENTITY …&#62;` 拼出的声明因此不被识别（X5）。
-        match decode_char_refs_in_pe(v) {
+        // 解码与递归展开都会分配与替换文本等长的新缓冲，先按长度扣费。
+        match charge_expansion(p, v.length()) {
           Err(e) => return Err(e)
-          Ok(literal) =>
-            match expand_param_value(p, literal, depth + 1) {
-              Err(e) => return Err(e)
-              Ok(expanded) =>
-                for ch in @util.to_chars(expanded) {
-                  out.push(ch)
-                }
-            }
+          Ok(_) => ()
         }
+        let literal = match decode_char_refs_in_pe(v) {
+          Err(e) => return Err(e)
+          Ok(v) => v
+        }
+        let expanded = match expand_param_value(p, literal, depth + 1) {
+          Err(e) => return Err(e)
+          Ok(v) => v
+        }
+        for ch in @util.to_chars(expanded) {
+          out.push(ch)
+        }
+      }
     }
     i = j + 1
   }
@@ -2292,6 +2350,11 @@ fn parse_children(
   let n = p.src.length()
   while true {
     if p.pos >= n {
+      // P8：宽松模式按 HTML 风格恢复——缺失的结束标签视为在 EOF 隐式闭合。
+      // strict 仍严格报错；宽松模式的目标是可读，不是良构判定。
+      if p.opts.lenient {
+        return Ok(())
+      }
       return Err(
         "第 " +
         p.pos.to_string() +
@@ -2321,8 +2384,11 @@ fn parse_children(
         if close == open_tag {
           return Ok(())
         }
-        if p.opts.lenient &&
-          @util.ascii_lower(close) == @util.ascii_lower(open_tag) {
+        if p.opts.lenient {
+          // P8：大小写不一致已由上一分支按大小写无关匹配；其余错配
+          // 在宽松模式下按「隐式闭合当前元素 + 吞掉这个结束标签」恢复。
+          // 旧实现直接 Err，脏 XHTML 整章不可读，与「降级不 panic」
+          // 的可读承诺有落差。strict 侧保持原样报「不匹配」。
           return Ok(())
         }
         return Err(
@@ -3478,17 +3544,26 @@ pub fn child_text(el : Element) -> String {
 }
 
 ///|
-/// 按文档顺序拼接全部后代文本。注意与 `child_text` 的区别：后者只取直接子文本。
-pub fn text_content(el : Element) -> String {
-  let mut acc = ""
+/// 递归收集到字符数组，避免 `acc = acc + t` 在长章节里反复复制整段前缀。
+fn append_text_content(el : Element, out : Array[Char]) -> Unit {
   for c in el.children {
     match c {
-      EText(t) => acc = acc + t
-      EElement(e) => acc = acc + text_content(e)
+      EText(t) =>
+        for ch in @util.to_chars(t) {
+          out.push(ch)
+        }
+      EElement(e) => append_text_content(e, out)
       EPi(_, _) => ()
     }
   }
-  acc
+}
+
+///|
+/// 按文档顺序拼接全部后代文本。注意与 `child_text` 的区别：后者只取直接子文本。
+pub fn text_content(el : Element) -> String {
+  let out : Array[Char] = []
+  append_text_content(el, out)
+  @util.from_chars(out)
 }
 
 ///|

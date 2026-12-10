@@ -258,7 +258,7 @@ fn find_ncx_item(
     for m in manifest {
       if m.id == ncx_id &&
         m.resolve_error.length() == 0 &&
-        m.media_type == "application/x-dtbncx+xml" {
+        @resource.media_type_base(m.media_type) == "application/x-dtbncx+xml" {
         return Some(m)
       }
     }
@@ -269,7 +269,7 @@ fn find_ncx_item(
   }
   for m in manifest {
     if m.resolve_error.length() == 0 &&
-      m.media_type == "application/x-dtbncx+xml" {
+      @resource.media_type_base(m.media_type) == "application/x-dtbncx+xml" {
       return Some(m)
     }
   }
@@ -328,7 +328,7 @@ pub fn read_all_css(b : EpubBook) -> Array[(String, String)] {
 }
 
 ///|
-/// 打开结果的完整报告，用于 `moon run` 与语料回归（）。
+/// 打开结果的完整报告，用于 `moon run` 与语料回归（tools/corpus_check.py）。
 pub fn report(b : EpubBook) -> String {
   let lines : Array[String] = []
   lines.push(describe(b))

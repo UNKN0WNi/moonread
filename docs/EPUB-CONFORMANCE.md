@@ -73,6 +73,7 @@ moonread 的 XML 解析器是 XML 1.0 §5.1 意义上的**非验证处理器**�
 |---|---|---|
 | **h1–h6 全部强制断页** | `src/render/render.mbt` 的 `is_heading` 覆盖 h1–h6；`src/paginate/paginate.mbt` 的 `heading_block` 令标题块不可拆、从新页开始并与下一块同页。回归：`src/render/render_test.mbt`「h1 到 h6 均强制断页」 | EPUB 阅读的章内小节习惯以标题起新页；这在重排阅读器里是排版策略，不影响文字语义。代价是页数可能增多，且这是 PAG-01 后引入的产品行为变化。语料级“锚点落对页”由 `tools/corpus_check.py` 的 `anchor_page_at` 守护（kepub 第 0 章 4 个锚点），避免断页策略把锚点推到错误页。 |
 | **XML 名称大小写敏感 + legacy 兼容边界** | `tag_is` / `attr_ci` / `element_is` / `plain_attr` 按 XML 规范做大小写敏感、命名空间精确匹配（`src/xml/xml.mbt`）；历史脏语料通过显式 `tag_is_forgiving` / `attr_ci_forgiving` / `element_is_legacy` 回退 | 大小写敏感是 XML 1.0 / Namespaces 1.0 的正确行为；legacy 入口只为已确认需要兼容的历史语料保留，且生产调用点由 `tools/check_legacy_entries.py` 做成白名单（当前仅 `src/epub/parse.mbt` 的 nav 识别 1 处）。新增调用必须显式更新白名单，从而在 code review 时强制说明「这条路径为何允许脏写法」。 |
+| **相对引用越出归档根时截断到根，但必须留诊断** | `src/resource/resource.mbt` 的 `escapes_root` 在 `path_normalize` 折叠 `..` **之前**判定；`resolve_reported` 写「相对引用上跳越过归档根」诊断，`resolve` 仍返回截断后的归档内路径 | 真实语料存在 `../../x.xhtml` 这类脏引用，直接判 Invalid 会让整章不可读；静默截断又会把错误基址藏起来。两者折中：行为兼容、诊断不丢。`ESCAPE` 守卫此前放在规范化之后，永远为假（恒假守卫），现已前移。 |
 
 ## 2. 规范条款 → 实现 → 断言
 
@@ -441,3 +442,15 @@ python3 tools/corpus_check.py --require-manifest --require-probe
 
 - 27 本自建最小 EPUB：由 `tools/gen_fixtures.py` 与 `src/epub/fixture.mbt` 成对生成，Apache-2.0，见 `tests/fixtures/manifest.json`；每本的 EPUBCheck 期望（`valid` / `invalid` + 理由）也在同一份 manifest 里，由 `tools/epubcheck.py` 执行（见 §2.11）。其中 `rich-metadata.epub` 承载本文 §2.2–2.4 的合法语义样例，`internal-entities.epub` 承载 §2.6 的内部实体标题与命名空间案例，`semantic-*` 承载 §2.7–2.8 的逐条款回归；`semantic-namespace-foreign.epub` 承载 §2.9 的案例 D；`semantic-param-entity.epub` 是 §2.10 案例 E3 的非良构恢复样例（实体声明内引用参数实体）。
 - 2 本第三方公版 EPUB：来源 URL 与 SHA-256 钉在 `tests/corpus/manifest.json`，避免上游静默变更。
+
+## 2026-12-10 追加决策与已知限制
+
+- **旧编码声明的覆盖范围**：`Shift_JIS` 码表由 Python `cp932` 生成，因此
+  `windows-31j` / CP932 扩展字符可读。`GB18030` 声明接受，但当前双字节码表
+  只覆盖 GBK 双字节区；四字节序列会解码失败并**整条目降级为二进制，同时
+  留下明确告警**。这是已知限制，不是「静默成功」：宿主可据告警决定提示用户
+  或改用外部解码器。
+- **配置字段的消费边界**见 `docs/DEV-GUIDE.md` 的「5.1 配置字段的消费边界」；
+  `page.column_gap_mm` 在多栏排版实现前不生效。
+- **流式 ZIP 解压**尚未实现；当前以前置声明校核 + 输入体积上限作为资源边界，
+  超大归档会在分配输出缓冲之前被拒绝。

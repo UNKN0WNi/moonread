@@ -21,12 +21,18 @@ install_with_apt() {
 }
 
 install_from_release() {
-  # 无 apt 或 apt 镜像不可达时的退路：直接抓 GitHub release 的二进制
+  # 退路：直接抓 GitHub release 的二进制。CI 走 apt（签名包），不会走到这里；
+  # 手工走这条路必须提供 Z3_SHA256，避免无哈希校验的下载。
+  if [ -z "${Z3_SHA256:-}" ]; then
+    echo "FAIL: release 安装必须设置 Z3_SHA256=<zip 的 sha256>；CI 请使用 apt 安装。" >&2
+    return 1
+  fi
   local ver="4.13.3"
   local url="https://github.com/Z3Prover/z3/releases/download/z3-${ver}/z3-${ver}-x64-glibc-2.35.zip"
   local dest="$HOME/.local/bin"
   mkdir -p "$dest"
   curl -fsSL -o /tmp/z3.zip "$url"
+  echo "${Z3_SHA256}  /tmp/z3.zip" | sha256sum -c -
   unzip -o -q /tmp/z3.zip -d /tmp/z3
   cp -f /tmp/z3/bin/z3 "$dest/z3"
   chmod +x "$dest/z3"

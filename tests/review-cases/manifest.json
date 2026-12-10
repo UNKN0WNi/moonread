@@ -33,7 +33,8 @@
             "Body"
           ]
         ]
-      }
+      },
+      "sha256": "8f6e12185bc51cee21025d3b58c46b3b7cd0afb9e5b7b81dbbc880be6cbf2dca"
     },
     {
       "file": "books/base.epub",
@@ -57,7 +58,8 @@
         "toc_labels": [
           "Appendix"
         ]
-      }
+      },
+      "sha256": "2fe826afcd6dd5f604bb625746de2f3a88542c8c075485591f6720922525ace0"
     },
     {
       "file": "books/br-close.epub",
@@ -78,7 +80,8 @@
         "chapter_text_exact": [
           "A\nB"
         ]
-      }
+      },
+      "sha256": "b4a539c326cb9f99460546e13452f232370f224c888c285f6b8eb3d41b793fbc"
     },
     {
       "file": "books/control.epub",
@@ -102,7 +105,8 @@
             "ReadExample"
           ]
         ]
-      }
+      },
+      "sha256": "279f5b0ee8b4edef4c6e235a51dcee53afd82c9c7c9b6618e4f4faf6a5ba976f"
     },
     {
       "file": "books/epub2entity.epub",
@@ -126,13 +130,27 @@
           ]
         ],
         "toc_entry_at": [
-          [0, 0, "Wanted", "OPS/ch.xhtml"]
+          [
+            0,
+            0,
+            "Wanted",
+            "OPS/ch.xhtml"
+          ]
         ],
         "nodes_at": [
-          [0, "h2", "Tables"],
-          [0, "p", "Café © 2008"]
+          [
+            0,
+            "h2",
+            "Tables"
+          ],
+          [
+            0,
+            "p",
+            "Café © 2008"
+          ]
         ]
-      }
+      },
+      "sha256": "8095d77dbe445c25eec15a57106d561b8102b65d5ec0cc15977e51df033ce66c"
     },
     {
       "file": "books/epub2guide.epub",
@@ -153,7 +171,8 @@
         "toc_labels": [
           "Wanted"
         ]
-      }
+      },
+      "sha256": "031654a938e1ed98c5ac453056fa649006a2997ad40651f9762a83c1f25d2f5d"
     },
     {
       "file": "books/epub3-illustration.epub",
@@ -180,7 +199,8 @@
         "toc_labels": [
           "Reading"
         ]
-      }
+      },
+      "sha256": "9bf31132fb981ac00afb80709e3251adad2f7dec2c6c99e6acb348c4fbe73e44"
     },
     {
       "file": "books/epub3-md-alias.epub",
@@ -206,7 +226,8 @@
             "Chapter text."
           ]
         ]
-      }
+      },
+      "sha256": "84a7713ec0ebae6f017649b486447e51dd5fed60d40f104a440dcab8ede3b9f2"
     },
     {
       "file": "books/epub3-resource-time.epub",
@@ -226,7 +247,8 @@
       },
       "verify": {
         "modified_equals": "2024-01-01T00:00:00Z"
-      }
+      },
+      "sha256": "e10a435e17551c50611651b65d39725907c8e56f952ce9f258ff93fecdbceb51"
     },
     {
       "file": "books/escaped-attr.epub",
@@ -251,7 +273,8 @@
             "1 < 2"
           ]
         ]
-      }
+      },
+      "sha256": "9bbb12017eddc92c4800adb8d3e889225880f35fb4123d8a5389ff1a5d34bc5d"
     },
     {
       "file": "books/extensionless.epub",
@@ -277,7 +300,8 @@
         "toc_targets": [
           "EPUB/read"
         ]
-      }
+      },
+      "sha256": "20e965e6dc74d83bdb01ae6a756510ee3cd70ba3ecd4161c530a3b9678a9c59f"
     },
     {
       "file": "books/flag_off.epub",
@@ -304,7 +328,8 @@
             "第二章"
           ]
         ]
-      }
+      },
+      "sha256": "e0bd5ccbe1400786a1eb01fd2a868bac1e12a99f98ea71cc89d9eab6a6ceb282"
     },
     {
       "file": "books/flag_on.epub",
@@ -331,7 +356,8 @@
             "第二章"
           ]
         ]
-      }
+      },
+      "sha256": "3d52ca9e4e544af6763d952f2511b4265a5ec4061fb307fbc86f676474842ac6"
     },
     {
       "file": "books/foreignhref.epub",
@@ -352,7 +378,8 @@
         "toc_targets": [
           "OPS/Text/appendix.xhtml#%E6%B3%A8"
         ]
-      }
+      },
+      "sha256": "7b34f08b84107d725f1e36e9ce468dbf463bce4d3518091884a114132b7bdee3"
     },
     {
       "file": "books/internalmarkup.epub",
@@ -379,7 +406,8 @@
         "chapter_text_exact": [
           "Bold"
         ]
-      }
+      },
+      "sha256": "a07cf11894e40a144ed70f41419ffbe35f85c17b2acd4b7af4033f07d1bb5dfd"
     },
     {
       "file": "books/lists.epub",
@@ -406,7 +434,8 @@
         "chapter_text_exact": [
           "ABCD"
         ]
-      }
+      },
+      "sha256": "d22007f1684da3d581ccbeb8ed0fc19ca318c7973d7f65c8a26df10d0d5a4bff"
     },
     {
       "file": "books/mixed.epub",
@@ -435,7 +464,8 @@
         "toc_labels": [
           "Chapter one"
         ]
-      }
+      },
+      "sha256": "032905c24e01a1b7d10c38fb268c4bbf3767c970e34493befbf5e50a7f7e0807"
     },
     {
       "file": "books/nav-alternate.epub",
@@ -456,7 +486,8 @@
         "toc_labels": [
           "Illustrations"
         ]
-      }
+      },
+      "sha256": "2547c39850ab36f9b3db21d506fe295860ba8fe8b7ae40a669c82ba358605de6"
     },
     {
       "file": "books/nav-aux.epub",
@@ -480,7 +511,8 @@
         "toc_labels": [
           "Answers"
         ]
-      }
+      },
+      "sha256": "07a02cacbeac30b3225f68396227e86212c626f787f4df14eea84e5c3597e81a"
     },
     {
       "file": "books/ocf-prefix.epub",
@@ -503,7 +535,8 @@
             "Body"
           ]
         ]
-      }
+      },
+      "sha256": "f41a936de8a41920ae366d0f1c551bf8f695007ac3593d8f19e766edfbdb145e"
     },
     {
       "file": "books/pageextra.epub",
@@ -529,7 +562,8 @@
         "toc_labels": [
           "Appendix"
         ]
-      }
+      },
+      "sha256": "e2e4a5115bc0bd9c76a857247a8b013ca898574af3089fa62f425b99c0ff3729"
     },
     {
       "file": "books/pecorrect.epub",
@@ -548,7 +582,8 @@
       },
       "verify": {
         "title_equals": "Moon"
-      }
+      },
+      "sha256": "26db51c2e2bea25058c00d1c5b5f0ba1209b9bbac246b81ab2286d986ffd18b5"
     },
     {
       "file": "books/rootfileencoded.epub",
@@ -571,7 +606,8 @@
             "Body"
           ]
         ]
-      }
+      },
+      "sha256": "99c5c5bb9ddd63feac5e9acc97cbf4c19c92bd3bd57e43b2c2c9bbf2fc230047"
     },
     {
       "file": "books/tilde.epub",
@@ -597,7 +633,8 @@
         "toc_targets": [
           "~Book/Text/appendix.xhtml#%E6%B3%A8"
         ]
-      }
+      },
+      "sha256": "373d857877ea125a6f12bf1f434c3ad5e5e448cf921c07abe6506f3941511ab3"
     },
     {
       "file": "books/uid-second-no-h1.epub",
@@ -618,7 +655,8 @@
         "chapter_titles": [
           "Read"
         ]
-      }
+      },
+      "sha256": "42cbe1765f901b128e5b9621ee3ae011e8070e6596c5434ef51935dd527f6c9e"
     },
     {
       "file": "books/utf16-opf.epub",
@@ -642,7 +680,8 @@
             "ReadExample"
           ]
         ]
-      }
+      },
+      "sha256": "5e5c77b7078026d6722e81ad07efc42c71bc1dd346e517fbc70fa21bbb0c7671"
     },
     {
       "file": "books/utf16css.epub",
@@ -666,7 +705,8 @@
             "Hello from MoonBit."
           ]
         ]
-      }
+      },
+      "sha256": "ee4408f05d1d22b2d6f430918a3a095b4dd505676cbd2233f32b3e8039a598f6"
     },
     {
       "file": "books/utf8bom-opf.epub",
@@ -689,7 +729,8 @@
             "ReadExample"
           ]
         ]
-      }
+      },
+      "sha256": "4b4bde32dcb353bbfdb0be55f44a446eb92e0e31f7f8a4156d199cca565281a2"
     },
     {
       "file": "books/vector.epub",
@@ -712,7 +753,8 @@
           1
         ],
         "min_pages_total": 1
-      }
+      },
+      "sha256": "76c0b211bcdb339bef91c5ab3bf94df47e79fa3150eda0f7a3c944cd745e8120"
     },
     {
       "file": "books/whitespace.epub",
@@ -738,7 +780,8 @@
         "toc_labels": [
           "Appendix"
         ]
-      }
+      },
+      "sha256": "6f7d06d9be2edb3f332fff1621b3c4c34e81e72b4ca98fd010484f9f2234438a"
     }
   ]
 }

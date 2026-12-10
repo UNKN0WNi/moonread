@@ -1,14 +1,14 @@
 /// 分页策略层。
 ///
-/// ## 两层分工（）
+/// ## 两层分工
 ///
 /// | 层 | 负责 | 归属 |
 /// |---|---|---|
-/// | 分片层（**怎么断**） | 在分片上下文里把盒树切成片段、处理断点、避免重叠、列平衡 | crater（需公共化，） |
+/// | 分片层（**怎么断**） | 在分片上下文里把盒树切成片段、处理断点、避免重叠、列平衡 | crater（作为外部布局后端） |
 /// | 分页策略层（**按什么断**） | 页高、页边距、页眉页脚、章节起始、孤儿寡行、跨页标题 | **本文件** |
 ///
 /// 本文件**不依赖 crater**：它作用在「块序列 + 块高度」这个抽象输入上，
-/// 正是 的分工边界。`src/render` 的 `RenderBackend` 负责把 DOM/布局树
+/// 正是 render 与 paginate 的分工边界。`src/render` 的 `RenderBackend` 负责把 DOM/布局树
 /// 变成这里的块序列；等 crater 的 `fragmentation.mbt` 暴露成公共 API 后，
 /// 替换的只是 `render` 那一侧，本文件的算法与不变式不受影响（该风险的缓解）。
 ///
@@ -678,7 +678,7 @@ pub fn floor_lines(v : Double, unit : Double) -> Int32 {
   n
 }
 
-// ---------------- 不变式检查（） ----------------
+// ---------------- 不变式检查 ----------------
 
 ///|
 /// 真实含义是「分页阶段高度守恒」，不含 DOM→度量块阶段的文本核验。
@@ -705,9 +705,11 @@ pub fn invariant_no_content_loss(
     return false
   }
   let expected : Array[String] = []
+  let expected_heights : Array[Double] = []
   for b in blocks {
     if b.height > 0.0 {
       expected.push(b.id)
+      expected_heights.push(b.height)
     }
   }
   let actual : Array[String] = []
@@ -732,21 +734,28 @@ pub fn invariant_no_content_loss(
     }
     i = i + 1
   }
-  for b in blocks {
-    if b.height <= 0.0 {
-      continue
-    }
-    let mut sum = 0.0
-    for pg in result.pages {
-      for f in pg.fragments {
-        if f.block_id == b.id {
-          sum = sum + f.height
+  // 第三项判定原来的「每块 × 每页 × 每碎片」三重循环是生产热路径
+  // （render_at 每次分页都跑）。碎片顺序已经由 actual == expected 验证，
+  // 这里按同一顺序一次遍历累加，复杂度从 O(块 × 碎片) 降到 O(块 + 碎片)。
+  let sums = Array::make(expected.length(), 0.0)
+  let mut cur = -1
+  for pg in result.pages {
+    for f in pg.fragments {
+      if cur < 0 || expected[cur] != f.block_id {
+        cur = cur + 1
+        if cur >= expected.length() || expected[cur] != f.block_id {
+          return false
         }
       }
+      sums[cur] = sums[cur] + f.height
     }
-    if !approx_eq(sum, b.height) {
+  }
+  let mut i = 0
+  while i < sums.length() {
+    if !approx_eq(sums[i], expected_heights[i]) {
       return false
     }
+    i = i + 1
   }
   true
 }
@@ -895,7 +904,7 @@ pub fn approx_eq(a : Double, b : Double) -> Bool {
   ad <= 0.000001
 }
 
-///| 的参考实现：只按高度切分，用于把「不丢内容」这条不变式
+///| 一个最小参考实现：只按高度切分，用于把「不丢内容」这条不变式
 
 ///|
 /// 与 spike 的断言（`paginate([10,20,30,40], 35)`）逐字对齐。

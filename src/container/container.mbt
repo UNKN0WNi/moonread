@@ -204,7 +204,7 @@ pub fn mimetype_is_first(a : Archive) -> Bool {
 ///| 返回（清洗后的归档, 告警列表）。**不报错**——真实语料脏（已知风险），
 
 ///|
-/// 降级 + 告警是  的出口条件之一。
+/// 降级 + 告警是阅读器的出口条件之一。
 pub fn build_checked(
   name : String,
   items : Array[(String, String)],

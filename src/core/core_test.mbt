@@ -28,7 +28,7 @@ test "R8 旧辅助标识书键可迁移" {
 ///|
 /// 内核端到端冒烟测试：EPUB -> 规则 -> 度量 -> 分页 -> 翻页 -> 进度恢复。
 ///
-/// 这是 数据流的可执行版本，也是「当前实现范围 出口条件」在当前构建
+/// 这是 L1→L7 数据流的可执行版本，也是「当前实现范围 / 出口条件」在当前构建
 /// （零外部依赖、Backend::Null）下能给出的最强证据。
 fn basic_book() -> @core.Book {
   let a = @epub.build(@epub.simple_spec())
@@ -775,6 +775,38 @@ test "B5 目录片段定位到章内页，并能识别当前小节" {
 }
 
 ///|
+/// 性能债修复后的语义回归：current_section 共享一次 DOM 遍历得到锚点页码，
+/// 结果必须与逐次调用 page_of_anchor 一致，包括末页仍归属最后一个小节。
+test "PERF-ANCHOR current_section 复用路径表不改变小节归属" {
+  let b = anchored_book()
+  let cp = match @core.render_chapter(b, 0) {
+    Err(_) => panic()
+    Ok(v) => v
+  }
+  let p_sec2 = @core.page_of_anchor(cp, "sec2")
+  assert_true(p_sec2 > 0, msg="测试前提：第二节不在章首")
+  let last = cp.paginated.pages.length() - 1
+  match @core.current_section(b, cp, last) {
+    None => panic()
+    Some(it) =>
+      assert_eq(
+        it.fragment,
+        "sec2",
+        msg="末页仍应归属最后一个小节，实际 " + it.fragment,
+      )
+  }
+  // 反复查询不得改变结果（缓存路径与逐次查询路径等价）。
+  let mut k = 0
+  while k < 5 {
+    match @core.current_section(b, cp, p_sec2) {
+      Some(it) => assert_eq(it.fragment, "sec2")
+      None => panic()
+    }
+    k = k + 1
+  }
+}
+
+///|
 /// B5：`open_target` 是统一跳转入口——路径 + 片段，且片段查无时落章首并告警。
 test "B5 open_target 按片段落页，查无片段落章首并告警" {
   let b = anchored_book()
@@ -1306,4 +1338,44 @@ test "N2 with_config 给出独立缓存" {
     @core.pagination_stats(b).1 == hits0,
     msg="原 Book 的缓存统计不应被新 Book 的渲染改写",
   )
+}
+
+///|
+/// 报告：warnings 曾把内核缺陷、正常效果与一般提示混在一起。现在
+/// diagnostics 与 warnings 一一对应，宿主可按 kind 分流。
+test "PERF/API ChapterPages 诊断带结构化分类" {
+  let b = basic_book()
+  match @core.render_chapter(b, 0) {
+    Err(e) => fail(e)
+    Ok(cp) => {
+      assert_eq(cp.diagnostics.length(), cp.warnings.length())
+      for d in cp.diagnostics {
+        assert_true(d.message.length() > 0, msg="诊断文案不应为空")
+      }
+    }
+  }
+}
+
+///|
+/// 报告：bookmark 模块此前只有测试在用，core 门面上没有书签能力。
+test "API core 门面提供书签增删改查与序列化" {
+  let s = @core.new_bookmarks("book-key")
+  let loc = @paginator.Locator::{
+    chapter: 0,
+    page: 1,
+    total_pages: 10,
+    anchor: "",
+    anchor_offset: 0,
+  }
+  let id = @core.add_bookmark(
+    s, "第一章", "注", loc, "2026-12-10T00:00:00Z",
+  )
+  assert_true(id > 0, msg="书签编号应为正")
+  assert_eq(@core.bookmarks(s).length(), 1)
+  let json = @core.bookmarks_to_json(s)
+  assert_true(@util.contains(json, "第一章"), msg=json)
+  match @core.bookmarks_from_json(json) {
+    Err(e) => fail(e)
+    Ok(restored) => assert_eq(@core.bookmarks(restored).length(), 1)
+  }
 }

@@ -43,7 +43,9 @@ def build() -> str:
         "/// 只服务于归档里声明了对应 encoding 的文本条目，二进制条目不会走到这里。",
         "",
     ]
-    lines += table_fn("shift_jis_row", "shift_jis", range(0x81, 0x100))
+    # windows-31j / CP932 是 Shift_JIS 的事实扩展；用 cp932 生成可覆盖
+    # NEC / IBM 追加字符，避免声明 windows-31j 的书整条目降级为二进制。
+    lines += table_fn("shift_jis_row", "cp932", range(0x81, 0x100))
     lines += table_fn("gbk_row", "gbk", range(0x81, 0xFF))
     lines += [
         "///|",

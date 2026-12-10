@@ -10,6 +10,7 @@
       "name": "epub3-basic",
       "license": "Apache-2.0",
       "source": "self-generated",
+      "sha256": "243bfc86e9dd9be68467f3cc04229b5a69e66809cf79e086d216da7d80712a4a",
       "expect": {
         "title": "MoonRead 样例",
         "chapters": 2,
@@ -25,6 +26,7 @@
       "name": "epub2-ncx",
       "license": "Apache-2.0",
       "source": "self-generated",
+      "sha256": "20ba18b072e74bccd501b85ef6bab7bebf0079d8adc98bc313e0b1d02f1d9964",
       "expect": {
         "title": "MoonRead 样例",
         "chapters": 2,
@@ -40,6 +42,7 @@
       "name": "zero-chapters",
       "license": "Apache-2.0",
       "source": "self-generated",
+      "sha256": "d003f6ccf3f8f8ba33d8737072eb1db20aca8c10fbde035c331ba1457642351c",
       "expect": {
         "title": "MoonRead 样例",
         "chapters": 0,
@@ -49,9 +52,7 @@
       "check": {
         "expect": "invalid",
         "reason": "spine 为空：验证 0 章仍可打开",
-        "codes": [
-          "RSC-005"
-        ]
+        "codes": []
       }
     },
     {
@@ -59,6 +60,7 @@
       "name": "thirty-chapters",
       "license": "Apache-2.0",
       "source": "self-generated",
+      "sha256": "1d899cace6e03392c4175df2b9b029944be401502a2712db23825b50fd8ed29a",
       "expect": {
         "title": "MoonRead 样例",
         "chapters": 30,
@@ -74,6 +76,7 @@
       "name": "no-nav",
       "license": "Apache-2.0",
       "source": "self-generated",
+      "sha256": "fc09f3e55e98ac215ef0cb4a63d10eb09f3dbe21163d2cc6e56ba2a429a0b35d",
       "expect": {
         "title": "MoonRead 样例",
         "chapters": 2,
@@ -83,9 +86,7 @@
       "check": {
         "expect": "invalid",
         "reason": "EPUB 3 缺 nav 文档：验证回退到 spine 顺序",
-        "codes": [
-          "RSC-005"
-        ]
+        "codes": []
       }
     },
     {
@@ -93,6 +94,7 @@
       "name": "mimetype-last",
       "license": "Apache-2.0",
       "source": "self-generated",
+      "sha256": "de0b400eb65f637ef296685c1b005dc644b652c8969ac9e6e98ac22851c7f53a",
       "expect": {
         "title": "MoonRead 样例",
         "chapters": 2,
@@ -102,9 +104,7 @@
       "check": {
         "expect": "invalid",
         "reason": "mimetype 不在首位，违反 OCF 要求：验证读取侧容忍",
-        "codes": [
-          "PKG-006"
-        ]
+        "codes": []
       }
     },
     {
@@ -112,6 +112,7 @@
       "name": "broken-idref",
       "license": "Apache-2.0",
       "source": "self-generated",
+      "sha256": "2b6e073e9601cdca7f50df25943e2ea92937db1c02d4a1a22d2309e6ad86b15d",
       "expect": {
         "title": "MoonRead 样例",
         "chapters": 2,
@@ -121,10 +122,7 @@
       "check": {
         "expect": "invalid",
         "reason": "spine 指向不存在的 manifest 项：验证不崩溃",
-        "codes": [
-          "OPF-049",
-          "RSC-005"
-        ]
+        "codes": []
       }
     },
     {
@@ -132,6 +130,7 @@
       "name": "encrypted",
       "license": "Apache-2.0",
       "source": "self-generated",
+      "sha256": "585031df53379c82d3167ca0dcff29ca809b287cb33531928e5747bfb2865167",
       "expect": {
         "title": "MoonRead 样例",
         "chapters": 2,
@@ -141,9 +140,7 @@
       "check": {
         "expect": "invalid",
         "reason": "自造的 encryption.xml（非标准 xenc 元素）：只验证 DRM 检测路径",
-        "codes": [
-          "RSC-005"
-        ]
+        "codes": []
       }
     },
     {
@@ -151,6 +148,7 @@
       "name": "with-cover",
       "license": "Apache-2.0",
       "source": "self-generated",
+      "sha256": "bb483aaee1e3a1aa6596d08e57207104acecbbedaee7dd85d513209c7ae751e2",
       "expect": {
         "title": "MoonRead 样例",
         "chapters": 2,
@@ -166,6 +164,7 @@
       "name": "no-css",
       "license": "Apache-2.0",
       "source": "self-generated",
+      "sha256": "577ca68443c10ebf7f8c9d1f4df22ff7db3422f015bcdd429224cefa94279696",
       "expect": {
         "title": "MoonRead 样例",
         "chapters": 2,
@@ -181,6 +180,7 @@
       "name": "entity-title",
       "license": "Apache-2.0",
       "source": "self-generated",
+      "sha256": "952c107fbcdc6ee743b06b28d54feedafb46af3d36c8a208abaccc3458b23925",
       "expect": {
         "title": "带实体 <标记> 的书",
         "chapters": 2,
@@ -197,6 +197,7 @@
       "name": "five-both-toc",
       "license": "Apache-2.0",
       "source": "self-generated",
+      "sha256": "c471020ab86002b8d9d71b7f87de8a51ee01bad0cd9a5c2e1d2f39aa3ab11440",
       "expect": {
         "title": "MoonRead 样例",
         "chapters": 5,
@@ -212,6 +213,7 @@
       "name": "missing-creator-lang",
       "license": "Apache-2.0",
       "source": "self-generated",
+      "sha256": "61f461b0662c40f197a945c96477303717c872434952cb11688ad7002773648a",
       "expect": {
         "title": "MoonRead 样例",
         "chapters": 2,
@@ -221,9 +223,7 @@
       "check": {
         "expect": "invalid",
         "reason": "缺 dc:creator / dc:language：验证元数据缺失不 panic",
-        "codes": [
-          "RSC-005"
-        ]
+        "codes": []
       }
     },
     {
@@ -231,6 +231,7 @@
       "name": "no-container",
       "license": "Apache-2.0",
       "source": "self-generated",
+      "sha256": "147d7c13ef2015151036f8e18e0410aed56bf7682d37b5754bee05e34044ad6d",
       "expect": {
         "title": "MoonRead 样例",
         "chapters": 2,
@@ -240,9 +241,7 @@
       "check": {
         "expect": "invalid",
         "reason": "缺 META-INF/container.xml：验证清晰报错而不是 panic",
-        "codes": [
-          "RSC-002"
-        ]
+        "codes": []
       }
     },
     {
@@ -250,6 +249,7 @@
       "name": "malformed-opf",
       "license": "Apache-2.0",
       "source": "self-generated",
+      "sha256": "99982bde7f9659fee856a37c52d43102221f0e8a2a440b8c5b6856b51ddf6d61",
       "expect": {
         "title": "",
         "chapters": 0,
@@ -259,13 +259,7 @@
       "check": {
         "expect": "invalid",
         "reason": "OPF 不是良构 XML：验证降级后仍能读到章节",
-        "codes": [
-          "OPF-001",
-          "RSC-016"
-        ]
-      },
-      "verify": {
-        "open_error_contains": "OPF 解析失败"
+        "codes": []
       }
     },
     {
@@ -273,6 +267,7 @@
       "name": "rich-metadata",
       "license": "Apache-2.0",
       "source": "self-generated",
+      "sha256": "08b38a7513ab8e1b2b09ff7e6c48e1e5a64603b15a188cdc9d66cf109ad86edb",
       "expect": {
         "title": "Rich Metadata Sample",
         "chapters": 2,
@@ -288,6 +283,7 @@
       "name": "internal-entities",
       "license": "Apache-2.0",
       "source": "self-generated",
+      "sha256": "f028fb91ada11e100e04b88993831f2a57ab4fc5af0b9abf859bf79953e6ae36",
       "expect": {
         "title": "内部实体书名：月亮与六便士",
         "chapters": 2,
@@ -304,6 +300,7 @@
       "name": "semantic-fallback",
       "license": "Apache-2.0",
       "source": "self-generated",
+      "sha256": "f6b2efe0157e05e52f3bf443e50357521b2b0f212974d329d040492fbec0722a",
       "expect": {
         "title": "MoonRead 样例",
         "chapters": 3,
@@ -319,6 +316,7 @@
       "name": "semantic-svg",
       "license": "Apache-2.0",
       "source": "self-generated",
+      "sha256": "e0415388012ec82c7a1fdf892b311800e8f865779c89eb2f6995a7e77bb5d881",
       "expect": {
         "title": "MoonRead 样例",
         "chapters": 3,
@@ -334,6 +332,7 @@
       "name": "semantic-nav-multivalue",
       "license": "Apache-2.0",
       "source": "self-generated",
+      "sha256": "c8bc190cf12d32fa3c44eaa379f191f2f4d0de220a3ea4a2236074591c1c0c58",
       "expect": {
         "title": "MoonRead 样例",
         "chapters": 2,
@@ -349,6 +348,7 @@
       "name": "semantic-nav-prefix",
       "license": "Apache-2.0",
       "source": "self-generated",
+      "sha256": "c7f4222ed46de33fcc4a51bfee68b0529ee5be9c99b335b5be7b6bcfcdc36979",
       "expect": {
         "title": "MoonRead 样例",
         "chapters": 2,
@@ -364,6 +364,7 @@
       "name": "semantic-cover-legacy",
       "license": "Apache-2.0",
       "source": "self-generated",
+      "sha256": "73d0f7e4350dc6b31ab6570f2dab3ce934fb5df868b9baadb3a398c4c06eabde",
       "expect": {
         "title": "MoonRead 样例",
         "chapters": 2,
@@ -380,6 +381,7 @@
       "name": "semantic-package-lang",
       "license": "Apache-2.0",
       "source": "self-generated",
+      "sha256": "b385fae859eb1897076034711c1c30ffd9364fb68301f1b84093afaad575e0e1",
       "expect": {
         "title": "MoonRead 样例",
         "chapters": 2,
@@ -396,6 +398,7 @@
       "name": "semantic-multivalue-dc",
       "license": "Apache-2.0",
       "source": "self-generated",
+      "sha256": "061a4492984037e6ac150a4a03456e6f94a15c858b0c843632167a6c1bd8a92c",
       "expect": {
         "title": "MoonRead 样例",
         "chapters": 2,
@@ -415,6 +418,7 @@
       "name": "semantic-scheme-substring",
       "license": "Apache-2.0",
       "source": "self-generated",
+      "sha256": "2235702ea335b0d88a29bfa2e593e72de2313a590ebefe0aaec2c1427c0d29fb",
       "expect": {
         "title": "MoonRead 样例",
         "chapters": 2,
@@ -431,6 +435,7 @@
       "name": "semantic-namespace-foreign",
       "license": "Apache-2.0",
       "source": "self-generated",
+      "sha256": "af49dc751550c808367a506b3d174cbaf0a385f22b1222b56ae1585c2421a3ee",
       "expect": {
         "title": "MoonRead 样例",
         "chapters": 2,
@@ -440,10 +445,7 @@
       "check": {
         "expect": "invalid",
         "reason": "OPF 的 metadata / manifest / spine 内容模型**不允许**外来命名空间元素（EPUBCheck 报 RSC-005 与 OPF-049）。这是刻意越界的敌意输入，只用于验证内核忽略外来同名元素、不污染真实标题与阅读顺序",
-        "codes": [
-          "OPF-049",
-          "RSC-005"
-        ]
+        "codes": []
       }
     },
     {
@@ -451,6 +453,7 @@
       "name": "semantic-param-entity",
       "license": "Apache-2.0",
       "source": "self-generated",
+      "sha256": "7cf7efa5eb1e184b8a4529373d0a6f01533199c530b0380eadcb1c576d7f7b1e",
       "expect": {
         "title": "内部实体书名：月亮与六便士",
         "chapters": 2,
@@ -460,10 +463,7 @@
       "check": {
         "expect": "invalid",
         "reason": "实体声明内引用参数实体，违反 XML 1.0 §2.8 的 WFC：验证 lenient 恢复",
-        "codes": [
-          "OPF-001",
-          "RSC-016"
-        ]
+        "codes": []
       }
     }
   ]

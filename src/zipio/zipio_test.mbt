@@ -281,3 +281,214 @@ test "OCF-02 声明 Shift_JIS 与 GBK 的旧书条目可解码" {
     }
   }
 }
+
+///|
+/// 在内存 ZIP 的中央目录里给指定条目置通用标志位 bit 0（加密）。
+fn mark_encrypted(z : FixedArray[Byte], name : String) -> Unit {
+  let want = @fzip.str_to_u8(name)
+  let n = z.length()
+  let mut o = 0
+  while o + 46 <= n {
+    if z[o].to_int() == 0x50 &&
+      z[o + 1].to_int() == 0x4b &&
+      z[o + 2].to_int() == 0x01 &&
+      z[o + 3].to_int() == 0x02 {
+      let nl = z[o + 28].to_int() | (z[o + 29].to_int() << 8)
+      if nl == want.length() {
+        let mut same = true
+        let mut i = 0
+        while i < nl {
+          if z[o + 46 + i] != want[i] {
+            same = false
+          }
+          i = i + 1
+        }
+        if same {
+          let flag = z[o + 8].to_int() | (z[o + 9].to_int() << 8)
+          z[o + 8] = (flag | 1).to_byte()
+          z[o + 9] = ((flag | 1) >> 8).to_byte()
+          return
+        }
+      }
+    }
+    o = o + 1
+  }
+  panic()
+}
+
+///|
+/// 安全前置：加密条目必须在任何 unzip 调用之前被项目自己的扫描拒绝。
+test "SEC-ZIP 加密条目在解压前被显式拒绝" {
+  let fixed = @fzip.zip_sync([
+    ("mimetype", @fzip.str_to_u8("application/epub+zip")),
+    ("OEBPS/ch1.xhtml", @fzip.str_to_u8("<p>secret</p>")),
+  ])
+  mark_encrypted(fixed, "OEBPS/ch1.xhtml")
+  let z = Bytes::from_array(fixed.exact_view())
+  match @zipio.open_archive_from_bytes("encrypted.epub", z, 1048576) {
+    Ok(_) => panic()
+    Err(e) => {
+      assert_true(@util.contains(e, "加密条目"), msg=e)
+      assert_true(@util.contains(e, "不支持"), msg=e)
+    }
+  }
+}
+
+///|
+/// 安全前置：路径穿越条目同样在解压前被拒绝，不靠后端实现兜底。
+test "SEC-ZIP 路径穿越条目在解压前被显式拒绝" {
+  let z = make_zip([
+    ("mimetype", @fzip.str_to_u8("application/epub+zip")),
+    ("../evil.txt", @fzip.str_to_u8("escape")),
+  ])
+  match @zipio.open_archive_from_bytes("traversal.epub", z, 1048576) {
+    Ok(_) => panic()
+    Err(e) => {
+      assert_true(@util.contains(e, "不安全条目名"), msg=e)
+      assert_true(@util.contains(e, "解包前"), msg=e)
+    }
+  }
+}
+
+///|
+/// S2：两个 1.2 GiB 条目累加越过 Int32 上限，旧的 `total > budget`
+/// 会因回绕恒假；新实现的减法累加必须在条目级立即拒绝。
+test "S2 解压预算累加不因 Int32 回绕失效" {
+  let big = @zipio.DecodedEntry::{
+    name: "huge.bin",
+    byte_len: 1200000000,
+    text: None,
+    bytes: [],
+  }
+  let entries = [big, big]
+  match @zipio.entries_to_archive("wrap.epub", entries, 2000000000) {
+    Err(e) => assert_true(@util.contains(e, "超出预算"), msg=e)
+    Ok(_) => panic()
+  }
+}
+
+///|
+/// 在内存 ZIP 的中央目录里伪造指定条目的解压后声明大小。
+fn forge_declared_size(
+  z : FixedArray[Byte],
+  name : String,
+  size : Int32,
+) -> Unit {
+  let want = @fzip.str_to_u8(name)
+  let n = z.length()
+  let mut o = 0
+  while o + 46 <= n {
+    if z[o].to_int() == 0x50 &&
+      z[o + 1].to_int() == 0x4b &&
+      z[o + 2].to_int() == 0x01 &&
+      z[o + 3].to_int() == 0x02 {
+      let nl = z[o + 28].to_int() | (z[o + 29].to_int() << 8)
+      if nl == want.length() {
+        let mut same = true
+        let mut i = 0
+        while i < nl {
+          if z[o + 46 + i] != want[i] {
+            same = false
+          }
+          i = i + 1
+        }
+        if same {
+          z[o + 24] = (size & 0xff).to_byte()
+          z[o + 25] = ((size >> 8) & 0xff).to_byte()
+          z[o + 26] = ((size >> 16) & 0xff).to_byte()
+          z[o + 27] = ((size >> 24) & 0xff).to_byte()
+          return
+        }
+      }
+    }
+    o = o + 1
+  }
+  panic()
+}
+
+///|
+/// S3：中央目录声明大小可被伪造；声明的解压/压缩比超过 1000× 时
+/// 必须在 unzip_sync 之前拒绝。
+test "S3 伪造的中央目录声明大小在解压前拒绝" {
+  let mut body = ""
+  let mut i = 0
+  while i < 20000 {
+    body = body + "A"
+    i = i + 1
+  }
+  let fixed = @fzip.zip_sync([
+    ("mimetype", @fzip.str_to_u8("application/epub+zip")),
+    ("OEBPS/ch1.xhtml", @fzip.str_to_u8(body)),
+  ])
+  forge_declared_size(fixed, "OEBPS/ch1.xhtml", 200000000)
+  let z = Bytes::from_array(fixed.exact_view())
+  match @zipio.open_archive_from_bytes("forged.epub", z, 1048576) {
+    Ok(_) => panic()
+    Err(e) => assert_true(@util.contains(e, "比值超过"), msg=e)
+  }
+}
+
+///|
+/// S4：没有流式接口前，用输入体积上界挡住 GB 级归档的一次性加载。
+test "S4 超大归档在字节转换前拒绝" {
+  let z = make_zip([
+    ("mimetype", @fzip.str_to_u8("application/epub+zip")),
+    ("OEBPS/ch1.xhtml", @fzip.str_to_u8("0123456789")),
+  ])
+  match @zipio.open_archive_from_bytes("huge.epub", z, 10) {
+    Ok(_) => panic()
+    Err(e) => assert_true(@util.contains(e, "流式解压接口"), msg=e)
+  }
+}
+
+///|
+/// 报告：声明 windows-31j 的书用 CP932 扩展字符（Shift_JIS 表没有），
+/// 旧码表会让整条目降级为二进制。
+test "CODEC windows-31j 的 CP932 扩展字符可解码" {
+  let sjis : Array[Int32] = []
+  append_ascii(sjis, "<?xml version=\"1.0\" encoding=\"windows-31j\"?><title>")
+  sjis.push(0x87)
+  sjis.push(0x40)
+  append_ascii(sjis, "</title>")
+  let z = make_zip([
+    ("mimetype", @fzip.str_to_u8("application/epub+zip")),
+    ("OPS/cp932.opf", ints_to_fixed(sjis)),
+  ])
+  match @zipio.open_archive_from_bytes("cp932.epub", z, 1048576) {
+    Err(e) => assert_true(false, msg=e)
+    Ok(r) =>
+      match @container.read(r.archive, "OPS/cp932.opf") {
+        Err(e) => assert_true(false, msg=e)
+        Ok(t) => assert_true(@util.contains(t, "①"), msg="CP932：" + t)
+      }
+  }
+}
+
+///|
+/// 报告：GB18030 四字节字符超出当前 GBK 双字节码表；至少要留下告警，
+/// 不能再静默降级为二进制。
+test "CODEC GB18030 四字节降级会告警" {
+  let gbk : Array[Int32] = []
+  append_ascii(gbk, "<?xml version=\"1.0\" encoding=\"gb18030\"?><title>")
+  gbk.push(0x90)
+  gbk.push(0x30)
+  gbk.push(0x81)
+  gbk.push(0x30)
+  append_ascii(gbk, "</title>")
+  let z = make_zip([
+    ("mimetype", @fzip.str_to_u8("application/epub+zip")),
+    ("OPS/gb18030.opf", ints_to_fixed(gbk)),
+  ])
+  match @zipio.open_archive_from_bytes("gb18030.epub", z, 1048576) {
+    Err(e) => assert_true(false, msg=e)
+    Ok(r) => {
+      let mut hit = false
+      for w in r.warnings {
+        if @util.contains(w, "声明编码") {
+          hit = true
+        }
+      }
+      assert_true(hit, msg="降级必须告警：" + @util.join_nl(r.warnings))
+    }
+  }
+}

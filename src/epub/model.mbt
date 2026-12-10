@@ -840,7 +840,7 @@ pub fn ncx_path(b : EpubBook) -> String {
   }
   let mut out = ""
   for m in b.manifest {
-    if m.media_type == "application/x-dtbncx+xml" {
+    if @resource.media_type_base(m.media_type) == "application/x-dtbncx+xml" {
       out = m.path
       break
     }

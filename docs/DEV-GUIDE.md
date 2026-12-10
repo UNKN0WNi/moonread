@@ -66,7 +66,8 @@ pkgtype(kind: "executable")
 - 黑盒测试 `*_test.mbt` 必须用 `@pkg.fn` 限定调用；
 - `assert_true(..., msg=...)` 所在函数若可能失败，签名要写 `-> Unit raise`；
 - 测试不要依赖文件系统，EPUB 语料用 `src/epub/fixture.mbt` 在内存构造；
-- 四端测试数量应一致；当前为每端 101 项。
+- 四端测试数量应一致；具体项数以 `moon test --target <target>` 的实际输出为准
+  （本轮修复后每端 350+ 项），不要再在文档里钉死会随修复增长的数字。
 - 真实 ZIP 解压由 `src/zipio/zipio_test.mbt` 覆盖（内存用 `fzip.zip_sync` 造 ZIP）；
   直接打开磁盘文件的路径由 `apps/epub-cli` 手动验证。
 
@@ -78,6 +79,25 @@ pkgtype(kind: "executable")
 4. 运行 `python3 tools/validate_json.py`，它会做 schema ↔ 实现 ↔ 示例三方对账。
 
 以 `_` 开头的键会被运行时忽略，因此可以安全地作为配置注释使用。
+
+### 5.1 配置字段的消费边界（宿主调参前必读）
+
+内核只消费与**排版几何和度量**有关的字段：
+
+- `page.width_mm/height_mm/margin_*_mm/direction`：直接进 `PagePolicy`；
+- `typography.font_size_pt/line_height/paragraph_spacing_em`：进度量请求与分页策略；
+- `page.column_gap_mm`：已写入 `PagePolicy`，但内核当前只有单栏排版，
+  多栏尚未实现，因此该字段**暂时不改变输出**；不要把它当作已生效的调参项。
+
+以下字段由**宿主**消费，内核只做解析、校验和持久化，不读它们的值：
+
+- `theme.*`（配色由宿主渲染层决定）；
+- `typography.font_family`（字体解析交给后端/宿主）；
+- `behavior.*`、`storage.*`（阅读模式、预取、动画、进度落盘策略）。
+
+`orphan_min` / `widow_min` / 页眉页脚模板目前由 `to_page_policy` 固定为
+`2 / 2 / 空 / "{page} / {total}"`，配置 schema 里没有对应字段；改动需同时扩展
+schema 与字段表，不是宿主可直接调的选项。
 
 ## 6. 提交前检查清单
 

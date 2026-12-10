@@ -1,0 +1,10 @@
+# 默认所有者：所有路径都需要维护者复核。
+* @UNKN0WNi
+
+# 安全相关的门禁与工具链改动需要相同复核强度。
+/.github/ @UNKN0WNi
+/scripts/ @UNKN0WNi
+/tools/ @UNKN0WNi
+/src/xml/ @UNKN0WNi
+/src/zipio/ @UNKN0WNi
+/src/core/ @UNKN0WNi

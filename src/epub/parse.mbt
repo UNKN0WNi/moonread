@@ -1248,8 +1248,14 @@ fn parse_manifest(
     }
     let id = lower_attr_to_raw(@xml.attr_ci(c, "id"))
     let href = lower_attr_to_raw(@xml.attr_ci(c, "href"))
+    // 报告：media-type 参数（如 `; charset=utf-8`）不能在比较时保留，
+    // 但这里先存小写原值；比较侧由 `media_type_base` 统一剥参数。
     let mt = @util.ascii_lower(@xml.attr_or_empty(c, "media-type"))
-    let props_raw = lower_attr_to_raw(@xml.attr_ci(c, "properties"))
+    // properties 是空格分隔的小写 token 列表；旧实现没有小写化，
+    // `properties="NAV"` 的 nav 项因此找不到。
+    let props_raw = @util.ascii_lower(
+      lower_attr_to_raw(@xml.attr_ci(c, "properties")),
+    )
     let fb_raw = lower_attr_to_raw(@xml.attr_ci(c, "fallback"))
     if id.length() == 0 {
       push_warning(
@@ -1286,6 +1292,33 @@ fn parse_manifest(
       push_warning(warnings, "manifest item '" + id + "'：" + n)
     }
     let path = ref_to_path(path_ref, "manifest item '" + id + "'", warnings)
+    // P4：缺 media-type 的 item 旧实现静默带着空字符串进 manifest，
+    // 章节随后在内容类型判定里消失且没有任何告警。先按扩展名兜底，
+    // 兜底不出来也明确告警。
+    let mut media_type = mt
+    if media_type.length() == 0 {
+      let guessed = @resource.media_type_of(path)
+      if guessed != "application/octet-stream" {
+        media_type = guessed
+        push_warning(
+          warnings,
+          "manifest item '" +
+          id +
+          "' 缺少 media-type，已按扩展名回退为 '" +
+          guessed +
+          "'",
+        )
+      } else {
+        push_warning(
+          warnings,
+          "manifest item '" +
+          id +
+          "' 缺少 media-type 且无法按扩展名推断（href='" +
+          href +
+          "'），该条目可能被阅读器跳过",
+        )
+      }
+    }
     let resolve_error = match path_ref {
       @resource.Invalid(reason) => reason
       _ => ""
@@ -1298,7 +1331,7 @@ fn parse_manifest(
       id,
       href,
       path,
-      media_type: mt,
+      media_type,
       properties,
       fallbacks,
       media_overlay: @util.trim(@xml.attr_or_empty(c, "media-overlay")),
@@ -1321,6 +1354,9 @@ fn parse_spine(
   warnings : Array[String],
 ) -> Array[SpineItem] {
   let out : Array[SpineItem] = []
+  // P5：manifest 重复 id 已有「保留首个 + 告警」的对称处理；spine
+  // 重复 idref 旧实现会把同一章排两次，既不合法也会让页码/锚点错位。
+  let seen_refs : Array[String] = []
   for c in @xml.child_elements(el) {
     if !@xml.tag_is(c, "itemref") {
       continue
@@ -1339,6 +1375,20 @@ fn parse_spine(
       push_warning(warnings, "spine itemref 缺少 idref，已跳过")
       continue
     }
+    let mut dup_ref = false
+    for s in seen_refs {
+      if s == idref {
+        dup_ref = true
+      }
+    }
+    if dup_ref {
+      push_warning(
+        warnings,
+        "spine 存在重复 idref '" + idref + "'，保留首个",
+      )
+      continue
+    }
+    seen_refs.push(idref)
     let mut item : ManifestItem? = None
     for m in manifest {
       if m.id == idref {
@@ -1805,9 +1855,10 @@ fn effective_base(root : @xml.Element, doc_path : String) -> EffectiveBase {
         match @resource.resolve_path(doc_path, h) {
           Ok(p) =>
             if base_href_is_dir(h) {
-              // 目录基址没有自己的文档：纯锚点仍指当前 nav 文档。
-              let doc = if p.length() == 0 { doc_path } else { p }
-              EffectiveBase::{ doc, dir: p, }
+              // P2：注释说「纯锚点仍指当前 nav 文档」，旧实现却在 p 非空
+              // 时把 doc 设成了目录路径，纯锚点因此解析成目录 -> 死链。
+              // 目录型 base 只改变相对链接的解析目录，不改变锚点所属文档。
+              EffectiveBase::{ doc: doc_path, dir: p, }
             } else {
               EffectiveBase::{ doc: p, dir: @util.path_dirname(p), }
             }

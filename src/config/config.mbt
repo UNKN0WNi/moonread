@@ -7,7 +7,7 @@
 /// - 未知字段**报错**（`@jsonio.reject_unknown_fields`），不静默忽略；
 /// - 每个字段都有类型与范围校验，错误信息带 JSON 路径（`$.page.width_mm`）；
 /// - `schema/config.schema.json` 与本文件由同一份字段表约束，
-///   `tools/validate_json.py` 在 CI 里做双向校验（）。
+///   `tools/validate_json.py` 在 CI 里做双向校验（字段表 / schema / 示例）。
 #derive(Debug, Eq)
 pub(all) struct Theme {
   /// `paper` / `night` / `custom`
@@ -645,7 +645,7 @@ fn parse_storage(v : @jsonio.Json, path : String) -> Result[Storage, String] {
 // ---------------- 与分页策略的桥 ----------------
 
 ///|
-/// 配置 -> 分页策略（）。这是唯一的换算点，保证「改配置即改分页」。
+/// 配置 -> 分页策略（唯一换算点）。这是唯一的换算点，保证「改配置即改分页」。
 pub fn to_page_policy(c : Config) -> @paginate.PagePolicy {
   @paginate.PagePolicy::{
     page_width: @paginate.mm_to_px(c.page.width_mm),
@@ -681,7 +681,7 @@ pub fn paragraph_spacing_px(c : Config) -> Double {
   c.typography.paragraph_spacing_em * pt_to_px(c.typography.font_size_pt)
 }
 
-///| 覆盖关系（）：本书配置覆盖全局配置。
+///| 覆盖关系（本书 > 全局）：本书配置覆盖全局配置。
 
 ///| 合并发生在 **JSON 层**而不是结构体层——解析后就无法区分「用户显式写了默认值」
 

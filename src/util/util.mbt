@@ -497,7 +497,7 @@ pub fn parse_int(s : String) -> Int32? {
 ///| 严格浮点解析（JSON 数字文法）。用「整数部分 + 小数部分 + 指数」三段
 
 ///|
-/// 手工合成，不依赖标准库的浮点解析函数，保证三端逐位一致（）。
+/// 手工合成，不依赖标准库的浮点解析函数，保证三端逐位一致（native/js/wasm）。
 pub fn parse_double(s : String) -> Double? {
   let cs = to_chars(trim(s))
   let n = cs.length()

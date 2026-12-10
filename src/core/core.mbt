@@ -1,6 +1,6 @@
 /// `moonread-core`：可嵌入内核门面。
 ///
-/// 本文件是 数据流的**唯一编排点**：
+/// 本文件是 L1→L7 数据流的**唯一编排点**：
 ///
 /// ```text
 /// Archive -> epub.open -> EpubBook
@@ -10,7 +10,7 @@
 ///                                                  -> 页眉页脚 / 定位
 /// ```
 ///
-/// 依赖方向自查（）：core 依赖 L2 + L3 + L4，**不被它们依赖**；
+/// 依赖方向自查：core 依赖 L2 + L3 + L4，**不被它们依赖**；
 /// 本包不 import 任何 UI 框架，因此可以整体编成单个 wasm 供宿主嵌入。
 
 ///|
@@ -49,6 +49,9 @@ pub(all) struct PageHint {
   mut config : @config.Config
   mut backend : @render.Backend
   mut rules : @rules.RuleSet
+  /// 跨章页数缓存：step 一次大位移会跨越多章，单条 hint 会让每章都
+  /// 重新整章分页。条目数由章数约束，输入变化时在 pages_in_chapter 清空。
+  mut counts : Array[(Int32, Int32)]
 }
 
 ///|
@@ -66,6 +69,7 @@ fn new_page_hint(
     config: cfg,
     backend,
     rules,
+    counts: [],
   }
 }
 
@@ -88,6 +92,80 @@ pub fn pagination_stats(b : Book) -> (Int32, Int32) {
 }
 
 ///|
+/// 书签门面：报告指出 bookmark 模块此前只有测试在用，README 宣称的
+/// 「书签」能力不在 core API 上。这里把 Store 的增删改查与序列化
+/// 原样接到统一入口；落盘仍由宿主负责，内核不碰文件系统。
+pub fn new_bookmarks(book_key : String) -> @bookmark.Store {
+  @bookmark.new_store(book_key)
+}
+
+///|
+pub fn add_bookmark(
+  store : @bookmark.Store,
+  label : String,
+  note : String,
+  locator : @paginator.Locator,
+  created : String,
+) -> Int32 {
+  @bookmark.add(store, label, note, locator, created)
+}
+
+///|
+pub fn bookmarks(store : @bookmark.Store) -> Array[@bookmark.Bookmark] {
+  store.items
+}
+
+///|
+pub fn remove_bookmark(
+  store : @bookmark.Store,
+  id : Int32,
+) -> (@bookmark.Store, Bool) {
+  @bookmark.remove(store, id)
+}
+
+///|
+pub fn bookmarks_to_json(store : @bookmark.Store) -> String {
+  @bookmark.to_json_text(store)
+}
+
+///|
+pub fn bookmarks_from_json(text : String) -> Result[@bookmark.Store, String] {
+  @bookmark.from_json_text(text)
+}
+
+///|
+/// 诊断种类。宿主据此区分「内核缺陷」和「正常降级/效果」，不必去解析中文文案。
+#derive(Debug, Eq)
+pub(all) enum DiagnosticKind {
+  /// 不变式失败等内核缺陷，应附带书与配置上报。
+  Defect
+  /// 输入脏但已恢复，书仍可读。
+  Recovery
+  /// annotate / redirect 等规则命中后的正常效果。
+  Effect
+  /// 一般提示（如规则未命中）。
+  Info
+}
+
+///|
+#derive(Debug, Eq)
+pub(all) struct Diagnostic {
+  kind : DiagnosticKind
+  message : String
+}
+
+///|
+fn push_diagnostic(
+  warnings : Array[String],
+  diagnostics : Array[Diagnostic],
+  kind : DiagnosticKind,
+  message : String,
+) -> Unit {
+  warnings.push(message)
+  diagnostics.push(Diagnostic::{ kind, message, })
+}
+
+///|
 /// 一章的分页结果。
 #derive(Debug, Eq)
 pub(all) struct ChapterPages {
@@ -101,7 +179,10 @@ pub(all) struct ChapterPages {
   headers : Array[String]
   footers : Array[String]
   effects : @rules.RuleEffects
+  /// 原文案，保持既有宿主兼容。
   warnings : Array[String]
+  /// 同一批诊断的结构化版本；`warnings[i]` 与 `diagnostics[i]` 一一对应。
+  diagnostics : Array[Diagnostic]
 }
 
 ///|
@@ -159,21 +240,22 @@ pub fn chapter_title(b : Book, index : Int32) -> String {
   if from_toc.length() > 0 {
     return from_toc
   }
-  match render_chapter(b, index) {
-    Err(_) => @util.path_basename(path)
-    Ok(parsed) =>
-      match @xml.find_descendant(parsed.doc, "h1") {
-        None => @util.path_basename(path)
-        Some(h) => {
-          let t = @util.trim(@xml.text_content(h))
-          if t.length() > 0 {
-            t
-          } else {
-            @util.path_basename(path)
-          }
-        }
+  // 报告：只为取一个 <h1> 就跑完整管线（规则 + 度量 + 分页 + 页眉页脚）
+  // 是浪费；这里只读源码并解析 DOM，不触发排版。
+  let text = match @container.read(b.epub.archive, path) {
+    Err(_) => return @util.path_basename(path)
+    Ok(t) => t
+  }
+  let (parsed, _) = @xml.parse_document_strict_first(text)
+  let doc = match parsed {
+    Ok(d) => d
+    Err(_) =>
+      match @xml.parse_fragment(text, @xml.lenient_options()) {
+        Ok(d) => d
+        Err(_) => return @util.path_basename(path)
       }
   }
+  chapter_title_from(b, path, doc)
 }
 
 ///|
@@ -234,54 +316,115 @@ pub fn page_of_anchor(cp : ChapterPages, anchor : String) -> Int32 {
     Ok(v) => v
     Err(_) => raw
   }
+  let all = dom_paths(cp)
+  match anchor_target(all, raw, id) {
+    None => -1
+    Some(target) => page_of_target(cp, all, target)
+  }
+}
+
+///|
+/// 单次 DOM 路径表。`page_of_anchor` 与 `current_section` 共享它，避免
+/// 「每个目录片段各 walk 一遍整章」——后者在长目录 + 长章节里是 O(T×N)。
+fn dom_paths(cp : ChapterPages) -> Array[(String, @xml.Element)] {
   let all : Array[(String, @xml.Element)] = []
   @xml.walk_paths(cp.doc, "", all)
-  let mut target = ""
-  let mut found = false
+  all
+}
+
+///|
+/// 在已有路径表里找锚点对应的 DOM 路径；`id` 与原始片段都接受。
+fn anchor_target(
+  all : Array[(String, @xml.Element)],
+  raw : String,
+  id : String,
+) -> String? {
   for kv in all {
-    if found {
-      break
-    }
     match @xml.attr_ci(kv.1, "id") {
-      Some(v) =>
-        if v == id || v == raw {
-          target = kv.0
-          found = true
-        }
+      Some(v) => if v == id || v == raw { return Some(kv.0) }
       None => ()
     }
   }
   // `a name="…"` 是 HTML 4 的旧锚点写法，EPUB 2 语料里仍常见。
-  if !found {
-    for kv in all {
-      if found {
-        break
-      }
-      if @xml.tag_is(kv.1, "a") {
-        match @xml.attr_ci(kv.1, "name") {
-          Some(v) =>
-            if v == id || v == raw {
-              target = kv.0
-              found = true
-            }
-          None => ()
-        }
+  for kv in all {
+    if @xml.tag_is(kv.1, "a") {
+      match @xml.attr_ci(kv.1, "name") {
+        Some(v) => if v == id || v == raw { return Some(kv.0) }
+        None => ()
       }
     }
   }
-  if !found {
-    return -1
-  }
+  None
+}
+
+///|
+/// 从已解析的 DOM 路径算出落点页；`current_section` 复用同一张路径表。
+fn page_of_target(
+  cp : ChapterPages,
+  all : Array[(String, @xml.Element)],
+  target : String,
+) -> Int32 {
   let mut block_id = block_for_path(cp, target)
   if block_id.length() == 0 {
     // 空标记（如 <span epub:type="pagebreak" id="p6"/>）没有自己的块，
     // 它标记的是紧随其后的内容：取文档顺序里的下一个块（B5）。
-    block_id = block_after_path(cp, target)
+    block_id = block_after_path(cp, all, target)
   }
   if block_id.length() == 0 {
     return -1
   }
-  page_of_block_at(cp, block_id, anchor_offset_in_block(cp, block_id, target))
+  page_of_block_at(cp, block_id, anchor_offset_in_block(all, block_id, target))
+}
+
+///|
+/// 收集 `el` 中位于 `stop` 路径之前的字符数据。
+/// 返回 `(文本, 是否已到达 stop)`；到达后立刻短路，避免把后续内容算进来。
+fn append_chars(out : Array[Char], s : String) -> Unit {
+  for ch in @util.to_chars(s) {
+    out.push(ch)
+  }
+}
+
+///|
+/// 递归版：直接把字符写进共享缓冲，避免每层返回字符串再拼接产生 O(n²) 复制。
+fn prefix_before_chars(
+  el : @xml.Element,
+  stop : String,
+  my_path : String,
+  out : Array[Char],
+) -> Bool {
+  let mut idx = 0
+  for c in el.children {
+    match c {
+      @xml.EText(t) => append_chars(out, t)
+      @xml.EPi(_, _) => ()
+      @xml.EElement(child) => {
+        let cp = @xml.child_path(my_path, child.tag, idx)
+        idx = idx + 1
+        if cp == stop {
+          return true
+        }
+        // R4：隐藏子树没有进入排版，段内偏移不能把它们算进去。
+        if @render.is_hidden_element(child) {
+          continue
+        }
+        // PAG-01：`<br>` 与 `<img alt>` 必须按 `text_of` 的口径计入前缀，
+        // 否则偏移与折叠后的块文本长度不一致，跨页段落内的锚点页码偏后。
+        let tag = @util.ascii_lower(@xml.local_name(child.tag))
+        if tag == "br" {
+          out.push(' ')
+        } else if tag == "img" {
+          match @xml.attr_ci(child, "alt") {
+            Some(v) => append_chars(out, v)
+            None => ()
+          }
+        } else if prefix_before_chars(child, stop, cp, out) {
+          return true
+        }
+      }
+    }
+  }
+  false
 }
 
 ///|
@@ -292,54 +435,18 @@ fn prefix_before(
   stop : String,
   my_path : String,
 ) -> (String, Bool) {
-  let mut out = ""
-  let mut idx = 0
-  for c in el.children {
-    match c {
-      @xml.EText(t) => out = out + t
-      @xml.EPi(_, _) => ()
-      @xml.EElement(child) => {
-        let cp = @xml.child_path(my_path, child.tag, idx)
-        idx = idx + 1
-        if cp == stop {
-          return (out, true)
-        }
-        // R4：隐藏子树没有进入排版，段内偏移不能把它们算进去。
-        if @render.is_hidden_element(child) {
-          continue
-        }
-        // PAG-01：`<br>` 与 `<img alt>` 必须按 `text_of` 的口径计入前缀，
-        // 否则偏移与折叠后的块文本长度不一致，跨页段落内的锚点页码偏后。
-        let tag = @util.ascii_lower(@xml.local_name(child.tag))
-        if tag == "br" {
-          out = out + " "
-        } else if tag == "img" {
-          match @xml.attr_ci(child, "alt") {
-            Some(v) => out = out + v
-            None => ()
-          }
-        } else {
-          let (sub, found) = prefix_before(child, stop, cp)
-          out = out + sub
-          if found {
-            return (out, true)
-          }
-        }
-      }
-    }
-  }
-  (out, false)
+  let out : Array[Char] = []
+  let found = prefix_before_chars(el, stop, my_path, out)
+  (@util.from_chars(out), found)
 }
 
 ///|
 /// 锚点元素在所属块可见文本中的字符偏移（文档顺序）。
 fn anchor_offset_in_block(
-  cp : ChapterPages,
+  all : Array[(String, @xml.Element)],
   block_path : String,
   target : String,
 ) -> Int32 {
-  let all : Array[(String, @xml.Element)] = []
-  @xml.walk_paths(cp.doc, "", all)
   for kv in all {
     if kv.0 == block_path {
       let (prefix, _) = prefix_before(kv.1, target, block_path)
@@ -353,9 +460,11 @@ fn anchor_offset_in_block(
 
 ///|
 /// 文档顺序里 `target` 之后的第一个块；用于没有可见内容的空标记。
-fn block_after_path(cp : ChapterPages, target : String) -> String {
-  let all : Array[(String, @xml.Element)] = []
-  @xml.walk_paths(cp.doc, "", all)
+fn block_after_path(
+  cp : ChapterPages,
+  all : Array[(String, @xml.Element)],
+  target : String,
+) -> String {
   let mut pos = -1
   let mut i = 0
   while i < all.length() {
@@ -527,16 +636,45 @@ pub fn current_section(
   cp : ChapterPages,
   page : Int32,
 ) -> @toc.TocItem? {
-  let mut best : @toc.TocItem? = None
-  let mut best_page = -1
+  // 旧实现对每个带片段的目录项调用 page_of_anchor，而后者每次都
+  // walk_paths 整章 DOM。这里只遍历一次，缓存片段 -> 页码后再选小节。
+  let all = dom_paths(cp)
+  let cache : Array[(String, Int32)] = []
+  let candidates : Array[(@toc.TocItem, Int32)] = []
   for it in @toc.depth_first(b.toc.items) {
     if it.path != cp.chapter_path || it.fragment.length() == 0 {
       continue
     }
-    let p = page_of_anchor(cp, it.fragment)
-    if p < 0 || p > page {
-      continue
+    let raw = @util.trim(it.fragment)
+    let id = match @util.percent_decode(raw) {
+      Ok(v) => v
+      Err(_) => raw
     }
+    let mut cached : Int32? = None
+    for kv in cache {
+      if kv.0 == id || kv.0 == raw {
+        cached = Some(kv.1)
+        break
+      }
+    }
+    let p = match cached {
+      Some(v) => v
+      None => {
+        let computed = match anchor_target(all, raw, id) {
+          None => -1
+          Some(target) => page_of_target(cp, all, target)
+        }
+        cache.push((id, computed))
+        computed
+      }
+    }
+    if p >= 0 && p <= page {
+      candidates.push((it, p))
+    }
+  }
+  let mut best : @toc.TocItem? = None
+  let mut best_page = -1
+  for (it, p) in candidates {
     // 同页多个小节时取目录顺序中靠后的那一个（更贴近当前位置）。
     if p >= best_page {
       best_page = p
@@ -553,6 +691,7 @@ fn render_at(
   path : String,
 ) -> Result[ChapterPages, String] {
   let warnings : Array[String] = []
+  let diagnostics : Array[Diagnostic] = []
   let text = match @container.read(b.epub.archive, path) {
     Err(e) => return Err("章节读取失败：" + e)
     Ok(t) => t
@@ -561,14 +700,22 @@ fn render_at(
   let (parsed, strict_diagnostic) = @xml.parse_document_strict_first(text)
   match strict_diagnostic {
     Some(e) =>
-      warnings.push(
+      push_diagnostic(
+        warnings,
+        diagnostics,
+        Recovery,
         "章节 XML 未通过严格良构检查，已宽松恢复：" + e,
       )
     None => ()
   }
   let raw_doc = match parsed {
     Err(e) => {
-      warnings.push("章节 XML 解析失败，按片段宽松重试：" + e)
+      push_diagnostic(
+        warnings,
+        diagnostics,
+        Recovery,
+        "章节 XML 解析失败，按片段宽松重试：" + e,
+      )
       match @xml.parse_fragment(text, @xml.lenient_options()) {
         Err(e2) => return Err("章节无法解析：" + e2)
         Ok(frag) => frag
@@ -606,35 +753,62 @@ fn render_at(
   let footers = @paginate.page_footers(policy, result, title)
   let headers = @paginate.page_headers(policy, result, title)
   for u in @rules.unfired_rules(b.rules, applied.effects) {
-    warnings.push("规则 '" + u + "' 在本章命中 0 次")
+    push_diagnostic(
+      warnings,
+      diagnostics,
+      Info,
+      "规则 '" + u + "' 在本章命中 0 次",
+    )
   }
   // 消费 annotate/redirect 的效果：这两个动作已真正改写 DOM，
   // 这里把命中结果暴露到 warnings，宿主与诊断脚本才能看到（曾是全仓零消费）。
   for ann in applied.effects.annotations {
-    warnings.push("注记 " + ann.0 + " => " + ann.1)
+    push_diagnostic(
+      warnings,
+      diagnostics,
+      Effect,
+      "注记 " + ann.0 + " => " + ann.1,
+    )
   }
   for red in applied.effects.redirects {
-    warnings.push("重定向 " + red.0 + ": " + red.1 + " => " + red.2)
+    push_diagnostic(
+      warnings,
+      diagnostics,
+      Effect,
+      "重定向 " + red.0 + ": " + red.1 + " => " + red.2,
+    )
   }
   if !@paginate.invariant_no_pagination_loss(marked, result) {
-    warnings.push(
+    push_diagnostic(
+      warnings,
+      diagnostics,
+      Defect,
       "不变式 no_pagination_loss（分页高度守恒）未通过——这是缺陷，请附带本书与配置上报",
     )
   }
   if !@render.invariant_visible_text_preserved(applied.doc, measured) {
-    warnings.push(
+    push_diagnostic(
+      warnings,
+      diagnostics,
+      Defect,
       "不变式 visible_text_preserved（正文可见字符不丢失）未通过——这是缺陷，请附带本书与配置上报",
     )
   }
   for id in @paginate.oversized_unbreakable_blocks(marked, policy) {
-    warnings.push(
+    push_diagnostic(
+      warnings,
+      diagnostics,
+      Defect,
       "块 '" +
       id +
       "' 是不可拆块且高度超过整页内容区，已独占一页但仍会溢出；请缩短标题或调大页面",
     )
   }
   if !@paginate.invariant_monotonic(result) {
-    warnings.push(
+    push_diagnostic(
+      warnings,
+      diagnostics,
+      Defect,
       "不变式 3（单调）未通过——这是缺陷，请附带本书与配置上报",
     )
   }
@@ -661,6 +835,7 @@ fn render_at(
     footers,
     effects: applied.effects,
     warnings,
+    diagnostics,
   })
 }
 
@@ -736,17 +911,30 @@ pub fn reader_chapter_count(r : Reader) -> Int32 {
 pub fn pages_in_chapter(r : Reader, index : Int32) -> Result[Int32, String] {
   let hint = r.book.pages_hint
   // 章号相同还不够：布局输入变化后旧页数必须失效（N2）。
-  if hint.valid &&
-    hint.chapter == index &&
-    hint.config == r.book.config &&
+  let inputs_same = hint.config == r.book.config &&
     hint.backend == r.book.backend &&
-    hint.rules == r.book.rules {
+    hint.rules == r.book.rules
+  if !inputs_same {
+    hint.counts = []
+    hint.valid = false
+  }
+  if hint.valid && hint.chapter == index && inputs_same {
     hint.hits = hint.hits + 1
     return Ok(hint.count)
   }
+  for kv in hint.counts {
+    if kv.0 == index {
+      hint.hits = hint.hits + 1
+      return Ok(kv.1)
+    }
+  }
   match render_chapter(r.book, index) {
     Err(e) => Err(e)
-    Ok(cp) => Ok(@paginate.page_count(cp.paginated))
+    Ok(cp) => {
+      let count = @paginate.page_count(cp.paginated)
+      hint.counts.push((index, count))
+      Ok(count)
+    }
   }
 }
 
@@ -968,6 +1156,30 @@ fn is_legacy_book_key(b : Book, old_key : String) -> Bool {
 }
 
 ///|
+/// 恢复期间的整章结果缓存。两个回调（页数、块路径落点）过去各自
+/// render_chapter 一遍，同一章被解析+分页两次。
+fn cached_pages(
+  b : Book,
+  cache : Array[ChapterPages?],
+  index : Int32,
+) -> ChapterPages? {
+  if index < 0 || index >= cache.length() {
+    return None
+  }
+  match cache[index] {
+    Some(cp) => Some(cp)
+    None =>
+      match render_chapter(b, index) {
+        Err(_) => None
+        Ok(cp) => {
+          cache[index] = Some(cp)
+          Some(cp)
+        }
+      }
+  }
+}
+
+///|
 /// 恢复进度。内容变化时按 `paginator.restore` 的规则夹取。
 pub fn restore_reader(
   r : Reader,
@@ -998,21 +1210,23 @@ pub fn restore_reader(
   }
   // 读取/渲染失败用 -1 表达「不知道」，与「本章 0 页」区分开：
   // 旧实现两者都返回 0，恢复逻辑据此报「存在第 1 页」（R9）。
+  let n = chapter_count(r.book)
+  let cache : Array[ChapterPages?] = Array::make(n, None)
   @paginator.restore_anchored(
     effective,
-    chapter_count(r.book),
+    n,
     fn(index : Int32) -> Int32 {
-      match render_chapter(r.book, index) {
-        Ok(cp) => @paginate.page_count(cp.paginated)
-        Err(_) => -1
+      match cached_pages(r.book, cache, index) {
+        Some(cp) => @paginate.page_count(cp.paginated)
+        None => -1
       }
     },
     // 锚点是**块路径**（`render` 的结构路径），不是 XHTML id：
     // 重排只改变块落在哪一页，不改变块路径，所以按块路径就能回到同一段文字。
     fn(index : Int32, anchor : String, offset : Int32) -> Int32 {
-      match render_chapter(r.book, index) {
-        Ok(cp) => page_of_block_at(cp, anchor, offset)
-        Err(_) => -1
+      match cached_pages(r.book, cache, index) {
+        Some(cp) => page_of_block_at(cp, anchor, offset)
+        None => -1
       }
     },
   )

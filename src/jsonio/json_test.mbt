@@ -348,7 +348,7 @@ test "require_* 的错误信息可定位" {
 }
 
 ///|
-test "未知字段必须报错（）" {
+test "未知字段必须报错" {
   match @jsonio.parse("{\"theme\":\"paper\",\"fontzise\":12}") {
     Err(_) => panic()
     Ok(v) => {
@@ -376,7 +376,7 @@ test "未知字段必须报错（）" {
 }
 
 ///|
-test "对象键序不影响取值（）" {
+test "对象键序不影响取值" {
   match @jsonio.parse("{\"a\":1,\"b\":2}") {
     Err(_) => panic()
     Ok(v1) =>

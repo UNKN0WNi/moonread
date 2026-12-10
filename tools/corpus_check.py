@@ -21,7 +21,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-REQUIRED = ["file", "license", "source", "expect"]
+REQUIRED = ["file", "license", "source", "sha256", "expect"]
 REQUIRED_EXPECT = ["title", "chapters", "toc_items", "resources"]
 
 # 定向断言：每本关键样本保留一条能区分「读者真看到」与「计数碰巧对上」的证据。
@@ -273,6 +273,12 @@ def check_manifests(corpus_dirs):
             for k in REQUIRED:
                 if k not in b:
                     problems.append(f"{tag}: 缺少必填字段 {k!r}")
+            digest = b.get("sha256", "")
+            if digest and (
+                len(digest) != 64 or
+                any(c not in "0123456789abcdef" for c in digest)
+            ):
+                problems.append(f"{tag}: sha256 必须是 64 位小写十六进制")
             exp = b.get("expect", {})
             if isinstance(exp, dict):
                 for k in REQUIRED_EXPECT:

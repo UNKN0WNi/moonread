@@ -708,7 +708,7 @@ pub fn type_name(j : Json) -> String {
 }
 
 ///|
-/// 取必填字段，缺失或类型不符时给出**带路径**的错误（）。
+/// 取必填字段，缺失或类型不符时给出**带路径**的错误（带 JSON 路径）。
 pub fn require_field(
   j : Json,
   key : String,

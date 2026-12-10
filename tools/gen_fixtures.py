@@ -16,6 +16,7 @@ Python 的 zipfile 可以逐条目指定 compress_type，天然满足——
 
 from __future__ import annotations
 
+import hashlib
 import html
 import json
 import sys
@@ -529,6 +530,7 @@ def main() -> int:
                 "name": name,
                 "license": "Apache-2.0",
                 "source": "self-generated",
+                "sha256": hashlib.sha256(p.read_bytes()).hexdigest(),
                 "expect": expect_for(name, s),
                 "check": check_for(name),
             }

@@ -401,6 +401,39 @@ test "B12 相对引用的查询串被忽略并留下诊断" {
 }
 
 ///|
+/// 上跳守卫必须在规范化之前判定：截断在根仍保留兼容，但不能静默。
+test "越根引用仍截断到根，但留下上跳诊断" {
+  let (r, notes) = @resource.resolve_reported(
+    "OEBPS/a.opf",
+    "../../escape.xhtml",
+    @resource.default_remote_policy(),
+  )
+  match r {
+    InArchive(p) => assert_eq(p, "escape.xhtml")
+    _ => panic()
+  }
+  let mut escaped_note = false
+  for note in notes {
+    if @util.contains(note, "上跳越过归档根") {
+      escaped_note = true
+    }
+  }
+  assert_true(escaped_note, msg="越根必须留下诊断，不能静默截断")
+  // 普通上跳未越根时不应误报。
+  let (_, normal_notes) = @resource.resolve_reported(
+    "OEBPS/text/ch1.xhtml",
+    "../style.css",
+    @resource.default_remote_policy(),
+  )
+  for note in normal_notes {
+    assert_true(
+      !@util.contains(note, "上跳越过归档根"),
+      msg="未越根不应告警：" + note,
+    )
+  }
+}
+
+///|
 /// E07：`data:` 的 MIME 参数必须保真，charset 决定下游如何解释字节。
 test "E07 data URI 保留 MIME 参数" {
   match
@@ -444,5 +477,45 @@ test "E09 核心媒体类型的字体别名" {
       "application/x-font-woff",
     ] {
     assert_true(@resource.is_font_media(mt), msg="应识别字体：" + mt)
+  }
+}
+
+///|
+/// S5：data: 载荷必须在任何百分号解码分配之前按预算拒绝。
+test "S5 data URI 载荷解码前预检预算" {
+  let policy = @resource.RemotePolicy::{
+    allow_remote: false,
+    allow_inline: true,
+    inline_budget_bytes: 1024,
+  }
+  let mut payload = ""
+  let mut i = 0
+  while i < 65536 {
+    payload = payload + "A"
+    i = i + 1
+  }
+  let href = "data:text/plain," + payload
+  match @resource.resolve_with("OEBPS/ch1.xhtml", href, policy) {
+    Invalid(reason) =>
+      assert_true(
+        @util.contains(reason, "解码前"),
+        msg="应在解码前拒绝：" + reason,
+      )
+    Inline(_, _, _, _) =>
+      assert_true(false, msg="超大载荷不应分配后才拒绝")
+    _ => assert_true(false, msg="应归类为 Invalid")
+  }
+}
+
+///|
+/// P6：百分号编码的 `#` / `?` 必须先解码再剥离，不能当文件名查 ZIP。
+test "P6 百分号编码的片段与查询串先解码" {
+  match @resource.resolve("OEBPS/ch1.xhtml", "ch1.xhtml%23sec_2") {
+    InArchive(p) => assert_true(p == "OEBPS/ch1.xhtml", msg=p)
+    _ => assert_true(false, msg="编码锚点应解析到当前文档")
+  }
+  match @resource.resolve("OEBPS/ch1.xhtml", "ch1.xhtml%3Fv=2") {
+    InArchive(p) => assert_true(p == "OEBPS/ch1.xhtml", msg=p)
+    _ => assert_true(false, msg="编码查询串应解析到当前文档")
   }
 }

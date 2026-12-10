@@ -140,49 +140,61 @@ fn resolve_at_reported(
     }
     return Remote(s, trimmed, policy.allow_remote)
   }
-  if without_fragment.length() == 0 {
-    return Invalid("引用只有片段：'" + trimmed + "'")
-  }
-  // 相对引用的查询串不是文件名的一部分：`ch1.xhtml?v=2` 的文件名是
-  // `ch1.xhtml`。按原样算进路径会查不到条目，而这不是「脏数据拒绝」的场合，
-  // 应当恢复出正确路径并留下诊断（B12）。
-  let mut path_part = without_fragment
-  match @util.index_of(without_fragment, "?") {
-    Some(q) => {
-      path_part = @util.slice_string(without_fragment, 0, q)
-      notes.push(
-        "相对引用含查询串，已忽略：'" + without_fragment + "'",
-      )
-    }
-    None => ()
-  }
-  if path_part.length() == 0 {
-    return Invalid("引用只有查询串：'" + trimmed + "'")
-  }
-  match @util.percent_decode(path_part) {
+  // P6：百分号解码必须早于 fragment / query 剥离。旧实现先剥离字面 `#`
+  // 和 `?`，`ch1.xhtml%23sec` 解码后得到 `ch1.xhtml#sec`，被当成文件名
+  // 去 ZIP 里查，锚点永远失效。data: / 外部 scheme 已在上面提前分流，
+  // 它们的载荷里的 `%23` 仍是数据，不受这里影响。
+  match @util.percent_decode(trimmed) {
     Err(reason) => Invalid("百分号解码失败：" + reason)
-    Ok(decoded) =>
-      if decoded.length() == 0 {
-        Invalid("解码后为空：" + href)
-      } else if @util.contains(decoded, "\\") {
-        Invalid("路径含反斜杠：'" + decoded + "'")
-      } else {
-        // 以 `/` 开头的引用相对归档根，而不是相对当前目录（OPF 允许这种写法）
-        let norm = if @util.starts_with(decoded, "/") {
-          strip_root(@util.path_normalize("", decoded))
-        } else {
-          @util.path_normalize(base_dir, decoded)
+    Ok(decoded_ref) => {
+      let decoded_nofrag = @util.strip_fragment(decoded_ref)
+      if decoded_nofrag.length() == 0 {
+        return Invalid("引用只有片段：'" + trimmed + "'")
+      }
+      // 相对引用的查询串不是文件名的一部分：`ch1.xhtml?v=2` 的文件名是
+      // `ch1.xhtml`。按原样算进路径会查不到条目，而这不是「脏数据拒绝」的场合，
+      // 应当恢复出正确路径并留下诊断（B12）。
+      let mut path_part = decoded_nofrag
+      match @util.index_of(decoded_nofrag, "?") {
+        Some(q) => {
+          path_part = @util.slice_string(decoded_nofrag, 0, q)
+          notes.push(
+            "相对引用含查询串，已忽略：'" + decoded_nofrag + "'",
+          )
         }
-        if norm.length() == 0 && !is_root_dir_ref(decoded) {
+        None => ()
+      }
+      if path_part.length() == 0 {
+        Invalid("引用只有查询串：'" + trimmed + "'")
+      } else if @util.contains(path_part, "\\") {
+        Invalid("路径含反斜杠：'" + path_part + "'")
+      } else {
+        // 上跳守卫必须在 path_normalize **之前**判定：normalize 会把越过
+        // 归档根的 `..` 直接截断，之后再查 dotdot 永远是假（恒假守卫）。
+        // 兼容策略不变——仍返回截断后的归档内路径，但诊断必须留下来。
+        if !@util.starts_with(path_part, "/") &&
+          escapes_root(base_dir, path_part) {
+          notes.push(
+            "相对引用上跳越过归档根，已截断到根：'" +
+            href +
+            "'",
+          )
+        }
+        // 以 `/` 开头的引用相对归档根，而不是相对当前目录（OPF 允许这种写法）
+        let norm = if @util.starts_with(path_part, "/") {
+          strip_root(@util.path_normalize("", path_part))
+        } else {
+          @util.path_normalize(base_dir, path_part)
+        }
+        if norm.length() == 0 && !is_root_dir_ref(path_part) {
           // 根引用（"/"、"../" 等）规范化后就是归档根目录 ""，这是合法
           // 基址；其余空结果才是无目标引用（EPUB-02）。
           Invalid("规范化后为空路径：" + href)
-        } else if has_dotdot_segment(norm) {
-          Invalid("规范化后仍含上跳：" + norm)
         } else {
           InArchive(norm)
         }
       }
+    }
   }
 }
 
@@ -198,14 +210,31 @@ fn is_root_dir_ref(p : String) -> Bool {
 }
 
 ///|
-/// 按段判定，避免把 `ch..1.xhtml` 这类合法文件名误判为上跳。
-fn has_dotdot_segment(p : String) -> Bool {
-  for seg in @util.split_char(p, '/') {
-    if seg == ".." {
-      return true
+/// 相对引用是否越过归档根。按段判定，避免把 `ch..1.xhtml` 这类合法文件名
+/// 误判为上跳。必须在 `path_normalize` 截断 `..` 之前调用，否则恒为假。
+fn escapes_root(base_dir : String, r : String) -> Bool {
+  let mut depth = 0
+  for seg in @util.split_char(base_dir, '/') {
+    if seg != "" && seg != "." && seg != ".." {
+      depth = depth + 1
     }
   }
-  false
+  let mut escaped = false
+  for seg in @util.split_char(r, '/') {
+    if seg == "" || seg == "." {
+      continue
+    }
+    if seg == ".." {
+      if depth == 0 {
+        escaped = true
+      } else {
+        depth = depth - 1
+      }
+    } else {
+      depth = depth + 1
+    }
+  }
+  escaped
 }
 
 ///|
@@ -342,6 +371,97 @@ fn forgiving_base64_len(s : String) -> Result[Int32, String] {
 }
 
 ///|
+/// 不分配缓冲地数出百分号解码后的字节数；与 `@util.percent_decode_bytes`
+/// 的语义一致（`%HH` 一站一字节，非 ASCII 按 UTF-8 宽度计入）。
+/// 遇到非法转义返回 None，调用方退回按原文长度估算。
+fn percent_decoded_len(s : String) -> Int32? {
+  let cs = @util.to_chars(s)
+  let n = cs.length()
+  let mut i = 0
+  let mut count = 0
+  while i < n {
+    if cs[i] == '%' {
+      if i + 2 >= n || !is_hex_digit(cs[i + 1]) || !is_hex_digit(cs[i + 2]) {
+        return None
+      }
+      count = count + 1
+      i = i + 3
+    } else {
+      let cp = @util.char_to_int(cs[i])
+      if cp < 0x80 {
+        count = count + 1
+      } else if cp < 0x800 {
+        count = count + 2
+      } else if cp < 0x10000 {
+        count = count + 3
+      } else {
+        count = count + 4
+      }
+      i = i + 1
+    }
+  }
+  Some(count)
+}
+
+///|
+fn is_hex_digit(c : Char) -> Bool {
+  (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
+}
+
+///|
+fn hex_val(c : Char) -> Int32 {
+  if c >= '0' && c <= '9' {
+    @util.char_to_int(c) - @util.char_to_int('0')
+  } else if c >= 'a' && c <= 'f' {
+    @util.char_to_int(c) - @util.char_to_int('a') + 10
+  } else {
+    @util.char_to_int(c) - @util.char_to_int('A') + 10
+  }
+}
+
+///|
+/// 零分配地估算 forgiving base64 解码后的字节数：忽略空白与 `=` 填充，
+/// 其余每 4 个字符 3 字节。只用于「预检查」，最终结果仍由
+/// `forgiving_base64_len` 精确计算。
+fn base64_byte_bound(s : String) -> Int32? {
+  let cs = @util.to_chars(s)
+  let n = cs.length()
+  let mut i = 0
+  let mut body = 0
+  while i < n {
+    let mut b = 0
+    if cs[i] == '%' {
+      if i + 2 >= n || !is_hex_digit(cs[i + 1]) || !is_hex_digit(cs[i + 2]) {
+        return None
+      }
+      b = hex_val(cs[i + 1]) * 16 + hex_val(cs[i + 2])
+      i = i + 3
+    } else {
+      let cp = @util.char_to_int(cs[i])
+      if cp >= 0x80 {
+        // 非 ASCII 不是合法 base64 字符；按至少一字节计入上界，避免绕过预检。
+        body = body + 1
+        i = i + 1
+        continue
+      }
+      b = cp
+      i = i + 1
+    }
+    if b == 0x20 ||
+      b == 0x09 ||
+      b == 0x0a ||
+      b == 0x0d ||
+      b == 0x0b ||
+      b == 0x0c ||
+      b == @util.char_to_int('=') {
+      continue
+    }
+    body = body + 1
+  }
+  Some(body / 4 * 3 + body % 4 * 3 / 4)
+}
+
+///|
 /// `data:` 内嵌资源。
 ///
 /// 旧实现的错误（B12）：
@@ -389,6 +509,31 @@ fn decode_data_uri(href : String, policy : RemotePolicy) -> ResourceRef {
       }
       if !policy.allow_inline {
         return Invalid("策略不允许 data: 内嵌资源（" + mt + "）")
+      }
+      // S5：先做零分配的长度上界检查。旧实现直接 percent_decode_bytes，
+      // 单个 100 MB 属性先变成 Array[Int32]（4 倍）再进 UTF-8 字符串，
+      // 峰值数百 MB 之后才判预算。这里按与真实解码一致的小写预数：
+      // 非 base64 精确数字节，base64 忽略空白和 `=` 后按 4:3 估算。
+      let raw_len = if is_b64 {
+        match base64_byte_bound(payload) {
+          Some(v) => v
+          None => @util.utf8_len(payload)
+        }
+      } else {
+        match percent_decoded_len(payload) {
+          Some(v) => v
+          None => @util.utf8_len(payload)
+        }
+      }
+      let upper = policy.inline_budget_bytes
+      if raw_len > upper {
+        return Invalid(
+          "data: 内嵌载荷在解码前即超出字节预算 " +
+          upper.to_string() +
+          "（预估 " +
+          raw_len.to_string() +
+          " 字节）",
+        )
       }
       if is_b64 {
         // data URI 里的 base64 字符本身也可能被百分号编码：先解到字节，

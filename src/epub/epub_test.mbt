@@ -2229,3 +2229,90 @@ test "EPUB-07 加密声明的命名空间守卫与 strict 重解析" {
     msg="诊断应说明 strict 失败：" + info_bad.message,
   )
 }
+
+///|
+/// 报告 P2：目录型 `<base href="Text/">` 只改相对链接的解析目录，
+/// 纯锚点仍指当前 nav 文档，不能被解成目录路径。
+test "P2 目录型 base href 下纯锚点仍指当前文档" {
+  let nav = @util.join_nl([
+    "<?xml version=\"1.0\"?>", "<html xmlns=\"http://www.w3.org/1999/xhtml\" xmlns:epub=\"http://www.idpf.org/2007/ops\">",
+    "<head><title>Book</title><base href=\"Text/\"/></head><body>", "<nav epub:type=\"toc\"><ol>",
+    "  <li><a href=\"#entry\">Entry</a></li>", "</ol></nav></body></html>",
+  ])
+  match @epub.parse_nav("OPS/nav.xhtml", nav) {
+    Err(e) => assert_true(false, msg="nav 应解析成功：" + e)
+    Ok((points, _)) => {
+      assert_eq(points.length(), 1)
+      assert_true(
+        points[0].path == "OPS/nav.xhtml",
+        msg="纯锚点路径被目录型 base 改写：" + points[0].path,
+      )
+      assert_true(points[0].fragment == "entry", msg="片段应保留")
+    }
+  }
+}
+
+///|
+/// 报告 P3/P4/P5：properties 大小写、media-type 缺失去告警并回退、
+/// spine 重复 idref 去重并告警。
+test "P3-P5 OPF 解析兼容与告警修复" {
+  let opf = @util.join_nl([
+    "<?xml version=\"1.0\"?>", "<package xmlns=\"http://www.idpf.org/2007/opf\" version=\"3.0\" unique-identifier=\"uid\">",
+    "  <metadata xmlns:dc=\"http://purl.org/dc/elements/1.1/\">", "    <dc:identifier id=\"uid\">urn:uuid:report</dc:identifier>",
+    "    <dc:title>报告</dc:title><dc:language>zh</dc:language>", "    <meta property=\"dcterms:modified\">2026-12-10T00:00:00Z</meta>",
+    "  </metadata>", "  <manifest>", "    <item id=\"nav\" href=\"nav.xhtml\" media-type=\"application/xhtml+xml\" properties=\"NAV\"/>",
+    "    <item id=\"ncx\" href=\"toc.ncx\" media-type=\"application/x-dtbncx+xml; charset=utf-8\"/>",
+    "    <item id=\"ch1\" href=\"ch1.xhtml\"/>", "  </manifest>", "  <spine toc=\"ncx\"><itemref idref=\"ch1\"/><itemref idref=\"ch1\"/></spine>",
+    "</package>",
+  ])
+  match @epub.parse_opf("OEBPS/content.opf", opf, false) {
+    Err(e) => assert_true(false, msg="OPF 应解析成功：" + e)
+    Ok(info) => {
+      let mut nav_ok = false
+      let mut mt = ""
+      for m in info.manifest {
+        if m.id == "nav" && @epub.has_prop(m, "nav") {
+          nav_ok = true
+        }
+        if m.id == "ch1" {
+          mt = m.media_type
+        }
+      }
+      assert_true(nav_ok, msg="properties=NAV 应被小写识别")
+      assert_true(
+        mt == "application/xhtml+xml",
+        msg="缺 media-type 应按扩展名回退：" + mt,
+      )
+      assert_eq(info.spine.length(), 1, msg="重复 idref 应去重")
+      let mut hit = 0
+      for w in info.warnings {
+        if @util.contains(w, "缺少 media-type") ||
+          @util.contains(w, "重复 idref") {
+          hit = hit + 1
+        }
+      }
+      assert_true(hit >= 2, msg="两类违规都应告警：" + hit.to_string())
+    }
+  }
+}
+
+///|
+/// 报告 P3：带 `; charset=utf-8` 参数的 NCX media-type 不应让整棵目录丢失。
+test "P3 带媒体类型参数的 NCX 目录仍可用" {
+  let opf = @util.join_nl([
+    "<?xml version=\"1.0\"?>", "<package xmlns=\"http://www.idpf.org/2007/opf\" version=\"3.0\" unique-identifier=\"uid\">",
+    "  <metadata xmlns:dc=\"http://purl.org/dc/elements/1.1/\">", "    <dc:identifier id=\"uid\">urn:uuid:ncx-param</dc:identifier>",
+    "    <dc:title>参数</dc:title><dc:language>zh</dc:language>", "    <meta property=\"dcterms:modified\">2026-12-10T00:00:00Z</meta>",
+    "  </metadata>", "  <manifest>", "    <item id=\"ncx\" href=\"toc.ncx\" media-type=\"application/x-dtbncx+xml; charset=utf-8\"/>",
+    "    <item id=\"ch1\" href=\"ch1.xhtml\" media-type=\"application/xhtml+xml\"/>",
+    "  </manifest>", "  <spine toc=\"ncx\"><itemref idref=\"ch1\"/></spine>", "</package>",
+  ])
+  let ncx = @util.join_nl([
+    "<?xml version=\"1.0\"?>", "<ncx xmlns=\"http://www.daisy.org/z3986/2005/ncx/\" version=\"2005-1\">",
+    "<navMap><navPoint><navLabel><text>参数目录</text></navLabel><content src=\"ch1.xhtml\"/></navPoint></navMap>",
+    "</ncx>",
+  ])
+  let b = open_custom("ncx-param.epub", opf, [("OEBPS/toc.ncx", ncx)])
+  assert_true(b.toc_source == "ncx", msg="采纳来源：" + b.toc_source)
+  assert_true(b.ncx_toc.length() == 1, msg="NCX 不应整棵丢失")
+}

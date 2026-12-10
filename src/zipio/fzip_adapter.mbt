@@ -17,6 +17,16 @@
 /// 二进制条目只记录名字与字节数（避免有损解码），供宿主另行处理。
 
 ///|
+/// 归档条目数上限。EPUB 真实书目远少于此值；更重要的是防止「百万个
+/// 零字节条目」把条目表撑爆——零字节不占解压预算，但会占内存与目录扫描。
+const MAX_ZIP_ENTRIES : Int32 = 10000
+
+///|
+/// 解压前对中央目录声明的压缩比上限（与 fzip 自身一致的数量级）。
+/// 声明大小攻击者可控，因此不能只信 `uncompressed_size` 本身。
+const MAX_DECLARED_RATIO : Int32 = 1000
+
+///|
 /// 把文件字节转成 fzip 输入。逐字节显式拷贝，四端行为一致。
 fn bytes_to_fixed(b : Bytes) -> FixedArray[Byte] {
   let n = b.length()
@@ -325,53 +335,212 @@ fn slice_ints(xs : Array[Int32], from : Int32, to : Int32) -> Array[Int32] {
 }
 
 ///|
-/// 中央目录里每个条目的 UTF-8 标志位（bit 11），顺序与 `unzip_sync` 一致。
-/// fzip 只返回名字与内容，不返回标志位；按原始名字解码一次必须知道它（A4）。
-fn utf8_flags(d : FixedArray[Byte]) -> Array[Bool] {
-  let out : Array[Bool] = []
+/// 找到 EOCD。ZIP 注释最长 65535 字节，加上 EOCD 自身 22 字节。
+fn find_eocd(d : FixedArray[Byte]) -> Int32 {
   let n = d.length()
   if n < 22 {
-    return out
+    return -1
   }
   let floor = if n > 65557 { n - 65557 } else { 0 }
-  let mut eocd = -1
   let mut i = n - 22
   while i >= floor {
     if d[i].to_int() == 0x50 &&
       d[i + 1].to_int() == 0x4b &&
       d[i + 2].to_int() == 0x05 &&
       d[i + 3].to_int() == 0x06 {
-      eocd = i
-      break
+      return i
     }
     i = i - 1
   }
-  if eocd < 0 {
-    return out
+  -1
+}
+
+///|
+/// 中央目录条目名按 Latin-1 还原（bit 11 未置位时 fzip 的解码路径）。
+fn latin1_name(bytes : Array[Int32]) -> String {
+  let out : Array[Char] = []
+  for b in bytes {
+    match @util.codepoint_to_char(b) {
+      Some(c) => out.push(c)
+      None => out.push('?')
+    }
   }
-  if eocd + 22 > n {
-    return out
+  @util.from_chars(out)
+}
+
+///|
+/// 中央目录解码名：bit 11 置位时按 UTF-8，否则沿用 A4 的 Latin-1 往返修正。
+fn central_name(bytes : Array[Int32], utf8 : Bool) -> String {
+  if utf8 {
+    match @util.utf8_decode(bytes) {
+      Ok(s) => s
+      Err(_) => fix_name(latin1_name(bytes))
+    }
+  } else {
+    fix_name(latin1_name(bytes))
+  }
+}
+
+///|
+/// 声明大小与压缩大小的比值预检。中央目录是攻击者可控的：`uncompressed_size`
+/// 可以谎报得很小，让预算检查形同虚设；这里按压缩包体积给出上界，与 fzip
+/// 自身的压缩比防线同量级。ZIP64 哨兵（负数）不参与比值判定。
+fn charge_declared(
+  total : Int32,
+  usize : Int32,
+  budget : Int32,
+  name : String,
+) -> Result[Int32, String] {
+  if usize <= 0 {
+    return Ok(total)
+  }
+  if usize > budget - total {
+    return Err(
+      "归档声明的解压后总量超出预算 " +
+      budget.to_string() +
+      " 字节（条目 '" +
+      name +
+      "'），已在实际解包前拒绝；确需打开请显式提高 budget_bytes",
+    )
+  }
+  Ok(total + usize)
+}
+
+///|
+fn check_declared_ratio(
+  compressed : Int32,
+  uncompressed : Int32,
+  name : String,
+) -> Result[Unit, String] {
+  if compressed < 0 || uncompressed <= 0 {
+    return Ok(())
+  }
+  let limit = compressed.to_int64() * MAX_DECLARED_RATIO.to_int64() + 1024L
+  if uncompressed.to_int64() > limit {
+    return Err(
+      "条目 '" +
+      name +
+      "' 声明解压后 " +
+      uncompressed.to_string() +
+      " 字节，但压缩后只有 " +
+      compressed.to_string() +
+      " 字节（比值超过 " +
+      MAX_DECLARED_RATIO.to_string() +
+      "×），已在实际解包前拒绝",
+    )
+  }
+  Ok(())
+}
+
+///|
+/// 解压前的中央目录扫描。
+///
+/// fzip 0.8.8 自身会拒绝加密条目与不安全路径，但这些保证属于**后端实现细节**。
+/// 本函数在调用任何 `unzip_*` 之前，用项目自己的 `zip_path_is_unsafe` 与通用
+/// 标志位再做一遍显式检查：换解压后端也不会丢防线，且能给出可读的中文错误。
+/// 返回每个条目的 UTF-8 标志位，顺序与 `unzip_sync` 一致（A4）。
+fn scan_central_directory(
+  d : FixedArray[Byte],
+  budget_bytes : Int32,
+) -> Result[Array[Bool], String] {
+  let out : Array[Bool] = []
+  let eocd = find_eocd(d)
+  if eocd < 0 {
+    // 非 ZIP / 截断输入交给 fzip 报告统一错误，不在这里重复造错。
+    return Ok(out)
+  }
+  let n = d.length()
+  if eocd > n - 22 {
+    return Ok(out)
   }
   let entries = le16(d, eocd + 10)
-  let mut o = le32(d, eocd + 16)
-  // ZIP64 的哨兵值按 Int32 解读会是负数；本函数只用于读标志位，
-  // 遇到哨兵直接放弃，不能拿负下标去索引字节数组。
-  if o < 0 {
-    return out
+  // S3：条目数上限。65535 是 ZIP64 的哨兵，不代表真实条目数，交给下文的
+  // 逐条计数与 unzip_list 的条目数上限处理。
+  if entries > MAX_ZIP_ENTRIES && entries != 65535 {
+    return Err(
+      "归档声明含 " +
+      entries.to_string() +
+      " 个条目，超过上限 " +
+      MAX_ZIP_ENTRIES.to_string() +
+      "，已在实际解包前拒绝",
+    )
   }
+  let mut o = le32(d, eocd + 16)
+  // ZIP64 哨兵按 Int32 解读为负数；本扫描只覆盖经典目录，ZIP64 交给 fzip。
+  if o < 0 || entries == 65535 {
+    return Ok(out)
+  }
+  let mut declared = 0
   let mut k = 0
-  while k < entries && o >= 0 && o + 46 <= n {
+  while k < entries {
+    if k >= MAX_ZIP_ENTRIES {
+      return Err(
+        "归档条目数超过上限 " +
+        MAX_ZIP_ENTRIES.to_string() +
+        "，已在实际解包前拒绝",
+      )
+    }
+    if o < 0 || o > n - 46 {
+      return Ok(out)
+    }
     if d[o].to_int() != 0x50 ||
       d[o + 1].to_int() != 0x4b ||
       d[o + 2].to_int() != 0x01 ||
       d[o + 3].to_int() != 0x02 {
-      break
+      return Ok(out)
     }
-    out.push((le16(d, o + 8) & 2048) != 0)
-    o = o + 46 + le16(d, o + 28) + le16(d, o + 30) + le16(d, o + 32)
+    let flag = le16(d, o + 8)
+    if (flag & 1) != 0 {
+      return Err(
+        "归档含加密条目（通用标志位 bit 0），本内核不支持加密 EPUB",
+      )
+    }
+    let name_len = le16(d, o + 28)
+    let extra_len = le16(d, o + 30)
+    let comment_len = le16(d, o + 32)
+    let header_len = 46 + name_len + extra_len + comment_len
+    if o > n - header_len {
+      return Ok(out)
+    }
+    let name_bytes : Array[Int32] = []
+    let mut i = 0
+    while i < name_len {
+      name_bytes.push(d[o + 46 + i].to_int())
+      i = i + 1
+    }
+    let utf8 = (flag & 2048) != 0
+    let name = central_name(name_bytes, utf8)
+    if @util.zip_path_is_unsafe(name) {
+      return Err(
+        "归档含不安全条目名 '" +
+        name +
+        "'，已在实际解包前拒绝",
+      )
+    }
+    // S3：哨兵大小不再整条跳过；用压缩大小做保守下界，仍按同一预算扣费。
+    let compressed = le32(d, o + 20)
+    let raw_size = le32(d, o + 24)
+    let size = if raw_size < 0 { compressed } else { raw_size }
+    if size < 0 {
+      return Err(
+        "条目 '" +
+        name +
+        "' 的 ZIP64 压缩/解压大小均为哨兵值，无法在解包前做预算预检",
+      )
+    }
+    match check_declared_ratio(compressed, size, name) {
+      Err(e) => return Err(e)
+      Ok(_) => ()
+    }
+    match charge_declared(declared, size, budget_bytes, name) {
+      Err(e) => return Err(e)
+      Ok(next) => declared = next
+    }
+    out.push(utf8)
+    o = o + header_len
     k = k + 1
   }
-  out
+  Ok(out)
 }
 
 ///|
@@ -459,36 +628,67 @@ pub fn open_archive_from_bytes(
       " 字节",
     )
   }
+  // S4：解压缓冲区按 Int32 存每个字节（4 倍），Archive 还持有一份引用。
+  // 在没有流式接口前，先用「输入体积 ≤ 预算 ×4」把 GB 级归档挡在
+  // bytes_to_fixed 之前；这是资源边界，不是内容降级。合法 EPUB 的图片
+  // 本身已是压缩格式，输入体积基本等于解压体积，不会碰到这个上限。
+  if raw.length().to_int64() > budget_bytes.to_int64() * 4L {
+    return Err(
+      "归档文件 " +
+      raw.length().to_string() +
+      " 字节，超过解压预算 " +
+      budget_bytes.to_string() +
+      " 的 4 倍；内核尚无流式解压接口，拒绝一次性加载",
+    )
+  }
   let data = bytes_to_fixed(raw)
+  // 先按项目自己的规则扫中央目录：加密条目、路径穿越、声明大小超预算
+  // 都在 fzip 分配任何输出缓冲之前被拒绝。返回的 UTF-8 标志位供下面
+  // 修正 fzip 的名字解码（A4）。ZIP64 目录由 fzip 自己校验。
+  let flags = match scan_central_directory(data, budget_bytes) {
+    Err(e) => return Err(adapter_error("fzip", e))
+    Ok(f) => f
+  }
   // fzip 0.8.8 的 UnzipOptions 只暴露 CRC 校验，不能传额度；
-  // 但 unzip_list 只读中央目录，可以在真正分配输出缓冲之前按声明的
-  // 解压后大小执行聚合上限。ZIP64 哨兵为负数时按未知大小跳过，
-  // 保留 fzip 自身的压缩比与总量防线。
+  // unzip_list 只读中央目录，这里再按它给出的大小做一道聚合上限，
+  // 兼容 ZIP64 扫描跳过的情形。累加用减法形式防 Int32 回绕。
   let infos = @fzip.unzip_list(data) catch {
     @fzip.FzipError(message~, ..) => return Err(adapter_error("fzip", message))
   }
+  // S3：ZIP64 中央目录在预扫里被跳过，这里按 fzip 解析出的完整清单
+  // 再卡一次条目数；零字节条目同样计数，防止百万空条目耗尽内存。
+  if infos.length() > MAX_ZIP_ENTRIES {
+    return Err(
+      "归档含 " +
+      infos.length().to_string() +
+      " 个条目，超过上限 " +
+      MAX_ZIP_ENTRIES.to_string() +
+      "，已在实际解包前拒绝",
+    )
+  }
   let mut declared = 0
   for info in infos {
-    if info.original_size > 0 {
-      declared = declared + info.original_size
-      if declared > budget_bytes {
-        return Err(
-          "归档声明的解压后总量 " +
-          declared.to_string() +
-          " 字节超出预算 " +
-          budget_bytes.to_string() +
-          "（条目 '" +
-          info.name +
-          "'），已在实际解包前拒绝；确需打开请显式提高 budget_bytes",
-        )
-      }
+    let size = if info.original_size >= 0 {
+      info.original_size
+    } else {
+      info.size
+    }
+    match check_declared_ratio(info.size, size, info.name) {
+      Err(e) => return Err(adapter_error("fzip", e))
+      Ok(_) => ()
+    }
+    match charge_declared(declared, size, budget_bytes, info.name) {
+      Err(e) => return Err(adapter_error("fzip", e))
+      Ok(next) => declared = next
     }
   }
   let unzipped = @fzip.unzip_sync(data) catch {
     @fzip.FzipError(message~, ..) => return Err(adapter_error("fzip", message))
   }
   let entries : Array[DecodedEntry] = []
-  let flags = utf8_flags(data)
+  // 报告：声明 windows-31j / gb18030 但实际含未覆盖字符时，旧实现把整条
+  // 降级成二进制且没有任何告警。这里把每一次失败都留成诊断，宿主可见。
+  let decode_warnings : Array[String] = []
   let mut idx = 0
   for (raw_name, content) in unzipped {
     // 标志位 11 已置时 fzip 已按 UTF-8 解出名字，不能再 Latin-1 往返一次。
@@ -513,7 +713,20 @@ pub fn open_archive_from_bytes(
           } else {
             Some(t)
           }
-        Err(_) => None
+        Err(e) => {
+          let enc = declared_encoding(bytes, entry_name)
+          if enc.length() > 0 {
+            decode_warnings.push(
+              "条目 '" +
+              entry_name +
+              "' 声明编码 '" +
+              enc +
+              "' 解码失败，已降级为二进制：" +
+              e,
+            )
+          }
+          None
+        }
       }
     }
     match text {
@@ -537,6 +750,9 @@ pub fn open_archive_from_bytes(
             "mimetype 内容必须精确为 application/epub+zip（不接受尾部空白）",
           )
         }
+      }
+      for w in decode_warnings {
+        r.warnings.push(w)
       }
       Ok(r)
     }
