@@ -157,6 +157,10 @@ jobs:
   windows:
     name: windows native smoke
     runs-on: windows-latest
+    env:
+      # Windows 控制台默认 cp1252，Python 打印中文诊断会抛 UnicodeEncodeError。
+      PYTHONIOENCODING: "utf-8"
+      PYTHONUTF8: "1"
     steps:
       - name: Checkout
         uses: actions/checkout@v4
