@@ -28,7 +28,11 @@ runs:
         restore-keys: |
           moonbit-${{ runner.os }}-
 
-    - name: Install MoonBit
+    # unix.sh 只认 Darwin/Linux 的 uname，Windows runner 的 Git Bash 返回
+    # MINGW64_NT-* 会直接报 Unsupported platform。Windows 走官方 PowerShell
+    # 安装脚本；两者都通过 MOONBIT_INSTALL_VERSION 钉到同一版本。
+    - name: Install MoonBit (unix)
+      if: runner.os != 'Windows'
       shell: bash
       run: |
         if [ ! -x "$HOME/.moon/bin/moon" ]; then
@@ -38,6 +42,20 @@ runs:
           echo "MoonBit toolchain restored from cache"
         fi
         echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
+
+    - name: Install MoonBit (windows)
+      if: runner.os == 'Windows'
+      shell: pwsh
+      env:
+        MOONBIT_INSTALL_VERSION: ${{ inputs.version }}
+      run: |
+        if (Test-Path "$HOME/.moon/bin/moon.exe") {
+          Write-Output "MoonBit toolchain restored from cache"
+        } else {
+          $env:CI = "1"
+          Invoke-RestMethod https://cli.moonbitlang.com/install/powershell.ps1 | Invoke-Expression
+        }
+        "$HOME/.moon/bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
 
     - name: Verify pinned MoonBit version
       shell: bash
