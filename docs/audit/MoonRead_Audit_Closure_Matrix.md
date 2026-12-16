@@ -33,7 +33,6 @@
 | 边界 | 文档位置 | 性质 |
 |---|---|---|
 | OPF `collection` / 多文档 | `docs/EPUB-COVERAGE.md` | 明确非目标 |
-| DTD 内部文法完整校验 | `docs/EPUB-CONFORMANCE.md` | 已知限制，只做良构相关检查 |
 | 未声明前缀按 local name 兼容 | `docs/EPUB-CONFORMANCE.md` | 有意偏离（EPUB 2 历史语料） |
 | h1–h6 全部强制断页 | `docs/EPUB-CONFORMANCE.md` | 产品级分页决策，见「有意偏离」表 |
 | XML 大小写兼容边界与 legacy 入口 | `docs/EPUB-CONFORMANCE.md` | 受 `tools/check_legacy_entries.py` 门禁约束 |
@@ -119,3 +118,9 @@
 | 过期数字 | DEV-GUIDE 测试数不再钉死；tests/README 册数校正 | 已修 |
 | 残缺注释 | 清理 17 处 `（）` 与悬空短语 | 已修 |
 | SECURITY.md / CODEOWNERS / Dependabot | 三个文件已新增 | 已修 |
+
+## 2026-12-16 追加闭环
+
+| 项 | 门禁 / 断言 | 状态 |
+|---|---|---|
+| 申报的支持终点缺少 XML 1.0 必需的内部 DTD 子集语法检查（`ELEMENT` / `NOTATION` 内部语法被直接跳过） | `src/xml/xml.mbt` 按 XML 1.0 §2.8 `markupdecl` 产生式核验 `elementdecl`（EMPTY / ANY / Mixed / children 内容模型）、`AttlistDecl`（AttType / DefaultDecl / AttValue）、`NotationDecl`（SYSTEM / PUBLIC / PublicID 与 PubidChar）以及 `DOCTYPE` 头的外部标识符；断言 `DTD 内部子集：合法标记声明通过 strict 语法核验`、`DTD 内部子集：ELEMENT / NOTATION / ATTLIST 非法语法 strict 报错`、`DTD 内部子集：非法标记声明 lenient 跳过恢复` | 已修：`docs/EPUB-CONFORMANCE.md` §1.1 / §1.2 / §2.10 同步改为已覆盖声明文法、仍不做验证约束 |

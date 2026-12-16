@@ -887,34 +887,57 @@ fn validate_doctype_head(
   while i < to && is_name_char(p.src[i]) {
     i = i + 1
   }
+  let ws_from = i
   while i < to && @util.is_xml_space(p.src[i]) {
     i = i + 1
   }
   if i >= to {
     return Ok(())
   }
-  let rest = @util.from_chars(@util.slice_chars(p.src, i, to))
-  if @util.starts_with(rest, "SYSTEM") {
+  // 根元素名与 ExternalID 之间必须有 S（doctypedecl ::= '<!DOCTYPE' S Name
+  // (S ExternalID)? ...）。
+  if i == ws_from {
+    return Err("DOCTYPE 根元素名之后必须有空白")
+  }
+  if dtd_lit_at(p.src, i, to, "SYSTEM") {
     i = i + 6
-  } else if @util.starts_with(rest, "PUBLIC") {
+    let kw_end = i
+    while i < to && @util.is_xml_space(p.src[i]) {
+      i = i + 1
+    }
+    if i == kw_end {
+      return Err("DOCTYPE SYSTEM 关键字后必须有空白与系统标识符")
+    }
+    i = match dtd_read_literal_end(p.src, i, to, "DOCTYPE 系统标识符") {
+      Ok(v) => v
+      Err(e) => return Err(e)
+    }
+    while i < to && @util.is_xml_space(p.src[i]) {
+      i = i + 1
+    }
+    if i != to {
+      return Err("DOCTYPE 声明在系统标识符之后出现多余内容")
+    }
+    Ok(())
+  } else if dtd_lit_at(p.src, i, to, "PUBLIC") {
     i = i + 6
-  } else {
-    return Err("DOCTYPE 头部出现不合文法的内容：'" + rest + "'")
-  }
-  let ws0 = i
-  while i < to && @util.is_xml_space(p.src[i]) {
-    i = i + 1
-  }
-  if i == ws0 {
-    return Err(
-      "DOCTYPE 外部标识符关键字后必须有空白与系统标识符",
-    )
-  }
-  i = match read_doctype_literal(p.src, i, to) {
-    Ok(v) => v
-    Err(e) => return Err(e)
-  }
-  if @util.starts_with(rest, "PUBLIC") {
+    let kw_end = i
+    while i < to && @util.is_xml_space(p.src[i]) {
+      i = i + 1
+    }
+    if i == kw_end {
+      return Err("DOCTYPE PUBLIC 关键字后必须有空白与公共标识符")
+    }
+    let (pubid, next) = match
+      dtd_read_literal(p.src, i, to, "DOCTYPE 公共标识符") {
+      Ok(v) => v
+      Err(e) => return Err(e)
+    }
+    match validate_pubid_literal(pubid) {
+      Ok(_) => ()
+      Err(e) => return Err("DOCTYPE PUBLIC 公共标识符：" + e)
+    }
+    i = next
     let ws1 = i
     while i < to && @util.is_xml_space(p.src[i]) {
       i = i + 1
@@ -922,41 +945,639 @@ fn validate_doctype_head(
     if i == ws1 {
       return Err("DOCTYPE PUBLIC 声明需要两个标识符")
     }
-    i = match read_doctype_literal(p.src, i, to) {
+    i = match dtd_read_literal_end(p.src, i, to, "DOCTYPE 系统标识符") {
       Ok(v) => v
       Err(e) => return Err(e)
     }
+    while i < to && @util.is_xml_space(p.src[i]) {
+      i = i + 1
+    }
+    if i != to {
+      return Err("DOCTYPE 声明在系统标识符之后出现多余内容")
+    }
+    Ok(())
+  } else {
+    let rest = @util.from_chars(@util.slice_chars(p.src, i, to))
+    Err("DOCTYPE 头部出现不合文法的内容：'" + rest + "'")
   }
-  while i < to && @util.is_xml_space(p.src[i]) {
+}
+
+///|
+/// 判断 `cs[i..]` 是否以字符串字面量 `lit` 开头，且不越过 `to`。
+fn dtd_lit_at(cs : Array[Char], i : Int32, to : Int32, lit : String) -> Bool {
+  let l = @util.to_chars(lit)
+  if i + l.length() > to {
+    return false
+  }
+  let mut k = 0
+  while k < l.length() {
+    if cs[i + k] != l[k] {
+      return false
+    }
+    k = k + 1
+  }
+  true
+}
+
+///|
+/// 读取带引号的字面量（SystemLiteral / PubidLiteral），返回（内容，结束引号
+/// 之后的下标）。XML 1.0 §2.3：字面量内除匹配的引号外任意字符都可出现；
+/// PubidLiteral 的字符集由 `validate_pubid_literal` 另行核验。
+fn dtd_read_literal(
+  cs : Array[Char],
+  from : Int32,
+  to : Int32,
+  what : String,
+) -> Result[(String, Int32), String] {
+  if from >= to || (cs[from] != '"' && cs[from] != '\'') {
+    return Err(what + "必须用引号包裹")
+  }
+  let q = cs[from]
+  let mut i = from + 1
+  while i < to && cs[i] != q {
     i = i + 1
   }
-  if i != to {
-    return Err("DOCTYPE 头部在标识符之后出现多余内容")
+  if i >= to {
+    return Err(what + "引号未闭合")
+  }
+  Ok((@util.from_chars(@util.slice_chars(cs, from + 1, i)), i + 1))
+}
+
+///|
+fn dtd_read_literal_end(
+  cs : Array[Char],
+  from : Int32,
+  to : Int32,
+  what : String,
+) -> Result[Int32, String] {
+  match dtd_read_literal(cs, from, to, what) {
+    Ok(v) => Ok(v.1)
+    Err(e) => Err(e)
+  }
+}
+
+///|
+/// PubidLiteral ::= '"' PubidChar* '"' | "'" (PubidChar - "'")* "'"
+/// PubidChar ::= #x20 | #xD | #xA | [a-zA-Z0-9] | [-'()+,./:=?;!*#@$_%]
+fn validate_pubid_literal(value : String) -> Result[Unit, String] {
+  for ch in @util.to_chars(value) {
+    let code = @util.char_to_int(ch)
+    let ok = code == 0x20 ||
+      code == 0x0d ||
+      code == 0x0a ||
+      (code >= 0x30 && code <= 0x39) ||
+      (code >= 0x41 && code <= 0x5a) ||
+      (code >= 0x61 && code <= 0x7a) ||
+      @util.contains("-'()+,./:=?;!*#@$_%", @util.char_to_string(ch))
+    if !ok {
+      return Err(
+        "出现 PubidChar 产生式不允许的字符 '" +
+        @util.char_to_string(ch) +
+        "'（XML 1.0 §2.3）",
+      )
+    }
   }
   Ok(())
 }
 
 ///|
-fn read_doctype_literal(
+/// XML 1.0 Name：NameStartChar（可含冒号）开头，后接 NameChar*。
+fn dtd_read_name(
+  cs : Array[Char],
+  from : Int32,
+  to : Int32,
+) -> Result[(String, Int32), String] {
+  if from >= to || !is_name_start_char(cs[from]) {
+    return Err("缺少合法的 Name")
+  }
+  let mut i = from + 1
+  while i < to && is_name_char(cs[i]) {
+    i = i + 1
+  }
+  Ok((@util.from_chars(@util.slice_chars(cs, from, i)), i))
+}
+
+///|
+/// elementdecl ::= '<!ELEMENT' S Name S contentspec S? '>'
+/// contentspec ::= 'EMPTY' | 'ANY' | Mixed | children
+fn validate_element_decl(
+  cs : Array[Char],
+  from : Int32,
+  to : Int32,
+) -> Result[Unit, String] {
+  let mut i = from + 9
+  let ws_from = i
+  i = skip_ws_cs(cs, i, to)
+  if i == ws_from {
+    return Err("<!ELEMENT 关键字后必须有空白")
+  }
+  let (name, after_name) = match dtd_read_name(cs, i, to) {
+    Ok(v) => v
+    Err(_) => return Err("<!ELEMENT 声明缺少元素名")
+  }
+  i = after_name
+  let ws1 = i
+  i = skip_ws_cs(cs, i, to)
+  if i == ws1 {
+    return Err(
+      "<!ELEMENT " + name + "> 的元素名之后必须有空白与内容模型",
+    )
+  }
+  let after_model = match parse_content_spec(cs, i, to) {
+    Ok(v) => v
+    Err(e) => return Err("<!ELEMENT " + name + "> 的内容模型：" + e)
+  }
+  let tail = skip_ws_cs(cs, after_model, to)
+  if tail != to {
+    return Err(
+      "<!ELEMENT " +
+      name +
+      "> 的内容模型之后出现多余内容 '" +
+      @util.char_to_string(cs[tail]) +
+      "'",
+    )
+  }
+  Ok(())
+}
+
+///|
+fn parse_content_spec(
+  cs : Array[Char],
+  i : Int32,
+  to : Int32,
+) -> Result[Int32, String] {
+  if dtd_lit_at(cs, i, to, "EMPTY") {
+    return Ok(i + 5)
+  }
+  if dtd_lit_at(cs, i, to, "ANY") {
+    return Ok(i + 3)
+  }
+  if i < to && cs[i] == '(' {
+    let j = skip_ws_cs(cs, i + 1, to)
+    if j < to && cs[j] == '#' {
+      return parse_mixed(cs, i, to)
+    }
+    return parse_dtd_children(cs, i, to)
+  }
+  Err("内容模型必须以 EMPTY、ANY 或 '(' 开始（XML 1.0 §3.2.1）")
+}
+
+///|
+/// Mixed ::= '(' S? '#PCDATA' (S? '|' S? Name)* S? ')*'
+///         | '(' S? '#PCDATA' S? ')'
+fn parse_mixed(
   cs : Array[Char],
   from : Int32,
   to : Int32,
 ) -> Result[Int32, String] {
-  if from >= to || (cs[from] != '"' && cs[from] != '\'') {
-    return Err("DOCTYPE 外部标识符必须加引号")
+  let mut i = skip_ws_cs(cs, from + 1, to)
+  if !dtd_lit_at(cs, i, to, "#PCDATA") {
+    return Err("混合内容必须以 '#PCDATA' 开始")
   }
-  let q = cs[from]
-  let mut i = from + 1
-  while i < to && cs[i] != q {
-    if cs[i] == '<' {
-      return Err("DOCTYPE 标识符内不得出现 '<'")
-    }
+  i = i + 7
+  i = skip_ws_cs(cs, i, to)
+  let mut has_names = false
+  let mut more = i < to && cs[i] == '|'
+  while more {
     i = i + 1
+    i = skip_ws_cs(cs, i, to)
+    let (name, after_name) = match dtd_read_name(cs, i, to) {
+      Ok(v) => v
+      Err(_) => return Err("混合内容的 '|' 之后缺少合法的元素名")
+    }
+    let _ = name
+    i = skip_ws_cs(cs, after_name, to)
+    has_names = true
+    more = i < to && cs[i] == '|'
   }
-  if i >= to {
-    return Err("DOCTYPE 标识符引号未闭合")
+  if i >= to || cs[i] != ')' {
+    return Err("混合内容缺少 ')'")
+  }
+  i = i + 1
+  if i < to && cs[i] == '*' {
+    return Ok(i + 1)
+  }
+  if has_names {
+    return Err(
+      "含元素名的混合内容必须以 ')*' 结尾（XML 1.0 §3.2.1 Mixed）",
+    )
+  }
+  Ok(i)
+}
+
+///|
+/// children ::= (choice | seq) ('?' | '*' | '+')?
+/// choice ::= '(' S? cp ( S? '|' S? cp )+ S? ')'
+/// seq ::= '(' S? cp ( S? ',' S? cp )* S? ')'
+fn parse_dtd_children(
+  cs : Array[Char],
+  from : Int32,
+  to : Int32,
+) -> Result[Int32, String] {
+  let after_group = match parse_group(cs, from, to) {
+    Ok(v) => v
+    Err(e) => return Err(e)
+  }
+  Ok(apply_occurrence(cs, after_group, to))
+}
+
+///|
+fn parse_group(
+  cs : Array[Char],
+  from : Int32,
+  to : Int32,
+) -> Result[Int32, String] {
+  if from >= to || cs[from] != '(' {
+    return Err("内容模型子组必须以 '(' 开始")
+  }
+  let mut i = skip_ws_cs(cs, from + 1, to)
+  i = match parse_cp(cs, i, to) {
+    Ok(v) => v
+    Err(e) => return Err(e)
+  }
+  i = skip_ws_cs(cs, i, to)
+  let mut sep : Char? = None
+  let mut more = i < to && (cs[i] == '|' || cs[i] == ',')
+  while more {
+    let c = cs[i]
+    match sep {
+      Some(s) =>
+        if s != c {
+          return Err(
+            "内容模型同一组只能使用一种分隔符（'|' 或 ','）",
+          )
+        }
+      None => sep = Some(c)
+    }
+    i = skip_ws_cs(cs, i + 1, to)
+    if i >= to || cs[i] == ')' {
+      return Err("内容模型分隔符之后缺少元素名或子组")
+    }
+    i = match parse_cp(cs, i, to) {
+      Ok(v) => v
+      Err(e) => return Err(e)
+    }
+    i = skip_ws_cs(cs, i, to)
+    more = i < to && (cs[i] == '|' || cs[i] == ',')
+  }
+  if i >= to || cs[i] != ')' {
+    return Err("内容模型缺少 ')'")
   }
   Ok(i + 1)
+}
+
+///|
+/// cp ::= (Name | choice | seq) ('?' | '*' | '+')?
+fn parse_cp(
+  cs : Array[Char],
+  from : Int32,
+  to : Int32,
+) -> Result[Int32, String] {
+  if from >= to {
+    return Err("内容模型缺少元素名或子组")
+  }
+  let mut i = if cs[from] == '(' {
+    match parse_group(cs, from, to) {
+      Ok(v) => v
+      Err(e) => return Err(e)
+    }
+  } else {
+    let (name, after_name) = match dtd_read_name(cs, from, to) {
+      Ok(v) => v
+      Err(_) => return Err("内容模型中缺少合法的元素名")
+    }
+    let _ = name
+    after_name
+  }
+  i = apply_occurrence(cs, i, to)
+  Ok(i)
+}
+
+///|
+fn apply_occurrence(cs : Array[Char], i : Int32, to : Int32) -> Int32 {
+  if i < to && (cs[i] == '?' || cs[i] == '*' || cs[i] == '+') {
+    i + 1
+  } else {
+    i
+  }
+}
+
+///|
+/// NotationDecl ::= '<!NOTATION' S Name S (ExternalID | PublicID) S? '>'
+/// ExternalID ::= 'SYSTEM' S SystemLiteral | 'PUBLIC' S PubidLiteral S SystemLiteral
+/// PublicID ::= 'PUBLIC' S PubidLiteral
+fn validate_notation_decl(
+  cs : Array[Char],
+  from : Int32,
+  to : Int32,
+) -> Result[Unit, String] {
+  let mut i = from + 10
+  let ws_from = i
+  i = skip_ws_cs(cs, i, to)
+  if i == ws_from {
+    return Err("<!NOTATION 关键字后必须有空白")
+  }
+  let (name, after_name) = match dtd_read_name(cs, i, to) {
+    Ok(v) => v
+    Err(_) => return Err("<!NOTATION 声明缺少记法名")
+  }
+  i = after_name
+  let ws1 = i
+  i = skip_ws_cs(cs, i, to)
+  if i == ws1 {
+    return Err(
+      "<!NOTATION " +
+      name +
+      "> 的记法名之后必须有空白与外部标识符",
+    )
+  }
+  if dtd_lit_at(cs, i, to, "SYSTEM") {
+    i = i + 6
+    let kw_end = i
+    i = skip_ws_cs(cs, i, to)
+    if i == kw_end {
+      return Err(
+        "<!NOTATION " +
+        name +
+        "> 的 SYSTEM 关键字后必须有空白与系统标识符",
+      )
+    }
+    i = match dtd_read_literal_end(cs, i, to, "NOTATION 系统标识符") {
+      Ok(v) => v
+      Err(e) => return Err("<!NOTATION " + name + ">：" + e)
+    }
+  } else if dtd_lit_at(cs, i, to, "PUBLIC") {
+    i = i + 6
+    let kw_end = i
+    i = skip_ws_cs(cs, i, to)
+    if i == kw_end {
+      return Err(
+        "<!NOTATION " +
+        name +
+        "> 的 PUBLIC 关键字后必须有空白与公共标识符",
+      )
+    }
+    let (pubid, next) = match
+      dtd_read_literal(cs, i, to, "NOTATION 公共标识符") {
+      Ok(v) => v
+      Err(e) => return Err("<!NOTATION " + name + ">：" + e)
+    }
+    match validate_pubid_literal(pubid) {
+      Ok(_) => ()
+      Err(e) => return Err("<!NOTATION " + name + "> 的公共标识符：" + e)
+    }
+    i = next
+    let ws2 = i
+    let j = skip_ws_cs(cs, i, to)
+    if j < to {
+      if j == ws2 {
+        return Err(
+          "<!NOTATION " +
+          name +
+          "> 的公共标识符与系统标识符之间必须有空白",
+        )
+      }
+      i = match dtd_read_literal_end(cs, j, to, "NOTATION 系统标识符") {
+        Ok(v) => v
+        Err(e) => return Err("<!NOTATION " + name + ">：" + e)
+      }
+    } else {
+      i = j
+    }
+  } else {
+    let rest = @util.from_chars(@util.slice_chars(cs, i, to))
+    return Err(
+      "<!NOTATION " +
+      name +
+      "> 需要 SYSTEM 或 PUBLIC 外部标识符，实际为 '" +
+      rest +
+      "'",
+    )
+  }
+  let tail = skip_ws_cs(cs, i, to)
+  if tail != to {
+    return Err(
+      "<!NOTATION " +
+      name +
+      "> 的标识符之后出现多余内容 '" +
+      @util.char_to_string(cs[tail]) +
+      "'",
+    )
+  }
+  Ok(())
+}
+
+///|
+fn parse_attlist(
+  p : XP,
+  cs : Array[Char],
+  from : Int32,
+  to : Int32,
+) -> Result[Unit, String] {
+  let mut i = from
+  let kw_ws = i
+  i = skip_ws_cs(cs, i, to)
+  if i == kw_ws {
+    return Err("<!ATTLIST 关键字后必须有空白")
+  }
+  let (elem, after_elem) = match dtd_read_name(cs, i, to) {
+    Ok(v) => v
+    Err(_) => return Err("属性表声明缺少元素名")
+  }
+  i = after_elem
+  // 先在新声明里暂存，整条 ATTLIST 都合法后再并入 p.attdecls，避免语法错误
+  // 的声明留下半条默认属性。
+  let staged : Array[AttDecl] = []
+  let mut k = skip_ws_cs(cs, i, to)
+  let mut more = k < to
+  while more {
+    // AttDef ::= S Name S AttType S DefaultDecl：字段间必须有空白。
+    if k == i {
+      return Err("属性表声明的字段之间必须有空白")
+    }
+    i = k
+    let (name, after_name) = match dtd_read_name(cs, i, to) {
+      Ok(v) => v
+      Err(_) => return Err("属性表声明缺少合法的属性名")
+    }
+    i = after_name
+    let type_ws = i
+    k = skip_ws_cs(cs, i, to)
+    if k == type_ws {
+      return Err(
+        "属性名 '" + name + "' 之后必须有空白与属性类型",
+      )
+    }
+    let (ty, after_type) = match read_att_type(cs, k, to) {
+      Ok(v) => v
+      Err(e) => return Err(e)
+    }
+    let def_ws = after_type
+    k = skip_ws_cs(cs, after_type, to)
+    if k == def_ws {
+      return Err("属性类型之后必须有空白与默认值")
+    }
+    let (default, after_def) = match
+      read_att_default(cs, k, to, p.opts.lenient) {
+      Ok(v) => v
+      Err(e) => return Err(e)
+    }
+    staged.push(AttDecl::{ elem, name, ty, default, })
+    i = after_def
+    k = skip_ws_cs(cs, i, to)
+    more = k < to
+  }
+  for d in staged {
+    p.attdecls.push(d)
+  }
+  Ok(())
+}
+
+///|
+fn read_att_type(
+  cs : Array[Char],
+  from : Int32,
+  to : Int32,
+) -> Result[(AttType, Int32), String] {
+  let mut i = from
+  if i < to && cs[i] == '(' {
+    // EnumeratedType ::= Enumeration ::= '(' S? Nmtoken (S? '|' S? Nmtoken)* S? ')'
+    let next = match read_att_enum(cs, i, to, false) {
+      Ok(v) => v
+      Err(e) => return Err(e)
+    }
+    return Ok((ATokenized, next))
+  }
+  let (kw, after_kw) = match dtd_read_name(cs, i, to) {
+    Ok(v) => v
+    Err(_) =>
+      return Err("属性类型必须是合法的类型关键字或枚举")
+  }
+  if kw == "NOTATION" {
+    let ws = after_kw
+    i = skip_ws_cs(cs, after_kw, to)
+    if i == ws {
+      return Err("NOTATION 属性类型后必须有空白与 '('")
+    }
+    if i >= to || cs[i] != '(' {
+      return Err("NOTATION 属性类型必须给出 '(' 名称列表 ')'")
+    }
+    let next = match read_att_enum(cs, i, to, true) {
+      Ok(v) => v
+      Err(e) => return Err(e)
+    }
+    return Ok((ATokenized, next))
+  }
+  match kw {
+    "CDATA" => Ok((ACData, after_kw))
+    "ID" | "IDREF" | "IDREFS" => Ok((ATokenized, after_kw))
+    "ENTITY" | "ENTITIES" => Ok((ATokenized, after_kw))
+    "NMTOKEN" | "NMTOKENS" => Ok((ATokenized, after_kw))
+    _ => Err("未知的属性类型 '" + kw + "'")
+  }
+}
+
+///|
+/// 枚举列表：`is_notation=false` 时元素是 Nmtoken（NameChar+），
+/// `is_notation=true` 时是 Name（NotationType 产生式）。
+fn read_att_enum(
+  cs : Array[Char],
+  from : Int32,
+  to : Int32,
+  is_notation : Bool,
+) -> Result[Int32, String] {
+  let mut i = skip_ws_cs(cs, from + 1, to)
+  i = match read_att_enum_item(cs, i, to, is_notation) {
+    Ok(v) => v
+    Err(e) => return Err(e)
+  }
+  i = skip_ws_cs(cs, i, to)
+  let mut more = i < to && cs[i] == '|'
+  while more {
+    i = skip_ws_cs(cs, i + 1, to)
+    i = match read_att_enum_item(cs, i, to, is_notation) {
+      Ok(v) => v
+      Err(e) => return Err(e)
+    }
+    i = skip_ws_cs(cs, i, to)
+    more = i < to && cs[i] == '|'
+  }
+  if i >= to || cs[i] != ')' {
+    return Err("枚举属性类型缺少 ')'")
+  }
+  Ok(i + 1)
+}
+
+///|
+fn read_att_enum_item(
+  cs : Array[Char],
+  i : Int32,
+  to : Int32,
+  is_notation : Bool,
+) -> Result[Int32, String] {
+  if is_notation {
+    match dtd_read_name(cs, i, to) {
+      Ok(v) => Ok(v.1)
+      Err(_) => Err("NOTATION 名称列表缺少合法的 Name")
+    }
+  } else {
+    if i >= to || !is_name_char(cs[i]) {
+      return Err("枚举属性类型缺少合法的 Nmtoken")
+    }
+    let mut j = i + 1
+    while j < to && is_name_char(cs[j]) {
+      j = j + 1
+    }
+    Ok(j)
+  }
+}
+
+///|
+fn read_att_default(
+  cs : Array[Char],
+  from : Int32,
+  to : Int32,
+  lenient : Bool,
+) -> Result[(String?, Int32), String] {
+  let mut i = from
+  if i >= to {
+    return Err("属性声明缺少默认值")
+  }
+  if cs[i] == '#' {
+    let start = i
+    // '#' 不是 Name 字符：先吃掉它再读关键字，否则 #REQUIRED 读成空串。
+    i = i + 1
+    while i < to && is_name_char(cs[i]) {
+      i = i + 1
+    }
+    let kw = "#" + @util.from_chars(@util.slice_chars(cs, start + 1, i))
+    if kw == "#REQUIRED" || kw == "#IMPLIED" {
+      return Ok((None, i))
+    }
+    if kw != "#FIXED" {
+      return Err("未知的默认值关键字 '" + kw + "'")
+    }
+    let ws = i
+    i = skip_ws_cs(cs, i, to)
+    if i == ws {
+      return Err("#FIXED 之后必须有空白与默认值")
+    }
+  }
+  if i >= to || (cs[i] != '"' && cs[i] != '\'') {
+    return Err("默认值必须用引号包裹")
+  }
+  let q = cs[i]
+  let (raw, next) = match read_entity_value(cs, i + 1, q, to) {
+    Ok(v) => v
+    Err(e) => return Err(e)
+  }
+  if !lenient {
+    match validate_att_value(raw) {
+      Ok(_) => ()
+      Err(e) => return Err(e)
+    }
+  }
+  Ok((Some(raw), next))
 }
 
 ///|
@@ -1115,14 +1736,38 @@ fn scan_subset(
             "> 声明内不得出现参数实体引用（XML 1.0 §2.8 WFC: PEs in Internal Subset）",
           )
         }
-        if kw == "ATTLIST" && !after_unread_pe {
-          // 属性表只服务默认值与类型归一化，读不懂就算了：lenient 忽略，
-          // strict 也不因为它报错（它不是良构性的一部分）。
+        // 内部 DTD 子集的语法由 XML 1.0 §2.8 的 markupdecl 产生式约束：
+        // elementdecl（内容模型）、AttlistDecl（属性类型与默认值声明）、
+        // NotationDecl（外部/公共标识符）都要做完整语法核验。strict 把不合
+        // 文法的声明判为非良构；lenient 只跳过无法应用的 ELEMENT / NOTATION，
+        // 并尽量解析 ATTLIST 以便默认属性继续生效。
+        if !p.opts.lenient {
+          match kw {
+            "ELEMENT" =>
+              match validate_element_decl(cs, i, decl_end) {
+                Ok(_) => ()
+                Err(e) => return Err(where_ + e)
+              }
+            "NOTATION" =>
+              match validate_notation_decl(cs, i, decl_end) {
+                Ok(_) => ()
+                Err(e) => return Err(where_ + e)
+              }
+            "ATTLIST" =>
+              if !after_unread_pe {
+                match parse_attlist(p, cs, i + 9, decl_end) {
+                  Ok(_) => ()
+                  Err(e) => return Err(where_ + e)
+                }
+              }
+            _ => ()
+          }
+        } else if kw == "ATTLIST" && !after_unread_pe {
+          // lenient 下属性表解析失败就放弃整条声明（staging 在 parse_attlist
+          // 内部完成，不会留下半条声明）。
           match parse_attlist(p, cs, i + 9, decl_end) {
             Ok(_) => ()
-            // X11：既然读取 ATTLIST 并会把默认值放进 DOM，strict 就必须
-            // 上报 AttValue 的词法错误；lenient 才作为脏输入跳过。
-            Err(e) => if p.opts.lenient { () } else { return Err(where_ + e) }
+            Err(_) => ()
           }
         }
         i = decl_end + 1
@@ -1366,162 +2011,6 @@ fn find_param_entity(p : XP, name : String) -> String? {
     }
   }
   None
-}
-
-///|
-/// `<!ATTLIST elem attr TYPE default …>`：登记每条属性的类型与默认值。
-/// 解析失败由调用方忽略——非验证处理器不要求读属性表，读了只是让默认属性
-/// 和 NMTOKENS 归一化符合 §3.3.3。
-fn parse_attlist(
-  p : XP,
-  cs : Array[Char],
-  from : Int32,
-  to : Int32,
-) -> Result[Unit, String] {
-  let mut i = skip_ws_cs(cs, from, to)
-  if i >= to || !is_name_start_char(cs[i]) {
-    return Err("属性表声明缺少元素名")
-  }
-  let elem_start = i
-  while i < to && is_name_char(cs[i]) {
-    i = i + 1
-  }
-  let elem = @util.from_chars(@util.slice_chars(cs, elem_start, i))
-  if elem.length() == 0 {
-    return Err("属性表声明缺少元素名")
-  }
-  while i < to {
-    // AttDef ::= S Name S AttType S DefaultDecl：字段之间必须有空白，
-    // 名称首字符必须是 NameStartChar（XML-06）。
-    let ws_from = i
-    i = skip_ws_cs(cs, i, to)
-    if i >= to {
-      break
-    }
-    if i == ws_from {
-      return Err("属性表声明的字段之间必须有空白")
-    }
-    if !is_name_start_char(cs[i]) {
-      return Err("属性表声明缺少属性名")
-    }
-    let name_start = i
-    while i < to && is_name_char(cs[i]) {
-      i = i + 1
-    }
-    let name = @util.from_chars(@util.slice_chars(cs, name_start, i))
-    if name.length() == 0 {
-      return Err("属性表声明缺少属性名")
-    }
-    let ty_ws_from = i
-    let ty_from = skip_ws_cs(cs, i, to)
-    if ty_from == ty_ws_from {
-      return Err(
-        "属性名 '" + name + "' 之后必须有空白与属性类型",
-      )
-    }
-    let (ty, next) = match read_att_type(cs, ty_from, to) {
-      Ok(v) => v
-      Err(e) => return Err(e)
-    }
-    let def_ws_from = next
-    let def_from = skip_ws_cs(cs, next, to)
-    if def_from == def_ws_from {
-      return Err("属性类型之后必须有空白与默认值")
-    }
-    let (default, after) = match
-      read_att_default(cs, def_from, to, p.opts.lenient) {
-      Ok(v) => v
-      Err(e) => return Err(e)
-    }
-    i = after
-    p.attdecls.push(AttDecl::{ elem, name, ty, default, })
-  }
-  Ok(())
-}
-
-///|
-fn read_att_type(
-  cs : Array[Char],
-  from : Int32,
-  to : Int32,
-) -> Result[(AttType, Int32), String] {
-  let mut i = from
-  if i < to && cs[i] == '(' {
-    // 枚举值：枚举类型同样按 token 归一化。
-    while i < to && cs[i] != ')' {
-      i = i + 1
-    }
-    if i >= to {
-      return Err("枚举类型缺少 ')'")
-    }
-    return Ok((ATokenized, i + 1))
-  }
-  let start = i
-  while i < to && is_name_char(cs[i]) {
-    i = i + 1
-  }
-  let kw = @util.from_chars(@util.slice_chars(cs, start, i))
-  if kw == "NOTATION" {
-    let mut k = skip_ws_cs(cs, i, to)
-    while k < to && cs[k] != ')' {
-      k = k + 1
-    }
-    if k >= to {
-      return Err("NOTATION 类型缺少 ')'")
-    }
-    return Ok((ATokenized, k + 1))
-  }
-  match kw {
-    "CDATA" => Ok((ACData, i))
-    "ID" | "IDREF" | "IDREFS" => Ok((ATokenized, i))
-    "ENTITY" | "ENTITIES" => Ok((ATokenized, i))
-    "NMTOKEN" | "NMTOKENS" => Ok((ATokenized, i))
-    _ => Err("未知的属性类型 '" + kw + "'")
-  }
-}
-
-///|
-fn read_att_default(
-  cs : Array[Char],
-  from : Int32,
-  to : Int32,
-  lenient : Bool,
-) -> Result[(String?, Int32), String] {
-  let mut i = from
-  if i >= to {
-    return Err("属性声明缺少默认值")
-  }
-  if cs[i] == '#' {
-    let start = i
-    // '#' 不是 Name 字符：先吃掉它再读关键字，否则 #REQUIRED 读成空串。
-    i = i + 1
-    while i < to && is_name_char(cs[i]) {
-      i = i + 1
-    }
-    let kw = "#" + @util.from_chars(@util.slice_chars(cs, start + 1, i))
-    if kw == "#REQUIRED" || kw == "#IMPLIED" {
-      return Ok((None, i))
-    }
-    if kw != "#FIXED" {
-      return Err("未知的默认值关键字 '" + kw + "'")
-    }
-    i = skip_ws_cs(cs, i, to)
-  }
-  if i >= to || (cs[i] != '"' && cs[i] != '\'') {
-    return Err("默认值必须用引号包裹")
-  }
-  let q = cs[i]
-  let (raw, next) = match read_entity_value(cs, i + 1, q, to) {
-    Ok(v) => v
-    Err(e) => return Err(e)
-  }
-  if !lenient {
-    match validate_att_value(raw) {
-      Ok(_) => ()
-      Err(e) => return Err(e)
-    }
-  }
-  Ok((Some(raw), next))
 }
 
 ///|
@@ -2552,12 +3041,33 @@ fn validate_att_value(raw : String) -> Result[Unit, String] {
           Ok(_) => ()
           Err(e) => return Err(e)
         }
+      } else if !is_valid_xml_name(name) {
+        return Err(
+          "AttValue 里的实体引用不是合法 Name：'&" + name + ";'",
+        )
       }
       i = j
     }
     i = i + 1
   }
   Ok(())
+}
+
+///|
+/// Name ::= NameStartChar (NameChar)*，非空（XML 1.0 §2.3）。
+fn is_valid_xml_name(name : String) -> Bool {
+  let cs = @util.to_chars(name)
+  if cs.length() == 0 || !is_name_start_char(cs[0]) {
+    return false
+  }
+  let mut i = 1
+  while i < cs.length() {
+    if !is_name_char(cs[i]) {
+      return false
+    }
+    i = i + 1
+  }
+  true
 }
 
 ///|
@@ -2583,6 +3093,8 @@ fn validate_replacement_refs(raw : String) -> Result[Unit, String] {
           Ok(_) => ()
           Err(e) => return Err(e)
         }
+      } else if !is_valid_xml_name(name) {
+        return Err("实体值里的引用不是合法 Name：'&" + name + ";'")
       }
       i = j
     } else if cs[i] == '%' {

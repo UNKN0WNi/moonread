@@ -39,7 +39,7 @@
 | **内部子集里的条件段** `<![INCLUDE[…]]>` | ❌ 两种模式都返回 `Err` | `intSubset` 产生式不含 `conditionalSect`；条件段只属于外部子集 / 外部参数实体 |
 | `DOCTYPE` 外部标识符（`PUBLIC`/`SYSTEM` 的 DTD 引用） | ✅ 允许出现在前言；不加载外部 DTD | 规范条款明确 MAY |
 | **外部实体声明**（一般或参数）`<!ENTITY x SYSTEM "…">` / `PUBLIC "…" "…"`、`<!ENTITY % x SYSTEM "…">` | ❌ 拒绝并给清晰错误 | 规范 MUST NOT（XXE 防线） |
-| **其余 XML 1.0 良构检查（strict）** | `]]>` 字符数据、注释内 `--`、重复或位于根元素之后的 `DOCTYPE`、重复属性、`&#x0;`、**Name 首字符（数字 / `-` / `.` 不能开头）**、**`<` 与 `</` 之后不得有空白**、**属性之间必须有空白**、**XML Char 产生式外的控制字符**、**越界数字引用**（累积时即拦截，不在 Int32 里回绕）均返回 `Err`；`U+FEFF` 签名按编码标记跳过；输入先按 §2.11 做行尾归一（CRLF / CR → LF） | XML 1.0 §2.4、§2.5、§2.8 prolog、§2.3 Name、§3.1 STag/ETag、§2.2 Char、§4.1、§2.11、§4.3.3 |
+| **其余 XML 1.0 良构检查（strict）** | `]]>` 字符数据、注释内 `--`、重复或位于根元素之后的 `DOCTYPE`、重复属性、`&#x0;`、**Name 首字符（数字 / `-` / `.` 不能开头）**、**`<` 与 `</` 之后不得有空白**、**属性之间必须有空白**、**XML Char 产生式外的控制字符**、**越界数字引用**（累积时即拦截，不在 Int32 里回绕）、**内部 DTD 子集标记声明文法**（`ELEMENT` 内容模型、`ATTLIST` 属性类型与默认值、`NOTATION` 标识符、`PUBLIC` 的 `PubidChar`）均返回 `Err`；`U+FEFF` 签名按编码标记跳过；输入先按 §2.11 做行尾归一（CRLF / CR → LF） | XML 1.0 §2.4、§2.5、§2.8 prolog、§2.3 Name、§3.1 STag/ETag、§2.2 Char、§4.1、§2.11、§4.3.3、§3.2–§3.4 |
 | **命名空间良构性（strict）** | ✅ 未绑定前缀、重绑 `xml` 前缀、`xmlns:p=""` 取消绑定、同一 `{URI}local` 展开名重复属性均返回 `Err`；lenient 保留给真实脏语料（按 local name 兼容匹配） | XML Namespaces 1.0 §3、§6.3 |
 | **命名空间识别** | ✅ 按 `{URI}local name`：前缀从作用域 `xmlns` 绑定解析（前缀大小写原样保留）；DC 词汇、OPF 容器/`item`/`itemref`/`meta`/`guide` 与 `epub:type` 都按 URI 守卫；URI 为空的历史语料按 local name 兼容；URI 非空且不匹配标准词汇时判为外来入口并忽略且告警 | XML Namespaces 1.0 + EPUB 3.3 §1.6 / §3.9 |
 
@@ -58,9 +58,9 @@ moonread 的 XML 解析器是 XML 1.0 §5.1 意义上的**非验证处理器**�
 | **参数实体**（声明与其中的标记声明） | **不要求读取**（§2.9：*non-validating processors are not required to read them*）；§5.1 只规定「没包含就不能处理其后的声明」 | 读入声明；声明之间的 `%d;` 按 §4.4.8 包含进来继续扫描（超集行为，与 Expat 一致）；引用未声明参数实体时才按 §5.1 停用其后的声明 |
 | 外部子集、外部参数实体 | 不要求读取 | 从不加载；DOCTYPE 的外部标识符只被识别，不被解析 |
 | 外部子集里声明的实体（如 XHTML DTD 的 `&nbsp;` 一类命名实体） | 不读取外部子集时无法展开，不构成良构错误 | strict 返回 `Err`（不冒充展开）；lenient 按字面保留，`&nbsp;` 兜底为 U+00A0 |
-| 属性默认值、元素内容模型、记法校验 | 仅验证处理器有义务 | 读入 `<!ATTLIST>` 的属性类型与默认值并**应用**（补默认属性、按 §3.3.3 归一化）；`<!ELEMENT>` / `<!NOTATION>` 只做良构检查后跳过 |
+| 属性默认值、元素内容模型、记法校验 | 仅验证处理器有义务**验证**（内容是否匹配模型、ID 唯一等 VC） | 读入 `<!ATTLIST>` 的属性类型与默认值并**应用**（补默认属性、按 §3.3.3 归一化）；`<!ELEMENT>` / `<!NOTATION>` 先按 XML 1.0 产生式核验文法（良构性），再跳过语义应用 |
 | 未读取的参数实体引用**之后**的声明 | §5.1：不包含某个参数实体引用的处理器，MUST NOT 处理该引用之后的声明（参数实体的替换文本里可能有更早、因而优先绑定的声明） | 其后的实体声明不进入实体表；外部实体声明仍拒绝 |
-| 标记声明的内部文法（内容模型、默认值类型等） | 良构性检查的一部分，但完整 DTD 文法解析超出阅读内核范围 | **已知限制**：只检查声明是否闭合、其中的参数实体引用与条件段，不校验内容模型等内部语法 |
+| 标记声明的内部文法（内容模型、默认值类型等） | **良构性检查的一部分**（XML 1.0 §2.8 `markupdecl` 产生式，不是可选的验证约束） | ✅ strict 逐声明核验：`elementdecl` 的 `EMPTY`/`ANY`/`Mixed`/`children`（含分隔符一致、出现次数、`)*` 结尾），`AttlistDecl` 的 `AttType`（`NOTATION` 名称列表与 `Nmtoken` 枚举）、`DefaultDecl`（`#FIXED` 后必须有空白）与 `AttValue`，`NotationDecl` 的 `SYSTEM`/`PUBLIC` 标识符及 `PubidChar` 字符集；不合文法返回 `Err`。lenient 对不合文法的 `ELEMENT`/`NOTATION` 跳过、对 `ATTLIST` 整条放弃（不留下半条默认属性）。仍不做验证约束检查（元素实际内容是否匹配模型、记法是否已声明等） |
 | 未声明前缀的命名空间（如没写 `xmlns:dc` 的 `<dc:title>`） | XML Namespaces 1.0 的前缀约束 | 两种模式都按 local name 兼容——这是为 EPUB 2 历史语料保留的**有意偏离**，URI 记为空串；声明了 URI 的前缀一律按 URI 判定 |
 
 由此，「合法文档语义不丢失」的承诺范围是：**非验证处理器按规范应当处理的部分**（文档实体、内部子集、内部一般实体），其语义在内核结果中不丢失；规范不要求非验证处理器处理的部分，内核明确声明不处理，而不是用近似实现冒充。
@@ -358,7 +358,7 @@ E6（违反 EPUB MUST NOT）：`<!ENTITY % ext SYSTEM "http://evil/x.dtd">` → 
 
 **非验证处理边界**
 
-见 §1.2 的对照表。要点：内核检查文档实体（含整个内部子集）的良构性，处理正文引用的内部一般实体，并在 DeclSep 位置**包含**已声明的参数实体（这是 §2.9「不要求读取」允许的超集行为，与 Expat 一致，也让 `%defs;` 里声明的实体在正文可用）；不读外部子集、不做元素内容模型验证。合法文档不丢失语义的承诺范围，就是规范要求非验证处理器处理的这部分，加上「读了就按规范用上」的属性表默认值与类型归一化。
+见 §1.2 的对照表。要点：内核检查文档实体（含整个内部子集）的良构性（包括 `ELEMENT`/`ATTLIST`/`NOTATION`/`ENTITY` 标记声明的内部文法），处理正文引用的内部一般实体，并在 DeclSep 位置**包含**已声明的参数实体（这是 §2.9「不要求读取」允许的超集行为，与 Expat 一致，也让 `%defs;` 里声明的实体在正文可用）；不读外部子集，也不做元素实际内容是否匹配模型的**验证**。合法文档不丢失语义的承诺范围，就是规范要求非验证处理器处理的这部分，加上「读了就按规范用上」的属性表默认值与类型归一化。
 
 **同一轮补齐的其余良构检查**
 
@@ -376,8 +376,9 @@ E6（违反 EPUB MUST NOT）：`<!ENTITY % ext SYSTEM "http://evil/x.dtd">` → 
 | `<?xml version="1.0"?>` 出现在根元素之后、前言中段或元素内容内（含 `<?xMl` 等大小写变体） | 当作普通 PI 接受 | `Err`（PITarget `xml` 为保留名，XMLDecl 只能是文档第一个构成） | `根元素之后或内容内的 XML 声明被拒绝` |
 | 标记声明在内部子集结束前没有闭合，如 `<!ELEMENT a (]` | 静默接受 | `Err`（两种模式） | `内部子集未闭合的标记声明 strict 报错` |
 | 未读取的 `%d;` 之后再出现实体声明 | 照常进入实体表 | 不处理（§5.1） | `声明之间的参数实体引用合法且不展开，其后的声明不处理` |
+| 标记声明内部语法不合文法（如 `<!ELEMENT x (a|b,c)>`、`<!NOTATION n SYSTEM>`、`<!ATTLIST x a (a||b) "a">`） | 只检查闭合、PE 引用与条件段，`ELEMENT`/`NOTATION` 整体跳过 | strict 按 XML 1.0 §2.8 `markupdecl` 产生式逐条核验并返回 `Err`；lenient 跳过整条恢复 | `DTD 内部子集：合法标记声明通过 strict 语法核验`、`DTD 内部子集：ELEMENT / NOTATION / ATTLIST 非法语法 strict 报错`、`DTD 内部子集：非法标记声明 lenient 跳过恢复` |
 
-实现位置：`src/xml/xml.mbt` 的 `parse_internal_subset` / `has_param_ref` / `has_param_ref_text` / `decl_end_index` / `skip_prolog` / `pi_target` / `skip_comment` / `read_entity_value`；EPUB 层：`src/epub/open.mbt` 的 `open`（strict 失败后 lenient 重试并记录告警）。
+实现位置：`src/xml/xml.mbt` 的 `parse_internal_subset` / `has_param_ref` / `has_param_ref_text` / `decl_end_index` / `parse_attlist` / `validate_element_decl` / `validate_notation_decl` / `validate_doctype_head` / `validate_pubid_literal` / `skip_prolog` / `pi_target` / `skip_comment` / `read_entity_value`；EPUB 层：`src/epub/open.mbt` 的 `open`（strict 失败后 lenient 重试并记录告警）。
 
 ## 2.11 测试语料的合法性边界（2026-11-30）
 

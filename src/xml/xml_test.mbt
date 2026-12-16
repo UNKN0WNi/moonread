@@ -1859,3 +1859,110 @@ test "P1 parse_fragment 剥离前置 XML 声明" {
       )
   }
 }
+
+///|
+/// XML 1.0 §3.2 内部 DTD 子集语法：ELEMENT 内容模型（EMPTY / ANY / Mixed /
+/// children）、NOTATION 外部标识符与 ATTLIST 完整属性类型都按产生式接受。
+test "DTD 内部子集：合法标记声明通过 strict 语法核验" {
+  let src = "<!DOCTYPE doc [" +
+    "<!ELEMENT doc (#PCDATA|p|em)*>" +
+    "<!ELEMENT p (em|span)+>" +
+    "<!ELEMENT span EMPTY>" +
+    "<!ELEMENT any ANY>" +
+    "<!ELEMENT mix (#PCDATA)>" +
+    "<!ELEMENT mix2 (#PCDATA)*>" +
+    "<!ELEMENT seq (a,b?,c*,(d|e)+)>" +
+    "<!ATTLIST doc id ID #IMPLIED class CDATA \"x\" " +
+    "lang NOTATION (zh|en) #IMPLIED mode (a|b) \"a\" " +
+    "fixed CDATA #FIXED \"v\" req CDATA #REQUIRED empty CDATA #IMPLIED>" +
+    "<!NOTATION gif SYSTEM \"image/gif\">" +
+    "<!NOTATION jpg PUBLIC \"-//X//Y//EN\">" +
+    "<!NOTATION png PUBLIC \"-//X//Y//EN\" \"image/png\">" +
+    "]><doc/>"
+  assert_true(doc_ok(src), msg=doc_err_text(src))
+}
+
+///|
+/// 不合 XML 1.0 标记声明产生式的内部子集：strict 必须判非良构。
+test "DTD 内部子集：ELEMENT / NOTATION / ATTLIST 非法语法 strict 报错" {
+  let bad : Array[String] = [
+    "<!DOCTYPE x [<!ELEMENT x>]><x/>", "<!DOCTYPE x [<!ELEMENT x EMPTYX>]><x/>",
+    "<!DOCTYPE x [<!ELEMENT x (#PCDATA|a)>]><x/>", "<!DOCTYPE x [<!ELEMENT x (a|b,c)>]><x/>",
+    "<!DOCTYPE x [<!ELEMENT x (a b)>]><x/>", "<!DOCTYPE x [<!ELEMENT x ()>]><x/>",
+    "<!DOCTYPE x [<!ELEMENT x (a|)>]><x/>", "<!DOCTYPE x [<!ELEMENT x (#PCDATA|)>]><x/>",
+    "<!DOCTYPE x [<!ELEMENT x (a)**>]><x/>", "<!DOCTYPE x [<!ELEMENT x (a,b>]><x/>",
+    "<!DOCTYPE x [<!NOTATION gif>]><x/>", "<!DOCTYPE x [<!NOTATION gif SYSTEM>]><x/>",
+    "<!DOCTYPE x [<!NOTATION gif SYSTEM \"image/gif\" extra>]><x/>", "<!DOCTYPE x [<!NOTATION gif PUBLIC \"bad[pubid]\" \"image/gif\">]><x/>",
+    "<!DOCTYPE x [<!NOTATION gif PUBLIC \"id\"\"sys\">]><x/>", "<!DOCTYPE x [<!NOTATION gif SYSTEM\"image/gif\">]><x/>",
+    "<!DOCTYPE x [<!ATTLIST x a NOTATION gif #IMPLIED>]><x/>", "<!DOCTYPE x [<!ATTLIST x a NOTATION (a|) #IMPLIED>]><x/>",
+    "<!DOCTYPE x [<!ATTLIST x a (a||b) \"a\">]><x/>", "<!DOCTYPE x [<!ATTLIST x a CDATA #FIXED\"v\">]><x/>",
+    "<!DOCTYPE x [<!ATTLIST x a CDATA #BOGUS>]><x/>", "<!DOCTYPE x [<!ATTLIST x a FOO #IMPLIED>]><x/>",
+    "<!DOCTYPE x [<!ATTLIST x a CDATA \"v\"b CDATA #IMPLIED>]><x/>", "<!DOCTYPE x [<!ATTLIST x a CDATA>]><x/>",
+    "<!DOCTYPE x PUBLIC \"bad[pubid]\" \"sys\"><x/>", "<!DOCTYPE x SYSTEM \"sys\" junk><x/>",
+    "<!DOCTYPE x PUBLIC \"id\"><x/>",
+  ]
+  for src in bad {
+    let e = doc_err_text(src)
+    assert_true(
+      e.length() > 0,
+      msg="非法标记声明不应通过 strict：" + src,
+    )
+  }
+  // 诊断要指出具体声明类别，而不是笼统的「格式错误」。
+  assert_true(
+    doc_err_text("<!DOCTYPE x [<!ELEMENT x (a|b,c)>]><x/>").contains(
+      "内容模型",
+    ),
+    msg="ELEMENT 诊断",
+  )
+  assert_true(
+    doc_err_text("<!DOCTYPE x [<!NOTATION gif SYSTEM>]><x/>").contains(
+      "NOTATION",
+    ),
+    msg="NOTATION 诊断",
+  )
+  assert_true(
+    doc_err_text("<!DOCTYPE x [<!ATTLIST x a (a||b) \"a\">]><x/>").contains(
+      "枚举属性类型",
+    ),
+    msg="ATTLIST 诊断",
+  )
+}
+
+///|
+/// lenient 对不合文法的 ELEMENT / NOTATION / ATTLIST 仍按脏输入恢复：
+/// 声明本身跳过，不阻断阅读，也不把语法错误声明里的半截 ATTLIST 默认属性
+/// 带进 DOM。
+test "DTD 内部子集：非法标记声明 lenient 跳过恢复" {
+  let src = "<!DOCTYPE x [" +
+    "<!ELEMENT x (a|b,c)>" +
+    "<!NOTATION bad SYSTEM>" +
+    "<!ATTLIST x good CDATA \"v\" bad FOO #IMPLIED>" +
+    "]><x/>"
+  assert_true(
+    doc_err_text(src).length() > 0,
+    msg="strict 应拒绝非法声明",
+  )
+  assert_true(
+    doc_ok_lenient(src),
+    msg="lenient 应恢复：" + doc_err_text_lenient(src),
+  )
+  match @xml.parse_document_with(src, @xml.lenient_options()) {
+    Err(e) => assert_true(false, msg=e)
+    Ok(el) =>
+      assert_true(
+        el.attrs.length() == 0,
+        msg="语法错误的 ATTLIST 不应留下半条默认属性",
+      )
+  }
+  // 合法 ATTLIST 在 lenient 下仍要生效。
+  let good = "<!DOCTYPE x [<!ATTLIST x a CDATA \"v\">]><x/>"
+  match @xml.parse_document_with(good, @xml.lenient_options()) {
+    Err(e) => assert_true(false, msg=e)
+    Ok(el) =>
+      assert_true(
+        el.attrs.length() == 1 && el.attrs[0].1 == "v",
+        msg="合法 ATTLIST 默认属性应保留",
+      )
+  }
+}
