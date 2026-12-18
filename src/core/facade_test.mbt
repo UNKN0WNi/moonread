@@ -125,3 +125,75 @@ test "P0 门面：progress JSON 往返" {
     }
   }
 }
+
+///|
+/// SEC：门面 html 字段是已清洗静态 HTML（XSS 回归）。
+test "SEC 门面：html 字段清洗 script/事件/javascript/SVG 主动元素" {
+  let a = @container.archive("evil.epub", [
+    ("mimetype", "application/epub+zip"),
+    (
+      "META-INF/container.xml", "<?xml version=\"1.0\"?><container version=\"1.0\" xmlns=\"urn:oasis:names:tc:opendocument:xmlns:container\"><rootfiles><rootfile full-path=\"OEBPS/content.opf\" media-type=\"application/oebps-package+xml\"/></rootfiles></container>",
+    ),
+    (
+      "OEBPS/content.opf", "<?xml version=\"1.0\"?><package xmlns=\"http://www.idpf.org/2007/opf\" version=\"3.0\" unique-identifier=\"uid\"><metadata xmlns:dc=\"http://purl.org/dc/elements/1.1/\"><dc:identifier id=\"uid\">urn:uuid:evil</dc:identifier><dc:title>Evil</dc:title><dc:language>en</dc:language><meta property=\"dcterms:modified\">2026-01-01T00:00:00Z</meta></metadata><manifest><item id=\"nav\" href=\"nav.xhtml\" media-type=\"application/xhtml+xml\" properties=\"nav\"/><item id=\"ch1\" href=\"ch1.xhtml\" media-type=\"application/xhtml+xml\"/></manifest><spine><itemref idref=\"ch1\"/></spine></package>",
+    ),
+    (
+      "OEBPS/nav.xhtml", "<?xml version=\"1.0\"?><html xmlns=\"http://www.w3.org/1999/xhtml\" xmlns:epub=\"http://www.idpf.org/2007/ops\"><body><nav epub:type=\"toc\"><ol><li><a href=\"ch1.xhtml\">Ch</a></li></ol></nav></body></html>",
+    ),
+    (
+      "OEBPS/ch1.xhtml", "<?xml version=\"1.0\"?><html xmlns=\"http://www.w3.org/1999/xhtml\"><body><p onclick=\"alert(1)\" style=\"color:red\">安全正文<a name=\"legacy-anchor\"></a><a href=\"javascript:alert(1)\">link</a><img src=\"javascript:alert(1)\" onerror=\"alert(2)\" alt=\"pic\"/></p><script>alert(3)</script><style>body{display:none}</style><svg onload=\"alert(4)\"><script>alert(5)</script><foreignObject><p>x</p></foreignObject><image href=\"javascript:alert(6)\"/></svg></body></html>",
+    ),
+  ])
+  let b = match
+    @core.open_book(a, @config.default_config(), empty_rules(), @render.Null) {
+    Ok(b) => b
+    Err(_) => panic()
+  }
+  let cp = match @core.render_chapter(b, 0) {
+    Ok(c) => c
+    Err(_) => panic()
+  }
+  let text = @core.chapter_pages_to_json(cp)
+  let html = match @jsonio.parse(text) {
+    Ok(v) =>
+      match @jsonio.obj_get(v, "html") {
+        Some(@jsonio.JStr(h)) => h
+        _ => panic()
+      }
+    Err(_) => panic()
+  }
+  for
+    bad in [
+      "<script", "javascript:", "alert(", "onclick", "onerror", "onload", "<foreignobject",
+      "<foreignObject", "<style", "display:none", "onload",
+    ] {
+    assert_true(
+      !@util.contains(html, bad),
+      msg="不得含 " + bad + "：" + html,
+    )
+  }
+  assert_true(html.contains("安全正文"), msg="正常正文保留：" + html)
+  assert_true(
+    html.contains("href=\"#\""),
+    msg="危险 href 降级为 #：" + html,
+  )
+  let anchors = match @jsonio.parse(text) {
+    Ok(v) =>
+      match @jsonio.obj_get(v, "anchors") {
+        Some(@jsonio.JArr(xs)) => xs
+        _ => []
+      }
+    Err(_) => []
+  }
+  let mut found_legacy = false
+  for an in anchors {
+    if an is @jsonio.JObj(kvs) {
+      for kv in kvs {
+        if kv.0 == "id" && kv.1 is @jsonio.JStr(s) && s == "legacy-anchor" {
+          found_legacy = true
+        }
+      }
+    }
+  }
+  assert_true(found_legacy, msg="a@name 锚点也进入 anchors")
+}

@@ -740,8 +740,8 @@ fn render_at(
     ..@render.default_render_options(),
     writing_mode: b.config.page.writing_mode,
     viewport_height: @paginate.content_height(policy),
-    kinsoku: b.config.page.writing_mode == "vertical-rl",
-    punctuation_squeeze: b.config.page.writing_mode == "vertical-rl",
+    kinsoku: b.config.typography.cjk_kinsoku,
+    punctuation_squeeze: b.config.typography.punctuation_squeeze,
     css: css_sheets,
   }
   let req = @render.RenderRequest::{

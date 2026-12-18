@@ -205,42 +205,230 @@ fn block_kind_name(k : @paginate.BlockKind) -> String {
 }
 
 ///|
+/// 预计算的「块 -> 各页片段高度」索引：锚点/搜索命中定位时避免每次都
+/// 全量遍历 pages/fragments（O(1) 建表 + 按块小列表查页）。
+priv struct BlockPageIndex {
+  pages : Map[String, Array[(Int32, Double)]]
+  chars : Map[String, Int32]
+}
+
+///|
+fn build_block_page_index(cp : ChapterPages) -> BlockPageIndex {
+  let pages : Map[String, Array[(Int32, Double)]] = Map([])
+  let chars : Map[String, Int32] = Map([])
+  for b in cp.blocks {
+    chars.set(b.id, @util.utf8_len(b.text))
+  }
+  let mut pi = 0
+  while pi < cp.paginated.pages.length() {
+    for f in cp.paginated.pages[pi].fragments {
+      match pages.get(f.block_id) {
+        Some(list) => list.push((pi, f.height))
+        None => pages.set(f.block_id, [(pi, f.height)])
+      }
+    }
+    pi = pi + 1
+  }
+  BlockPageIndex::{ pages, chars, }
+}
+
+///|
+fn page_of_block_at_indexed(
+  idx : BlockPageIndex,
+  block_id : String,
+  offset : Int32,
+) -> Int32 {
+  match idx.pages.get(block_id) {
+    None => -1
+    Some(list) =>
+      if list.length() == 0 {
+        -1
+      } else {
+        let mut total_height = 0.0
+        for kv in list {
+          total_height = total_height + kv.1
+        }
+        if total_height <= 0.0 {
+          return list[0].0
+        }
+        let total_chars = match idx.chars.get(block_id) {
+          Some(n) => n
+          None => 0
+        }
+        if total_chars <= 0 {
+          return list[0].0
+        }
+        // 页首偏移恰好落在上一页片段末端时不能算在上一页；段末收敛到末页。
+        let want = if offset >= total_chars {
+          total_height - 0.000001
+        } else {
+          offset.to_double() / total_chars.to_double() * total_height
+        }
+        let mut acc = 0.0
+        for kv in list {
+          acc = acc + kv.1
+          if want < acc {
+            return kv.0
+          }
+        }
+        list[list.length() - 1].0
+      }
+  }
+}
+
+///|
+fn anchor_offset_in_block_map(
+  path_map : Map[String, @xml.Element],
+  block_path : String,
+  target : String,
+) -> Int32 {
+  match path_map.get(block_path) {
+    Some(el) => {
+      let (prefix, _) = prefix_before(el, target, block_path)
+      @util.utf8_len(@util.collapse_ws(prefix))
+    }
+    None => 0
+  }
+}
+
+///|
+priv struct BlockCoverMap {
+  exact : Map[String, String]
+  prefix : Map[String, String]
+}
+
+///|
+fn build_block_cover_map(cp : ChapterPages) -> BlockCoverMap {
+  let exact : Map[String, String] = Map([])
+  let prefix : Map[String, String] = Map([])
+  for b in cp.blocks {
+    exact.set(b.id, b.id)
+    let cs = @util.to_chars(b.id)
+    let mut i = 0
+    while i < cs.length() {
+      let mut j = i
+      while j < cs.length() && cs[j] != '/' {
+        j = j + 1
+      }
+      let key = @util.slice_string(b.id, 0, j)
+      if prefix.get(key) is None {
+        prefix.set(key, b.id)
+      }
+      i = j + 1
+    }
+  }
+  BlockCoverMap::{ exact, prefix, }
+}
+
+///|
+fn block_for_path_map(m : BlockCoverMap, target : String) -> String {
+  // 目标本身是块（或块在目标容器内部）
+  match m.prefix.get(target) {
+    Some(id) => return id
+    None => ()
+  }
+  // 目标是某块内部的后代（如 p[0] 内的 span 锚点）：向上找块祖先
+  let cs = @util.to_chars(target)
+  let mut end = cs.length()
+  while end > 0 {
+    let mut slash = end - 1
+    while slash >= 0 && cs[slash] != '/' {
+      slash = slash - 1
+    }
+    if slash < 0 {
+      break
+    }
+    end = slash
+    let key = @util.slice_string(target, 0, end)
+    match m.exact.get(key) {
+      Some(id) => return id
+      None => ()
+    }
+  }
+  ""
+}
+
+///|
+fn page_of_target_indexed(
+  cp : ChapterPages,
+  all : Array[(String, @xml.Element)],
+  path_map : Map[String, @xml.Element],
+  covers : BlockCoverMap,
+  index : BlockPageIndex,
+  target : String,
+) -> Int32 {
+  let mut block_id = block_for_path_map(covers, target)
+  if block_id.length() == 0 {
+    block_id = block_after_path(cp, all, target)
+  }
+  if block_id.length() == 0 {
+    return -1
+  }
+  let off = anchor_offset_in_block_map(path_map, block_id, target)
+  page_of_block_at_indexed(index, block_id, off)
+}
+
+///|
 /// 章内锚点（元素的 `id` / `a@name`）-> 页码（章内 0 起；-1 表示未落页）。
+/// 单次遍历 DOM、预计算块页索引，避免每个锚点重复 O(n) 遍历。
 pub fn anchors_to_json(cp : ChapterPages) -> @jsonio.Json {
   let entries : Array[@jsonio.Json] = []
   let seen : Array[String] = []
+  let records : Array[(String, String)] = []
   let all : Array[(String, @xml.Element)] = []
+  let path_map : Map[String, @xml.Element] = Map([])
   @xml.walk_paths(cp.doc, "", all)
   for kv in all {
+    path_map.set(kv.0, kv.1)
+    let mut found_id = ""
     match @xml.attr_ci(kv.1, "id") {
-      Some(id) =>
-        if id.length() > 0 {
-          let mut dup = false
-          for s in seen {
-            if s == id {
-              dup = true
-            }
-          }
-          if !dup {
-            seen.push(id)
-            entries.push(
-              @jsonio.j_obj([
-                ("id", @jsonio.j_str(id)),
-                ("page", @jsonio.j_int(page_of_anchor(cp, id))),
-                ("dom_path", @jsonio.j_str(kv.0)),
-              ]),
-            )
-          }
-        }
+      Some(id) => if id.length() > 0 { found_id = id }
       None => ()
     }
+    if found_id.length() == 0 && @xml.tag_is(kv.1, "a") {
+      match @xml.attr_ci(kv.1, "name") {
+        Some(name) => if name.length() > 0 { found_id = name }
+        None => ()
+      }
+    }
+    if found_id.length() > 0 {
+      let mut dup = false
+      for s in seen {
+        if s == found_id {
+          dup = true
+        }
+      }
+      if !dup {
+        seen.push(found_id)
+        records.push((found_id, kv.0))
+      }
+    }
+  }
+  let index = build_block_page_index(cp)
+  let covers = build_block_cover_map(cp)
+  for rec in records {
+    entries.push(
+      @jsonio.j_obj([
+        ("id", @jsonio.j_str(rec.0)),
+        (
+          "page",
+          @jsonio.j_int(
+            page_of_target_indexed(cp, all, path_map, covers, index, rec.1),
+          ),
+        ),
+        ("dom_path", @jsonio.j_str(rec.1)),
+      ]),
+    )
   }
   @jsonio.j_arr(entries)
 }
 
 ///|
-/// 把 DOM 子树序列回 HTML（用于单文件阅读器导出）。只做转义与属性输出，
-/// 不改变节点顺序；`<script>` / `<style>` 原样保留文本。
+/// `html` 字段的安全语义：**已清洗的静态 HTML**（无 script/style/主动元素、
+/// 无 on* 事件属性、无 javascript:/可执行 data: URL）。宿主可以直接插入 DOM；
+/// 需要原始 XHTML 源码请从归档读取，不通过本字段。
+/// 序列化器采用与导出器一致的白名单：DROP 元素整棵丢弃，未知元素只保留子节点，
+/// 属性按 allowlist 输出，SVG/MathML 去掉主动元素与危险 URL。
 fn html_escape_text(s : String) -> String {
   let out = StringBuilder()
   for c in @util.to_chars(s) {
@@ -270,11 +458,123 @@ fn html_escape_attr(s : String) -> String {
 }
 
 ///|
-fn void_html_tag(tag : String) -> Bool {
-  match @util.ascii_lower(@xml.local_name(tag)) {
-    "img"
-    | "br"
+fn html_drop_tag(tag : String) -> Bool {
+  match tag {
+    "script"
+    | "style"
+    | "head"
+    | "title"
+    | "meta"
+    | "link"
+    | "template"
+    | "noscript"
+    | "iframe"
+    | "object"
+    | "embed"
+    | "applet"
+    | "audio"
+    | "video"
+    | "canvas"
+    | "base"
+    | "param"
+    | "source"
+    | "track" => true
+    _ => false
+  }
+}
+
+///|
+fn svg_active_tag(tag : String) -> Bool {
+  match tag {
+    "script"
+    | "handler"
+    | "foreignobject"
+    | "animate"
+    | "animatetransform"
+    | "animatecolor"
+    | "animatemotion"
+    | "set"
+    | "discard"
+    | "style"
+    | "annotation-xml" => true
+    _ => false
+  }
+}
+
+///|
+fn html_keep_tag(tag : String) -> Bool {
+  match tag {
+    "h1"
+    | "h2"
+    | "h3"
+    | "h4"
+    | "h5"
+    | "h6"
+    | "p"
+    | "div"
+    | "blockquote"
+    | "pre"
+    | "ul"
+    | "ol"
+    | "li"
+    | "dl"
+    | "dt"
+    | "dd"
+    | "table"
+    | "caption"
+    | "thead"
+    | "tbody"
+    | "tfoot"
+    | "tr"
+    | "td"
+    | "th"
+    | "figure"
+    | "figcaption"
     | "hr"
+    | "section"
+    | "article"
+    | "header"
+    | "footer"
+    | "aside"
+    | "main"
+    | "nav"
+    | "a"
+    | "em"
+    | "strong"
+    | "i"
+    | "b"
+    | "u"
+    | "s"
+    | "span"
+    | "sup"
+    | "sub"
+    | "code"
+    | "kbd"
+    | "samp"
+    | "mark"
+    | "q"
+    | "cite"
+    | "abbr"
+    | "time"
+    | "small"
+    | "big"
+    | "ruby"
+    | "rt"
+    | "rp"
+    | "bdi"
+    | "bdo"
+    | "br"
+    | "img" => true
+    _ => false
+  }
+}
+
+///|
+fn html_void_tag(tag : String) -> Bool {
+  match tag {
+    "br"
+    | "hr"
+    | "img"
     | "meta"
     | "link"
     | "input"
@@ -291,13 +591,215 @@ fn void_html_tag(tag : String) -> Bool {
 }
 
 ///|
-fn serialize_element(el : @xml.Element) -> String {
-  let tag = @xml.local_name(el.tag)
+fn strip_url_control_chars(url : String) -> String {
+  let cs = @util.to_chars(url)
+  let n = cs.length()
+  let mut a = 0
+  while a < n && @util.char_to_int(cs[a]) <= 0x20 {
+    a = a + 1
+  }
+  let mut b = n
+  while b > a && @util.char_to_int(cs[b - 1]) <= 0x20 {
+    b = b - 1
+  }
+  let out = StringBuilder()
+  let mut i = a
+  while i < b {
+    let c = cs[i]
+    if c != '\t' && c != '\n' && c != '\r' {
+      out.write_char(c)
+    }
+    i = i + 1
+  }
+  out.to_string()
+}
+
+///|
+fn url_scheme(u : String) -> String {
+  let cs = @util.to_chars(u)
+  let mut i = 0
+  while i < cs.length() {
+    let c = cs[i]
+    let ok = (c >= 'a' && c <= 'z') ||
+      (c >= 'A' && c <= 'Z') ||
+      (c >= '0' && c <= '9') ||
+      c == '+' ||
+      c == '-' ||
+      c == '.'
+    if !ok {
+      break
+    }
+    i = i + 1
+  }
+  if i > 0 && i < cs.length() && cs[i] == ':' {
+    @util.ascii_lower(@util.slice_string(u, 0, i + 1))
+  } else {
+    ""
+  }
+}
+
+///|
+fn safe_data_image(url : String) -> Bool {
+  let lower = @util.ascii_lower(url)
+  if !@util.starts_with(lower, "data:") {
+    return false
+  }
+  let rest = @util.slice_string(lower, 5, @util.to_chars(lower).length())
+  let head = match @util.index_of(rest, ",") {
+    Some(i) => @util.slice_string(rest, 0, i)
+    None => rest
+  }
+  let mime = match @util.index_of(head, ";") {
+    Some(i) => @util.slice_string(head, 0, i)
+    None => head
+  }
+  let m = @util.trim(mime)
+  m == "image/png" ||
+  m == "image/jpeg" ||
+  m == "image/gif" ||
+  m == "image/webp" ||
+  m == "image/x-icon" ||
+  m == "image/bmp"
+}
+
+///|
+fn safe_url(url : String) -> Bool {
+  let u = @util.ascii_lower(strip_url_control_chars(url))
+  if u.length() == 0 || @util.starts_with(u, "#") {
+    return true
+  }
+  if @util.starts_with(u, "data:") {
+    return safe_data_image(u)
+  }
+  if @util.contains(u, "://") || @util.starts_with(u, "//") {
+    return false
+  }
+  let first = match @util.index_of(u, "/") {
+    Some(i) => @util.slice_string(u, 0, i)
+    None => u
+  }
+  !@util.contains(first, ":")
+}
+
+///|
+fn safe_nav_href(href : String) -> String {
+  let u = strip_url_control_chars(href)
+  if u.length() == 0 {
+    return ""
+  }
+  if @util.starts_with(u, "#") {
+    return u
+  }
+  let scheme = url_scheme(u)
+  if scheme.length() == 0 {
+    return if @util.starts_with(u, "//") { "#" } else { u }
+  }
+  if scheme == "http:" || scheme == "https:" || scheme == "mailto:" {
+    u
+  } else {
+    "#"
+  }
+}
+
+///|
+fn safe_attr_output_name(raw : String) -> String? {
+  let low = @util.ascii_lower(raw)
+  if @util.starts_with(low, "xmlns") || @util.starts_with(low, "on") {
+    return None
+  }
+  if low == "xml:lang" || low == "lang" {
+    return Some("lang")
+  }
+  if low == "epub:type" {
+    return Some("data-epub-type")
+  }
+  if @util.contains(low, ":") {
+    return None
+  }
+  match low {
+    "id"
+    | "dir"
+    | "class"
+    | "start"
+    | "value"
+    | "colspan"
+    | "rowspan"
+    | "scope"
+    | "reversed"
+    | "title"
+    | "datetime"
+    | "aria-label"
+    | "aria-hidden"
+    | "role"
+    | "headers"
+    | "abbr"
+    | "cite" => Some(low)
+    _ => None
+  }
+}
+
+///|
+fn html_common_attrs(el : @xml.Element) -> String {
+  let out = StringBuilder()
+  let seen : Array[String] = []
+  for kv in el.attrs {
+    match safe_attr_output_name(kv.0) {
+      Some(key) => {
+        let mut dup = false
+        for s in seen {
+          if s == key {
+            dup = true
+          }
+        }
+        if !dup {
+          seen.push(key)
+          out.write_string(" ")
+          out.write_string(key)
+          out.write_string("=\"")
+          out.write_string(html_escape_attr(kv.1))
+          out.write_string("\"")
+        }
+      }
+      None => ()
+    }
+  }
+  out.to_string()
+}
+
+///|
+fn serialize_svg_element(el : @xml.Element) -> String {
+  let tag = @util.ascii_lower(@xml.local_name(el.tag))
+  if svg_active_tag(tag) {
+    return ""
+  }
   let out = StringBuilder()
   out.write_string("<")
   out.write_string(tag)
   for kv in el.attrs {
-    // 去掉命名空间声明与 xml: 前缀在 HTML 中不必要但保留无害
+    let raw = @util.ascii_lower(kv.0)
+    if @util.starts_with(raw, "xmlns") ||
+      @util.starts_with(raw, "on") ||
+      raw == "style" {
+      continue
+    }
+    if raw == "href" || raw == "src" || @util.ends_with(raw, ":href") {
+      if safe_url(kv.1) {
+        let key = if @util.ends_with(raw, ":href") || raw == "href" {
+          "href"
+        } else {
+          "src"
+        }
+        out.write_string(" ")
+        out.write_string(key)
+        out.write_string("=\"")
+        out.write_string(html_escape_attr(kv.1))
+        out.write_string("\"")
+      }
+      continue
+    }
+    if @util.contains(raw, ":") {
+      continue
+    }
     out.write_string(" ")
     out.write_string(@xml.local_name(kv.0))
     out.write_string("=\"")
@@ -305,19 +807,12 @@ fn serialize_element(el : @xml.Element) -> String {
     out.write_string("\"")
   }
   out.write_string(">")
-  if void_html_tag(tag) {
-    return out.to_string()
-  }
-  if @util.ascii_lower(tag) == "script" || @util.ascii_lower(tag) == "style" {
-    for c in el.children {
-      match c {
-        @xml.EText(t) => out.write_string(t)
-        @xml.EElement(e) => out.write_string(serialize_element(e))
-        @xml.EPi(_, _) => ()
-      }
+  for c in el.children {
+    match c {
+      @xml.EText(t) => out.write_string(html_escape_text(t))
+      @xml.EPi(_, _) => ()
+      @xml.EElement(child) => out.write_string(serialize_svg_element(child))
     }
-  } else {
-    out.write_string(serialize_inner(el))
   }
   out.write_string("</")
   out.write_string(tag)
@@ -326,7 +821,7 @@ fn serialize_element(el : @xml.Element) -> String {
 }
 
 ///|
-fn serialize_inner(el : @xml.Element) -> String {
+fn serialize_html_children(el : @xml.Element) -> String {
   let out = StringBuilder()
   for c in el.children {
     match c {
@@ -336,6 +831,71 @@ fn serialize_inner(el : @xml.Element) -> String {
     }
   }
   out.to_string()
+}
+
+///|
+fn serialize_element(el : @xml.Element) -> String {
+  let tag = @util.ascii_lower(@xml.local_name(el.tag))
+  if html_drop_tag(tag) || svg_active_tag(tag) {
+    return ""
+  }
+  if tag == "svg" || tag == "math" {
+    return serialize_svg_element(el)
+  }
+  if !html_keep_tag(tag) {
+    // 未知/不允许的标签不输出标签本身，只保留已清洗的子节点
+    return serialize_html_children(el)
+  }
+  let out = StringBuilder()
+  out.write_string("<")
+  out.write_string(tag)
+  out.write_string(html_common_attrs(el))
+  if tag == "a" {
+    match @xml.attr_ci(el, "href") {
+      Some(h) => {
+        let mut s = safe_nav_href(h)
+        if s.length() == 0 {
+          s = "#"
+        }
+        out.write_string(" href=\"")
+        out.write_string(html_escape_attr(s))
+        out.write_string("\"")
+      }
+      None => ()
+    }
+  } else if tag == "img" {
+    match @xml.attr_ci(el, "alt") {
+      Some(a) => {
+        out.write_string(" alt=\"")
+        out.write_string(html_escape_attr(a))
+        out.write_string("\"")
+      }
+      None => ()
+    }
+    match @xml.attr_ci(el, "src") {
+      Some(src) =>
+        if safe_url(src) {
+          out.write_string(" src=\"")
+          out.write_string(html_escape_attr(src))
+          out.write_string("\"")
+        }
+      None => ()
+    }
+  }
+  out.write_string(">")
+  if html_void_tag(tag) {
+    return out.to_string()
+  }
+  out.write_string(serialize_html_children(el))
+  out.write_string("</")
+  out.write_string(tag)
+  out.write_string(">")
+  out.to_string()
+}
+
+///|
+fn serialize_inner(el : @xml.Element) -> String {
+  serialize_html_children(el)
 }
 
 ///|
@@ -417,9 +977,15 @@ pub fn chapter_pages_to_json(cp : ChapterPages) -> String {
       ]),
     )
   }
+  // 块文本用换行分隔，避免相邻块单词粘连（如 Read + Example）
   let mut text = ""
   for b in cp.blocks {
-    text = text + b.text
+    if b.text.length() > 0 {
+      if text.length() > 0 {
+        text = text + "\n"
+      }
+      text = text + b.text
+    }
   }
   let (lang, dir) = doc_lang_dir(cp.doc)
   @jsonio.encode(

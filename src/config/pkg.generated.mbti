@@ -91,6 +91,8 @@ pub(all) struct Typography {
   paragraph_spacing_em : Double
   justify : Bool
   hyphenate : Bool
+  cjk_kinsoku : Bool
+  punctuation_squeeze : Bool
 }
 
 // Type aliases

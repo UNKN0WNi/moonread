@@ -174,3 +174,268 @@ test "P1 Crater：外部 CSS 参与 with_external_css" {
       styled[0].block.lines.to_string(),
   )
 }
+
+///|
+/// 整章布局：祖先/跨块 CSS 选择器生效（.chapter p）。
+test "P1 Crater：整章布局让祖先选择器生效" {
+  let doc = match
+    @xml.parse_document(
+      "<html><body><div class=\"chapter\"><p>" +
+      "Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua." +
+      "</p></div></body></html>",
+    ) {
+    Ok(d) => d
+    Err(_) => panic()
+  }
+  let req = @render.RenderRequest::{
+    doc,
+    viewport_width: 400.0,
+    line_height: 24.0,
+    font_size_px: 16.0,
+    avg_char_width_ratio: 0.5,
+  }
+  let plain = match @render.measure(@render.Crater, req) {
+    Ok(b) => b
+    Err(_) => panic()
+  }
+  let opts = @render.RenderOptions::{
+    ..@render.default_render_options(),
+    css: [".chapter p { font-size: 40px; }"],
+  }
+  let styled = match @render.measure_with_options(@render.Crater, req, opts) {
+    Ok(b) => b
+    Err(_) => panic()
+  }
+  assert_true(
+    styled[0].block.lines > plain[0].block.lines,
+    msg="祖先选择器应生效：plain=" +
+      plain[0].block.lines.to_string() +
+      " styled=" +
+      styled[0].block.lines.to_string(),
+  )
+}
+
+///|
+/// 行高来自布局树计算样式，而不是配置默认 line_height。
+test "P1 Crater：使用实际行高而非配置反推" {
+  let doc = match
+    @xml.parse_document(
+      "<html><body><p id=\"special\">" +
+      "One two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen." +
+      "</p></body></html>",
+    ) {
+    Ok(d) => d
+    Err(_) => panic()
+  }
+  let req = @render.RenderRequest::{
+    doc,
+    viewport_width: 400.0,
+    line_height: 24.0,
+    font_size_px: 16.0,
+    avg_char_width_ratio: 0.5,
+  }
+  let opts = @render.RenderOptions::{
+    ..@render.default_render_options(),
+    css: ["#special { line-height: 48px; }"],
+  }
+  let blocks = match @render.measure_with_options(@render.Crater, req, opts) {
+    Ok(b) => b
+    Err(_) => panic()
+  }
+  let b = blocks[0].block
+  assert_true(
+    b.line_height == 48.0,
+    msg="实际行高应为 48，实际 " + b.line_height.to_string(),
+  )
+  assert_true(@paginate.check_consistent(b) == "", msg="高度与行数一致")
+  let opts2 = @render.RenderOptions::{
+    ..@render.default_render_options(),
+    css: ["p { line-height: 24px; }"],
+  }
+  let plain = match @render.measure_with_options(@render.Crater, req, opts2) {
+    Ok(b) => b
+    Err(_) => panic()
+  }
+  assert_true(
+    plain[0].block.line_height == 24.0,
+    msg="对照实际行高为 24",
+  )
+  assert_true(
+    b.height > plain[0].block.height,
+    msg="实际行高变化应改变块高",
+  )
+}
+
+///|
+/// 标题使用真实 h1/h2 元素与内联标记；作者 CSS 能作用于标题内部。
+test "P1 Crater：标题保留真实元素与内联标记" {
+  let doc = match
+    @xml.parse_document(
+      "<html><body><h1>Big <em>heading</em></h1></body></html>",
+    ) {
+    Ok(d) => d
+    Err(_) => panic()
+  }
+  let req = @render.RenderRequest::{
+    doc,
+    viewport_width: 400.0,
+    line_height: 24.0,
+    font_size_px: 16.0,
+    avg_char_width_ratio: 0.5,
+  }
+  let opts = @render.RenderOptions::{
+    ..@render.default_render_options(),
+    css: ["h1 { font-size: 20px; line-height: 24px; }"],
+  }
+  let plain = match @render.measure_with_options(@render.Crater, req, opts) {
+    Ok(b) => b
+    Err(_) => panic()
+  }
+  let opts2 = @render.RenderOptions::{
+    ..@render.default_render_options(),
+    css: ["h1 { font-size: 100px; line-height: 100px; }"],
+  }
+  let styled = match @render.measure_with_options(@render.Crater, req, opts2) {
+    Ok(b) => b
+    Err(_) => panic()
+  }
+  assert_true(
+    styled[0].block.height > plain[0].block.height,
+    msg="h1 em 内联标记样式应影响标题高度：plain=" +
+      plain[0].block.height.to_string() +
+      " styled=" +
+      styled[0].block.height.to_string(),
+  )
+  assert_true(
+    styled[0].block.text.contains("Big heading"),
+    msg="标题文字保留",
+  )
+}
+
+///|
+/// margin 计入块高：p 的上下 margin 折算为额外行盒，文档化契约。
+test "P1 Crater：上下 margin 计入块高" {
+  let doc = match
+    @xml.parse_document(
+      "<html><body><p>First line of text that wraps into two lines in a narrow viewport width.</p></body></html>",
+    ) {
+    Ok(d) => d
+    Err(_) => panic()
+  }
+  let req = @render.RenderRequest::{
+    doc,
+    viewport_width: 260.0,
+    line_height: 24.0,
+    font_size_px: 16.0,
+    avg_char_width_ratio: 0.5,
+  }
+  let a = match
+    @render.measure_with_options(@render.Crater, req, @render.RenderOptions::{
+      ..@render.default_render_options(),
+      css: ["p { margin: 0; line-height: 24px; }"],
+    }) {
+    Ok(b) => b
+    Err(_) => panic()
+  }
+  let b = match
+    @render.measure_with_options(@render.Crater, req, @render.RenderOptions::{
+      ..@render.default_render_options(),
+      css: ["p { margin: 12px 0; line-height: 24px; }"],
+    }) {
+    Ok(b) => b
+    Err(_) => panic()
+  }
+  assert_true(
+    b[0].block.height > a[0].block.height,
+    msg="margin 应计入块高：no-margin=" +
+      a[0].block.height.to_string() +
+      " with-margin=" +
+      b[0].block.height.to_string(),
+  )
+}
+
+///|
+/// marker 去冲突：作者 id `__mr_0` / 后代 `__mr_1` 不能污染其他块高度。
+test "P1 Crater：合成 marker 不与作者 id 冲突" {
+  let mut long = ""
+  let mut i = 0
+  while i < 60 {
+    long = long + "word "
+    i = i + 1
+  }
+  let doc = match
+    @xml.parse_document(
+      "<html><body><p id=\"__mr_0\">" +
+      long +
+      "<span id=\"__mr_1\">tail</span></p><p>short</p></body></html>",
+    ) {
+    Ok(d) => d
+    Err(_) => panic()
+  }
+  let req = @render.RenderRequest::{
+    doc,
+    viewport_width: 300.0,
+    line_height: 24.0,
+    font_size_px: 16.0,
+    avg_char_width_ratio: 0.5,
+  }
+  let blocks = match @render.measure(@render.Crater, req) {
+    Ok(b) => b
+    Err(_) => panic()
+  }
+  assert_true(blocks.length() == 2, msg="两个块")
+  assert_true(
+    blocks[0].block.lines > blocks[1].block.lines,
+    msg="长段行数应大于短段：long=" +
+      blocks[0].block.lines.to_string() +
+      " short=" +
+      blocks[1].block.lines.to_string(),
+  )
+}
+
+///|
+test "P1 metrics：advance_of_text 换行不计宽且取最长行" {
+  let m = @render.default_glyph_metrics(16.0, 0.5)
+  assert_true(
+    @render.advance_of_text(m, "ab\nc") == 16.0,
+    msg="最长行 ab=16，换行不计宽度",
+  )
+}
+
+///|
+/// 横排中文默认启用禁则（core 传入 typography.cjk_kinsoku=true）。
+test "P2 CJK：横排禁则让行尾标点悬挂" {
+  let doc = match
+    @xml.parse_document("<html><body><p>中文。</p></body></html>") {
+    Ok(d) => d
+    Err(_) => panic()
+  }
+  let req = @render.RenderRequest::{
+    doc,
+    viewport_width: 32.0,
+    line_height: 20.0,
+    font_size_px: 16.0,
+    avg_char_width_ratio: 0.5,
+  }
+  let off = @render.RenderOptions::{
+    ..@render.default_render_options(),
+    kinsoku: false,
+  }
+  let on = @render.RenderOptions::{
+    ..@render.default_render_options(),
+    kinsoku: true,
+  }
+  let a = match @render.measure_with_options(@render.Null, req, off) {
+    Ok(b) => b
+    Err(_) => panic()
+  }
+  let b = match @render.measure_with_options(@render.Null, req, on) {
+    Ok(b) => b
+    Err(_) => panic()
+  }
+  assert_true(
+    a[0].block.lines == 2,
+    msg="关闭禁则时标点被挤到下一行",
+  )
+  assert_true(b[0].block.lines == 1, msg="开启禁则时标点悬挂在本行")
+}

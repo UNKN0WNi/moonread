@@ -339,6 +339,64 @@ check("SEC-CSS", "\\3c " in _doc and "</style><script>" not in _doc,
       "尖括号必须转义，CSS 不能闭合 style 标签")
 
 
+# EXP-02 回归：空 href 的 <a> 指向基址文档自身；分组 <span> 没有目标。
+_nav_empty = """<?xml version="1.0" encoding="utf-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">
+<body><nav epub:type="toc"><ol>
+ <li><a href="">空链接</a></li>
+ <li><span>分组</span><ol><li><a href="c1.xhtml">第一章</a></li></ol></li>
+</ol></nav></body></html>"""
+info = export(book(
+    f'<html {XHTML}><body><p>一</p></body></html>', nav=_nav_empty))
+_by_title = {t["title"]: t for t in info["toc"]}
+check("EXP-02-NAV", _by_title.get("空链接", {}).get("path") == "OEBPS/nav.xhtml",
+      f"空 href 指向基址文档: {_by_title.get('空链接')}")
+check("EXP-02-NAV", _by_title.get("分组", {}).get("path") == "",
+      f"分组 span 目标为空: {_by_title.get('分组')}")
+
+# SEC：内核门面返回的 HTML 必须经导出器同一套 sanitizer，不得直通 script/事件/危险 URL。
+_mal = (
+    '<p onclick="alert(1)" style="color:red">安全正文'
+    '<a href="javascript:alert(1)">bad</a>'
+    '<img src="javascript:alert(1)" onerror="alert(2)" alt="图">'
+    '<svg onload="alert(3)"><script>alert(4)</script>'
+    '<foreignObject><p>x</p></foreignObject>'
+    '<image href="javascript:alert(5)"/></svg></p>'
+    '<script>alert(6)</script><style>body{display:none}</style>'
+)
+_report = {
+    "metadata": {"title": "X", "authors": [], "book_key": "k"},
+    "toc": {"source": "nav", "entries": [
+        {"level": 0, "label": "C", "path": "OEBPS/c1.xhtml", "fragment": ""},
+    ]},
+    "chapters": [{
+        "chapter_index": 0, "chapter_path": "OEBPS/c1.xhtml", "title": "C",
+        "html": _mal, "lang": "", "dir": "", "page_count": 1, "anchors": [],
+    }],
+    "css": [], "warnings": {"epub": [], "toc": []},
+}
+_kp = make_epub({
+    "OEBPS/content.opf": opf(
+        '<item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/>'
+        '<item id="c2" href="c2.xhtml" media-type="application/xhtml+xml"/>', ""),
+    "OEBPS/nav.xhtml": NAV,
+    "OEBPS/c1.xhtml": f'<html {XHTML}><body><p>安全正文</p></body></html>',
+    "OEBPS/c2.xhtml": f'<html {XHTML}><body><p>二</p></body></html>',
+})
+_orig_kr = R.kernel_report
+R.kernel_report = lambda _p: _report
+try:
+    info = R.parse_epub_kernel(_kp)
+finally:
+    R.kernel_report = _orig_kr
+h = html_of(info)
+for _bad in ("<script", "javascript:", "onclick", "onerror", "onload",
+             "foreignObject", "<foreignobject", "display:none"):
+    check("SEC-KERNEL", _bad not in h, f"内核 HTML 清洗后不得含 {_bad}: {h[:200]}")
+check("SEC-KERNEL", "安全正文" in h and "bad" in h,
+      f"清洗后正文保留: {h[:200]}")
+
+
 if __name__ == "__main__":
     ok = 0
     for code, passed, msg in RESULTS:

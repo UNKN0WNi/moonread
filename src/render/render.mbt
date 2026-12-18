@@ -288,8 +288,20 @@ fn advance_fn_of(m : GlyphMetrics) -> (Char) -> Double {
 }
 
 ///|
+fn contains_cjk(text : String) -> Bool {
+  for c in @util.to_chars(text) {
+    if display_width(c) >= 2 {
+      return true
+    }
+  }
+  false
+}
+
+///|
 fn lines_in(ctx : LineCtx, text : String) -> Int32 {
-  if ctx.legacy {
+  let use_cjk_rule = ctx.opts.punctuation_squeeze ||
+    (ctx.opts.kinsoku && contains_cjk(text))
+  if ctx.legacy && !use_cjk_rule {
     return lines_of(text, ctx.cpl)
   }
   if ctx.opts.writing_mode == "vertical-rl" {
@@ -298,10 +310,20 @@ fn lines_in(ctx : LineCtx, text : String) -> Int32 {
     } else {
       ctx.req_width
     }
-    return @cjk.break_lines(text, cap, advance_fn_of(ctx.metrics)).length()
+    return @cjk.break_lines(
+      text,
+      cap,
+      advance_fn_of(ctx.metrics),
+      squeeze=ctx.opts.punctuation_squeeze,
+    ).length()
   }
-  if ctx.opts.kinsoku || ctx.opts.punctuation_squeeze {
-    return @cjk.break_lines(text, ctx.req_width, advance_fn_of(ctx.metrics)).length()
+  if use_cjk_rule {
+    return @cjk.break_lines(
+      text,
+      ctx.req_width,
+      advance_fn_of(ctx.metrics),
+      squeeze=ctx.opts.punctuation_squeeze,
+    ).length()
   }
   lines_with_metrics(text, ctx.req_width, ctx.metrics)
 }
@@ -352,7 +374,6 @@ fn measure_null_with(
     chars_per_line = chars_per_line + 1
   }
   let legacy = !has_metrics &&
-    !opts.kinsoku &&
     !opts.punctuation_squeeze &&
     opts.writing_mode != "vertical-rl"
   if legacy && chars_per_line <= 0 {
@@ -715,7 +736,7 @@ fn measure_one(
     }
   } else if is_heading(el.tag) {
     let text = collapsed_text(el)
-    let lines = lines_in(ctx, text)
+    let lines = lines_for_el(el, ctx, text)
     let scale = heading_scale(tag)
     MeasuredBlock::{
       path,
@@ -761,22 +782,61 @@ fn measure_one(
     }
   } else if tag == "pre" {
     let text = preserved_text(el)
+    let lines = lines_for_el(el, ctx, text)
     MeasuredBlock::{
       path,
       block: @paginate.with_text(
-        text_block_of(path, text, ctx, line_height),
+        @paginate.text_block(path, lines, line_height),
         text,
       ),
     }
   } else {
     let text = collapsed_text(el)
+    let lines = lines_for_el(el, ctx, text)
     MeasuredBlock::{
       path,
       block: @paginate.with_text(
-        text_block_of(path, text, ctx, line_height),
+        @paginate.text_block(path, lines, line_height),
         text,
       ),
     }
+  }
+}
+
+///|
+/// 元素内 ruby 的额外宽度：每个 `<ruby>` 的宽度取 base 与注音较大者，
+/// 超出 base 的部分累加；用于把 `rt` 注音的影响接入真实行盒数和搜索偏移。
+fn ruby_extra_advance(
+  el : @xml.Element,
+  metrics : GlyphMetrics,
+  ruby_scale : Double,
+) -> Double {
+  let mut extra = 0.0
+  for d in @xml.descendants(el) {
+    if @util.ascii_lower(@xml.local_name(d.tag)) == "ruby" {
+      let (base, ann) = ruby_parts(d)
+      if ann.length() > 0 {
+        let rw = ruby_advance(d, metrics, ruby_scale)
+        let mut bw = 0.0
+        for ch in @util.to_chars(base) {
+          bw = bw + advance_of_char(metrics, ch)
+        }
+        if rw > bw {
+          extra = extra + (rw - bw)
+        }
+      }
+    }
+  }
+  extra
+}
+
+///|
+fn lines_for_el(el : @xml.Element, ctx : LineCtx, text : String) -> Int32 {
+  let extra = ruby_extra_advance(el, ctx.metrics, ctx.opts.ruby_scale)
+  if extra > 0.000001 {
+    lines_with_metrics_extra(text, ctx.req_width, ctx.metrics, extra)
+  } else {
+    lines_in(ctx, text)
   }
 }
 
@@ -825,9 +885,9 @@ fn text_of(el : @xml.Element) -> String {
         } else if tag == "img" {
           // 插图没有文字子节点；替代文字就是它进入可见文本的唯一表示（R1）。
           out = out + alt_text(child)
-        } else if tag == "rp" {
-          // `<rp>` 是 ruby 不被支持时才显示的回退括号，正常渲染下不可见，
-          // 不进入可见文本；`<rt>` 注音仍保留（REN-03）。
+        } else if tag == "rp" || tag == "rt" {
+          // `<rp>` / `<rt>` 是 ruby 注音，不进入正文可见文本（搜索/批注
+          // 字符偏移只针对 base 正文）；排版宽度由 ruby_extra_advance 计入。
           ()
         } else if tag == "td" || tag == "th" {
           // 单元格之间给一个可辨认的边界，否则 2×2 表格压成 Cost20Tax3（R5）。
@@ -849,15 +909,17 @@ fn raw_text(el : @xml.Element) -> String {
     match c {
       @xml.EText(t) => out = out + t
       @xml.EPi(_, _) => ()
-      @xml.EElement(child) =>
-        if is_hidden_element(child) {
-          // R2：pre 内同样统一可见性；隐藏的后代不能靠纯文本收集复活。
+      @xml.EElement(child) => {
+        let t = @util.ascii_lower(@xml.local_name(child.tag))
+        if is_hidden_element(child) || t == "rt" || t == "rp" {
+          // R2：pre 内同样统一可见性；隐藏的后代与 ruby 注音不进入正文。
           ()
-        } else if @util.ascii_lower(@xml.local_name(child.tag)) == "br" {
+        } else if t == "br" {
           out = out + "\n"
         } else {
           out = out + raw_text(child)
         }
+      }
     }
   }
   out

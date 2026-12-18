@@ -41,22 +41,37 @@ test "CJK 折行：开括号跟着后一个字换行" {
 }
 
 ///|
-test "标点挤压：连续标点压到半角" {
+test "标点挤压：显式开启且连续标点合计 1.5em" {
   assert_true(
     @cjk.squeeze_factor('。', Some('，'), None) == 0.5,
-    msg="标点后接标点",
+    msg="连续标点后一个压半角",
   )
   assert_true(
-    @cjk.squeeze_factor('。', Some('中'), Some('中')) == 0.75,
-    msg="单句号",
+    @cjk.squeeze_factor('。', Some('中'), Some('中')) == 1.0,
+    msg="单句号不缩放",
   )
   assert_true(
     @cjk.squeeze_factor('中', Some('，'), None) == 1.0,
     msg="汉字不挤压",
   )
-  let a = @cjk.break_lines("中文，，中文", 16.0, fn(_c) { 4.0 })
-  let b = @cjk.break_lines("中文，，中文", 18.0, fn(_c) { 4.0 })
-  assert_true(a.length() >= b.length(), msg="挤压后占用更小")
+  let no = @cjk.break_lines("中文，，中文", 22.0, fn(_c) { 4.0 })
+  let yes = @cjk.break_lines(
+    "中文，，中文",
+    22.0,
+    fn(_c) { 4.0 },
+    squeeze=true,
+  )
+  assert_true(no.length() == 2, msg="默认不挤压：24px 超 22 分两行")
+  assert_true(yes.length() == 1, msg="显式挤压：22px 一行放下")
+}
+
+///|
+/// 拉丁单词是整体不可断单元：空间足够放下整词时不能从中间切开。
+test "CJK 折行：中英混排不切断英文单词" {
+  let lines = @cjk.break_lines("aa bbbb", 16.0, fn(_c) { 4.0 })
+  assert_true(lines.length() == 2, msg="两行")
+  assert_true(lines[0] == "aa ", msg="第一行单词不切：" + lines[0])
+  assert_true(lines[1] == "bbbb", msg="第二行完整单词：" + lines[1])
 }
 
 ///|

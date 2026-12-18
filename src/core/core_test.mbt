@@ -847,6 +847,8 @@ fn anchored_book_with_font(pt : Double) -> @core.Book {
       paragraph_spacing_em: c.typography.paragraph_spacing_em,
       justify: c.typography.justify,
       hyphenate: c.typography.hyphenate,
+      cjk_kinsoku: c.typography.cjk_kinsoku,
+      punctuation_squeeze: c.typography.punctuation_squeeze,
     },
     page: c.page,
     behavior: c.behavior,

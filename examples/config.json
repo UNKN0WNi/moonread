@@ -17,7 +17,9 @@
     "line_height": 1.6,
     "paragraph_spacing_em": 0.8,
     "justify": true,
-    "hyphenate": false
+    "hyphenate": false,
+    "cjk_kinsoku": true,
+    "punctuation_squeeze": false
   },
   "page": {
     "_comment": "纸张。单位是毫米；上下边距之和必须小于页高，左右之和必须小于页宽。",

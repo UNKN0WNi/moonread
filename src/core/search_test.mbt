@@ -62,3 +62,36 @@ test "P2 批注：门面序列化与页码换算" {
   let (s3, hit) = @core.remove_annotation(store, id)
   assert_true(hit && @core.annotations(s3).length() == 0, msg="删除")
 }
+
+///|
+test "P2 搜索：大小写与 Unicode NFC/NFD 归一化" {
+  let spec = @epub.simple_spec()
+  spec.chapters = [("ch1", "Café")]
+  let a = @epub.build(spec)
+  let b = match
+    @core.open_book(a, @config.default_config(), empty_rules(), @render.Null) {
+    Ok(b) => b
+    Err(_) => panic()
+  }
+  let hits = @core.search_book(b, "cafe\u{301}", 10)
+  assert_true(hits.length() >= 1, msg="NFD 查询应命中 NFC 文本")
+  assert_true(
+    hits[0].end_offset - hits[0].start_offset == 4,
+    msg="命中偏移映射回原文 4 字符：实际 " +
+      (hits[0].end_offset - hits[0].start_offset).to_string(),
+  )
+  assert_true(
+    hits[0].snippet.contains("Café"),
+    msg="片段保留原文：" + hits[0].snippet,
+  )
+  let upper = @core.search_book(b, "CAFÉ", 10)
+  assert_true(upper.length() >= 1, msg="大小写折叠命中")
+  let sensitive = @core.search_book_with(b, "café", 10, @core.SearchOptions::{
+    case_sensitive: true,
+    normalize: true,
+  })
+  assert_true(
+    sensitive.length() == 0,
+    msg="区分大小写时不命中小写查询",
+  )
+}

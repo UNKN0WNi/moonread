@@ -4,6 +4,8 @@
 `review-cases/`（由 `tools/gen_review_cases.py` 从零生成的行为等价复核样本）。
 三套语料均为可再分发内容：`fixtures/` 与 `review-cases/` 为 Apache-2.0 自建，
 `corpus/` 为明确标注来源的公版 EPUB；逐本许可与来源见各自 `manifest.json`。
+注意：`review-cases/` 由本项目自己生成，不再具备独立第三方样本的证据强度；
+独立对照目前只来自 `corpus/` 的两本公版 EPUB，后续应补充更多公版来源样本。
 
 ## fixtures
 

@@ -6,6 +6,10 @@
 UTF-16 OPF/CSS、UTF-8 BOM、OCF 前缀、容器路径编码、目录别名/辅助页、
 页列表、SVG 向量页等）。
 
+注意：这些样本由本项目自己生成，不再具备独立第三方样本的证据强度；
+它们只保证原复核场景的回归可复现。独立对照请以 tests/corpus/ 中来源明确
+的公版 EPUB（或后续补充的 Project Gutenberg 等公版书）为准。
+
 ```bash
 python3 tools/gen_review_cases.py          # 重新生成并刷新 SHA-256
 python3 tools/gen_review_cases.py --check  # 校验文件与 manifest 一致

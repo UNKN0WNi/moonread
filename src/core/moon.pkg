@@ -15,4 +15,6 @@ import {
   "moonread/moonread/src/util",
   "moonread/moonread/src/xml",
   "moonread/moonread/src/zipio",
+  "moonbit-community/unicode/normalization" @uninorm,
+  "moonbit-community/unicode/casefold",
 }

@@ -71,6 +71,14 @@
         },
         "hyphenate": {
           "type": "boolean"
+        },
+        "cjk_kinsoku": {
+          "type": "boolean",
+          "description": "CJK 禁则（行首/行尾禁则与拉丁词边界），默认 true。"
+        },
+        "punctuation_squeeze": {
+          "type": "boolean",
+          "description": "标点挤压（连续全角标点 1.5em 规则），默认 false；显式开启后宿主需按同一契约复现。"
         }
       },
       "patternProperties": {

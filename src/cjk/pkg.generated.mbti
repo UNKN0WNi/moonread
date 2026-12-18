@@ -2,7 +2,7 @@
 package "moonread/moonread/src/cjk"
 
 // Values
-pub fn break_lines(String, Double, (Char) -> Double) -> Array[String]
+pub fn break_lines(String, Double, (Char) -> Double, squeeze? : Bool) -> Array[String]
 
 pub fn can_break_between(Char, Char) -> Bool
 

@@ -23,3 +23,36 @@ test "P2 ruby：拆分 base/注音并按较宽者度量" {
     msg="一行的 ruby",
   )
 }
+
+///|
+/// ruby 接入度量：块文本只含 base（不含 rt），注音宽度影响行盒数。
+test "P2 ruby：块文本不含注音且影响折行" {
+  let doc = match
+    @xml.parse_document(
+      "<html><body><p><ruby>漢<rt>かんじょかんじょ</rt></ruby></p></body></html>",
+    ) {
+    Ok(d) => d
+    Err(_) => panic()
+  }
+  let req = @render.RenderRequest::{
+    doc,
+    viewport_width: 20.0,
+    line_height: 24.0,
+    font_size_px: 16.0,
+    avg_char_width_ratio: 0.5,
+  }
+  let blocks = match @render.measure(@render.Null, req) {
+    Ok(b) => b
+    Err(_) => panic()
+  }
+  assert_true(blocks.length() == 1, msg="一个段落块")
+  assert_true(
+    blocks[0].block.text == "漢",
+    msg="块文本只含 base：" + blocks[0].block.text,
+  )
+  assert_true(
+    blocks[0].block.lines > 1,
+    msg="长注音加宽后应产生多行，实际 " +
+      blocks[0].block.lines.to_string(),
+  )
+}

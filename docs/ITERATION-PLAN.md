@@ -12,6 +12,12 @@
 
 ## P0：让内核成为唯一事实源（1–2 周）
 
+### P0-0 安全契约（XSS）
+
+- [x] `chapter_pages_to_json` 的 `html` 字段明确定义为**已清洗的静态 HTML**：白名单标签/属性，丢弃 `script`/`style`/主动 SVG/事件属性，`javascript:` 等降级为 `#` / 移除；原始 XHTML 不经该字段输出。
+- [x] Python `--kernel` 路径对内核 HTML 复用导出器同一套 `Exporter` 清洗器（链接改写、图片内嵌、CSS 清洗）。
+- [x] 回归：`src/core/facade_test.mbt` SEC 用例 + `tools/test_render_html.py` SEC-KERNEL 用例。
+
 ### P0-1 内核 JSON / 字符串门面
 
 - [x] `src/core/facade.mbt`：`open_book_from_bytes`、`open_book_from_json`（配置/规则/后端名均以 JSON/字符串传入）。
@@ -32,6 +38,7 @@
 - [x] `tools/gen_review_cases.py` 自建 30 本等价复核样本（Apache-2.0），覆盖原复核报告涉及的最小行为场景。
 - [x] `tests/review-cases/manifest.json` 标注 `source` 为自建生成器、`license` 为 Apache-2.0，并刷新 SHA-256、断言与探针基线。
 - [x] `tests/review-cases/README.md`、`tests/README.md`、根 `README.md` 移除「许可未决」表述。
+- [~] 证据强度说明：自建等价样本只能证明回归可复现，不能替代原第三方独立样本的交叉验证；已在 README 如实说明，独立对照目前只剩 `tests/corpus/` 的 2 本公版 EPUB，后续建议补充更多公版书。
 - 验收：`python3 tools/gen_review_cases.py --check`、`python3 tools/corpus_check.py --require-manifest --require-probe` 通过。
 
 ## P1：真实排版（1–2 月，核心价值）
@@ -41,9 +48,9 @@
 - [x] `moon.mod` 钉死 `mizchi/crater-dom@0.19.3`、`mizchi/crater-renderer@0.19.3`、`mizchi/crater-core@0.19.3`（传递依赖由各自模块声明约束）。
 - [x] `src/render/crater_adapter.mbt` 是唯一 `@crater` 调用点；`measure(Crater, ..)` 走真实布局。
 - [x] 只改 `measure` 的 `Crater` 分支，`Null` 输出不变；四端一致性与既有测试不受影响。
-- [x] 行盒/行数适配：每个块用唯一 id 合成文档交给 crater 布局，按 id 取块高度并换算行盒数。
-- [x] 行盒级回归样本：`src/render/crater_test.mbt`、`src/render/render_test.mbt`。
-- [~] 已知边界：按块合成文档布局（非整章单次布局），跨块 CSS 选择器与真实浏览器仍有差异；无像素级截图回归。
+- [x] 整章 DOM 一次布局：保留祖先/真实标题/内联标记；合成 marker `__mr_N`、原 id 移 `data-mr-id` 并改写 CSS `#id` 选择器；从计算样式取实际 line-height，margin 计入块高的契约已写入 RENDER-BACKEND.md。
+- [x] 行盒级回归样本：`src/render/crater_test.mbt`（祖先选择器、真实行高、真实标题、margin、marker 冲突）、`src/render/render_test.mbt`。
+- [~] 已知边界：正文内联 `<style>` 未并入外部 CSS；无像素级截图回归。
 
 ### P1-2 字形度量抽象
 
@@ -59,13 +66,14 @@
 
 ### P2-1 CJK 排版
 
-- [x] `src/cjk`：禁则处理（行首/行尾禁则）、标点挤压、ruby 文本抽取、竖排 `vertical-rl` 行盒模型；接入 `render` 的度量选项与配置 `page.writing_mode`。
+- [x] `src/cjk`：禁则处理（行首/行尾禁则 + 拉丁单词不可断）、标点挤压（显式开关、连续标点 1.5em）、ruby 文本抽取与宽度、竖排 `vertical-rl`；横排默认启用禁则（`typography.cjk_kinsoku=true`），挤压默认关闭（`typography.punctuation_squeeze=false`）。
+- [x] ruby 已接入 render 度量（块文本排除 `rt`，注音加宽影响行盒）。
 - [x] 回归样本：`src/cjk/cjk_test.mbt`、`src/render/render_test.mbt`、`src/render/ruby_test.mbt`。
-- [~] 已知边界：竖排目前改度量层折行模型，页面级竖排排版由宿主/后端完成；横向模式默认保持历史近似模型。
+- [~] 已知边界：竖排目前改度量层折行模型，页面级竖排排版由宿主/后端完成。
 
 ### P2-2 阅读语义扩展
 
-- [x] 全文搜索：`core.search_book` 跨章索引并按页返回命中（章、页、块路径、字符偏移、片段），`core.search_to_json`。
+- [x] 全文搜索：`core.search_book` 跨章索引并按页返回命中（章、页、块路径、字符偏移、片段）；默认 Unicode case folding + NFC/NFD 归一化并映射回原文偏移；块页索引预计算；`limit<=0` 默认上限 100；`core.search_to_json`。
 - [x] 用户高亮/批注：`src/annotation`（与 `rules.annotate` 规则动作区分），严格 JSON 序列化，core 门面。
 - [x] 回归样本：`src/core/search_test.mbt`、`src/core/facade_test.mbt`、`src/annotation/annotation_test.mbt`。
 
@@ -82,7 +90,7 @@
 
 ### P2-5 宿主 SDK
 
-- [x] `sdk/wit/moonread.wit`：WIT 组件接口定义。
+- [x] `sdk/wit/moonread.wit`：**无状态** WIT 接口（`kernel-info` + `open-book-report`），不声明未实现的句柄/注册表函数；报告 `html` 字段明确为已清洗静态 HTML。
 - [x] `packages/moonread-kernel` JS 宿主封装 + JSON 门面契约；native/js/wasm-gc 可编译。
 - [~] 生成标准 wasm component 绑定需要外部 `wit-bindgen` 工具链，本仓库提供 WIT 与可调用门面，不声称已产出 component 二进制。
 

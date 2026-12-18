@@ -89,7 +89,10 @@ pkgtype(kind: "executable")
 - `page.column_gap_mm` / `page.columns`：多栏排布已实现（`column_width` +
   `PageFlow`），`column_gap_mm` 决定栏间距；
 - `page.orphan_min` / `page.widow_min`：进入 `PagePolicy`，控制被拆块的孤行/寡行；
-- `page.writing_mode`：`vertical-rl` 启用竖排度量与 CJK 禁则/标点挤压。
+- `page.writing_mode`：`vertical-rl` 启用竖排度量；
+- `typography.cjk_kinsoku`（默认 true）：横排/竖排都启用 CJK 禁则与拉丁词边界；
+- `typography.punctuation_squeeze`（默认 false）：显式开启连续全角标点 1.5em 挤压；
+  默认关闭以免内核页码与不套用同一系数的浏览器渲染漂移，开启后宿主需按同一契约复现。
 
 以下字段由**宿主**消费，内核只做解析、校验和持久化，不读它们的值：
 

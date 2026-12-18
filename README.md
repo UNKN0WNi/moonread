@@ -80,3 +80,5 @@ bash scripts/ci.sh              # 全部本地检查
 Apache-2.0。根目录 `LICENSE` 是来自 <https://www.apache.org/licenses/LICENSE-2.0>、与 OSI 批准条目逐字节一致的未删改原文（SHA-256 `cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30`），版权归属声明见 `NOTICE`。`tools/check_license.py` 在 CI 中校验这一一致性，防止出现实质删改的变体。
 
 语料来源：27 本自建 fixture 的许可与逐本 SHA-256 见 `tests/fixtures/manifest.json`；2 本第三方公版 EPUB 的来源 URL 与 SHA-256 见 `tests/corpus/manifest.json`；30 本复核样本已全部替换为 `tools/gen_review_cases.py` 从零生成的自建 EPUB（Apache-2.0），逐本来源、许可与 SHA-256 见 `tests/review-cases/manifest.json`。全部 59 本语料都由 `tools/corpus_check.py` 校验哈希，缺失或改动即失败。
+
+证据强度说明：把 30 本第三方复核样本替换为自建等价样本清除了许可隐患，但**削弱了独立第三方一致性证据**——这部分现在只能证明回归可复现，不能再作为外部样本交叉验证；当前独立对照仅剩 `tests/corpus/` 的 2 本来源明确公版 EPUB，后续应补充更多 Project Gutenberg 等公版书作为独立对照。

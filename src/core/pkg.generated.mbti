@@ -18,6 +18,8 @@ import {
 }
 
 // Values
+pub const SEARCH_DEFAULT_LIMIT : Int32 = 100
+
 pub fn add_annotation(@annotation.Store, String, String, Int32, Int32, String, String, String) -> Int32
 
 pub fn add_bookmark(@bookmark.Store, String, String, @paginator.Locator, String) -> Int32
@@ -65,6 +67,8 @@ pub fn css_bundle_for_book(Book) -> (Array[String], Array[String])
 pub fn current_page(Reader, ChapterPages) -> Result[@paginate.Page, String]
 
 pub fn current_section(Book, ChapterPages, Int32) -> @toc.TocItem?
+
+pub fn default_search_options() -> SearchOptions
 
 pub fn goto_chapter(Reader, Int32) -> Result[Reader, String]
 
@@ -117,6 +121,8 @@ pub fn render_path(Book, String) -> Result[ChapterPages, String]
 pub fn restore_reader(Reader, @paginator.Progress) -> @paginator.Restore
 
 pub fn search_book(Book, String, Int32) -> Array[SearchHit]
+
+pub fn search_book_with(Book, String, Int32, SearchOptions) -> Array[SearchHit]
 
 pub fn search_to_json(Book, String, Int32) -> String
 
@@ -198,6 +204,12 @@ pub(all) struct SearchHit {
   start_offset : Int32
   end_offset : Int32
   snippet : String
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct SearchOptions {
+  case_sensitive : Bool
+  normalize : Bool
 }
 
 // Type aliases

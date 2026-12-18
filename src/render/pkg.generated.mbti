@@ -36,6 +36,8 @@ pub fn lines_of(String, Int32) -> Int32
 
 pub fn lines_with_metrics(String, Double, GlyphMetrics) -> Int32
 
+pub fn lines_with_metrics_extra(String, Double, GlyphMetrics, Double) -> Int32
+
 pub fn measure(Backend, RenderRequest) -> Result[Array[MeasuredBlock], String]
 
 pub fn measure_with_options(Backend, RenderRequest, RenderOptions) -> Result[Array[MeasuredBlock], String]
@@ -65,7 +67,7 @@ pub(all) enum Backend {
 pub(all) struct GlyphMetrics {
   default_advance : Double
   cjk_advance : Double
-  advances : Array[(String, Double)]
+  advances : Map[String, Double]
 }
 
 #derive(Eq, @debug.Debug)

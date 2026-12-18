@@ -1487,16 +1487,23 @@ def parse_nav(z: zipfile.ZipFile, path: str, base: str) -> list[dict]:
             li_hidden = hidden or _elem_hidden(li)
             label = ""
             target = ""
+            is_anchor = False
             for c in li:
-                if is_ns(c, "a", W_XHTML) or is_ns(c, "span", W_XHTML):
+                if is_ns(c, "a", W_XHTML):
                     label = node_label(c)
                     target = attr(c, "href")
+                    is_anchor = True
+                    break
+                if is_ns(c, "span", W_XHTML):
+                    label = node_label(c)
+                    target = ""
+                    is_anchor = False
                     break
             if label and not li_hidden:
                 t = target.strip()
                 if not t:
-                    # 分组 span 没有 href：目标是空，而不是 nav 文档自身。
-                    p, frag = "", ""
+                    # EXP-02：空 href 的 <a> 指向基址文档自身；分组 <span> 没有目标。
+                    p, frag = (base_doc, "") if is_anchor else ("", "")
                 elif t.startswith("#"):
                     # 纯锚点：文件型 base 下指向 base 文档，不是 nav 自身。
                     p, frag = base_doc, unquote(t[1:])
@@ -2039,20 +2046,71 @@ def kernel_report(epub_path: Path) -> dict:
     return json.loads(text[start:])
 
 
+class _NoZip:
+    """无归档时的空资源视图：只跑 Exporter 的清洗路径（图片降级占位）。"""
+
+    def namelist(self):
+        return []
+
+    def getinfo(self, name):
+        raise KeyError(name)
+
+    def read(self, name):
+        raise KeyError(name)
+
+
+def sanitize_kernel_html(
+    html_text: str,
+    z=None,
+    base: str = "",
+    base_doc: str = "",
+    chapter_paths=(),
+) -> str:
+    """对内核返回的 HTML 片段复用导出器同一套白名单清洗器（SEC/EXP-01）。
+
+    内核门面已经输出「已清洗的静态 HTML」；这里再做一次导出器侧清洗，
+    保证 javascript:、on*、主动 SVG、未内嵌图片与链接改写都由同一实现兜底。
+    """
+    builder = TreeBuilder()
+    builder.feed(html_text or "")
+    builder.close()
+    exporter = Exporter(
+        z if z is not None else _NoZip(),
+        base,
+        list(chapter_paths),
+    )
+    exporter.base = base
+    exporter.base_doc = base_doc
+    out: list[str] = []
+    exporter.walk(builder.root, out)
+    return "".join(out)
+
+
 def parse_epub_kernel(epub_path: Path) -> dict:
     """用内核 JSON 报告构造与 parse_epub 相同的导出结构。"""
     report = kernel_report(epub_path)
     md = report.get("metadata", {})
+    ok_chapters = [
+        ch for ch in report.get("chapters", []) if "error" not in ch
+    ]
+    chapter_paths = [ch.get("chapter_path", "") for ch in ok_chapters]
     chapters = []
-    for ch in report.get("chapters", []):
-        if "error" in ch:
-            continue
-        chapters.append({
-            "title": ch.get("title", ""),
-            "html": ch.get("html", ""),
-            "lang": ch.get("lang", ""),
-            "dir": ch.get("dir", ""),
-        })
+    with zipfile.ZipFile(epub_path) as raw_zip:
+        z = ZipBook(raw_zip)
+        for ch in ok_chapters:
+            path = ch.get("chapter_path", "")
+            chapters.append({
+                "title": ch.get("title", ""),
+                "html": sanitize_kernel_html(
+                    ch.get("html", ""),
+                    z=z,
+                    base=posixpath.dirname(path),
+                    base_doc=path,
+                    chapter_paths=chapter_paths,
+                ),
+                "lang": ch.get("lang", ""),
+                "dir": ch.get("dir", ""),
+            })
     if not chapters:
         raise ValueError("内核没有返回任何可阅读章节")
     path_to_idx = {}

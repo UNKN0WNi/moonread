@@ -26,6 +26,10 @@ pub(all) struct Typography {
   paragraph_spacing_em : Double
   justify : Bool
   hyphenate : Bool
+  /// 是否启用 CJK 禁则（行首/行尾禁则与拉丁词边界）；默认 true。
+  cjk_kinsoku : Bool
+  /// 是否启用标点挤压（连续全角标点 1.5em 规则）；默认 false（显式可选）。
+  punctuation_squeeze : Bool
 }
 
 ///|
@@ -99,6 +103,8 @@ pub fn default_config() -> Config {
       paragraph_spacing_em: 0.8,
       justify: true,
       hyphenate: false,
+      cjk_kinsoku: true,
+      punctuation_squeeze: false,
     },
     page: PageGeom::{
       width_mm: 120.0,
@@ -144,7 +150,7 @@ let theme_fields : ReadOnlyArray[String] = [
 ///|
 let typography_fields : ReadOnlyArray[String] = [
   "font_family", "font_size_pt", "line_height", "paragraph_spacing_em", "justify",
-  "hyphenate",
+  "hyphenate", "cjk_kinsoku", "punctuation_squeeze",
 ]
 
 ///|
@@ -503,6 +509,15 @@ fn parse_typography(
         hyphenate: match require_bool(v, "hyphenate", path, false) {
           Ok(__try_v_9) => __try_v_9
           Err(__try_e_9) => return Err(__try_e_9)
+        },
+        cjk_kinsoku: match require_bool(v, "cjk_kinsoku", path, true) {
+          Ok(__try_v_9b) => __try_v_9b
+          Err(__try_e_9b) => return Err(__try_e_9b)
+        },
+        punctuation_squeeze: match
+          require_bool(v, "punctuation_squeeze", path, false) {
+          Ok(__try_v_9c) => __try_v_9c
+          Err(__try_e_9c) => return Err(__try_e_9c)
         },
       })
     }

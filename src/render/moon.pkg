@@ -6,4 +6,5 @@ import {
   "moonread/moonread/src/xml",
   "mizchi/crater-renderer/renderer" @crater_renderer,
   "mizchi/crater-core" @crater_core,
+  "mizchi/crater-core/node" @crater_node,
 }

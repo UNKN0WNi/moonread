@@ -54,8 +54,12 @@
   章节起始）仍结束整页而不是下一栏。
 - 不变式 2 在多栏下检查 `used <= content_height * columns`，且每个片段
   `y <= content_height`；不变式 3 按栏重置 `y` 并验证栏内首尾相接。
-- `page.writing_mode = "vertical-rl"` 时度量层启用竖排折行与 CJK 禁则/标点挤压；
-  横向模式保持历史近似模型不变。
+- `page.writing_mode = "vertical-rl"` 时度量层启用竖排折行；CJK 禁则（行首/行尾禁则、
+  拉丁单词不可断）由 `typography.cjk_kinsoku` 控制，横排与竖排默认开启。
+- 标点挤压（连续全角标点合计 1.5em、单独标点不缩放）由
+  `typography.punctuation_squeeze` 显式开启，默认关闭；开启后宿主渲染需使用同一系数。
+- ruby 的 `rt` 注音不进入块文本（搜索/批注偏移只针对 base），其加宽通过
+  `ruby_extra_advance` 参与行盒估计。
 
 ## 5. 可拆与不可拆块
 

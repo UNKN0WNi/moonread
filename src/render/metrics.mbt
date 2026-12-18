@@ -13,8 +13,8 @@ pub(all) struct GlyphMetrics {
   default_advance : Double
   /// 未知全角/CJK 字符的 advance（CSS px）。
   cjk_advance : Double
-  /// 注入的逐字符 advance；优先于 fallback。
-  advances : Array[(String, Double)]
+  /// 注入的逐字符 advance（HashMap，O(1) 查找）；优先于 fallback。
+  advances : Map[String, Double]
 }
 
 ///|
@@ -28,7 +28,7 @@ pub fn default_glyph_metrics(
   GlyphMetrics::{
     default_advance: unit,
     cjk_advance: unit * 2.0,
-    advances: [],
+    advances: Map([]),
   }
 }
 
@@ -38,10 +38,14 @@ pub fn glyph_metrics_with(
   base : GlyphMetrics,
   advances : Array[(String, Double)],
 ) -> GlyphMetrics {
+  let table : Map[String, Double] = Map([])
+  for kv in advances {
+    table.set(kv.0, kv.1)
+  }
   GlyphMetrics::{
     default_advance: base.default_advance,
     cjk_advance: base.cjk_advance,
-    advances,
+    advances: table,
   }
 }
 
@@ -49,10 +53,9 @@ pub fn glyph_metrics_with(
 /// 单字符 advance：查注入表 → 否则按 `display_width` 选 default/cjk fallback。
 pub fn advance_of_char(m : GlyphMetrics, c : Char) -> Double {
   let key = @util.char_to_string(c)
-  for kv in m.advances {
-    if kv.0 == key {
-      return if kv.1 > 0.0 { kv.1 } else { m.default_advance }
-    }
+  match m.advances.get(key) {
+    Some(v) => return if v > 0.0 { v } else { m.default_advance }
+    None => ()
   }
   // 多字符键也支持：只查长度为 1 的键已在上面覆盖；这里按 East Asian
   // 宽度回退，保证未注入字符仍有确定结果。
@@ -64,17 +67,25 @@ pub fn advance_of_char(m : GlyphMetrics, c : Char) -> Double {
 }
 
 ///|
-/// 文本总 advance（不折行）。
+/// 文本最长行 advance（`\n` 只换行、不计宽度，与 `lines_with_metrics` 一致）。
 pub fn advance_of_text(m : GlyphMetrics, text : String) -> Double {
   let mut w = 0.0
+  let mut max_w = 0.0
   for c in @util.to_chars(text) {
     if c == '\n' {
-      w = w + m.default_advance
+      if w > max_w {
+        max_w = w
+      }
+      w = 0.0
     } else {
       w = w + advance_of_char(m, c)
     }
   }
-  w
+  if w > max_w {
+    w
+  } else {
+    max_w
+  }
 }
 
 ///|
@@ -140,5 +151,43 @@ pub fn lines_with_metrics(
       used = used + adv
     }
   }
+  lines
+}
+
+///|
+/// 在 `lines_with_metrics` 的基础上附加一段额外宽度（ruby 注音加宽）：
+/// 额外宽度加在首行，用于给出保守且确定的行数估计。
+pub fn lines_with_metrics_extra(
+  text : String,
+  viewport_width : Double,
+  m : GlyphMetrics,
+  extra : Double,
+) -> Int32 {
+  if viewport_width <= 0.0 {
+    return 1
+  }
+  let cs = @util.to_chars(text)
+  if cs.length() == 0 {
+    return 1
+  }
+  let mut lines = 1
+  let mut used = if extra > 0.0 { extra } else { 0.0 }
+  let mut first = true
+  for c in cs {
+    if c == '\n' {
+      lines = lines + 1
+      used = 0.0
+      first = false
+    } else {
+      let adv = advance_of_char(m, c)
+      if used > 0.0 && used + adv > viewport_width + 0.000000001 {
+        lines = lines + 1
+        used = 0.0
+      }
+      used = used + adv
+      first = false
+    }
+  }
+  let _ = first
   lines
 }

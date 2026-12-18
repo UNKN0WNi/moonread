@@ -1,5 +1,5 @@
 ///|
-test "P1 CSS：@font-face 相对 url 解析到归档路径" {
+test "P1 CSS：@font-face 相对 url 校验存在但保持原样可解析" {
   let css = "@font-face{font-family:X;src:url('../fonts/x.woff')} p{background:url(img/bg.png)}"
   let (out, warnings) = @resource.process_css(
     css,
@@ -9,12 +9,9 @@ test "P1 CSS：@font-face 相对 url 解析到归档路径" {
   )
   assert_true(warnings.length() == 0, msg="不应有告警")
   assert_true(
-    out.contains("url(\"OEBPS/fonts/x.woff\")"),
-    msg="字体路径归一：" + out,
-  )
-  assert_true(
-    out.contains("url(\"OEBPS/css/img/bg.png\")"),
-    msg="图片相对路径归一：" + out,
+    out == css,
+    msg="存在的相对 URL 应原样保留，供宿主相对 CSS 文件解析：" +
+      out,
   )
 }
 
@@ -55,8 +52,8 @@ test "P1 CSS：远程 url 按策略拒绝，data: 与注释内 url 保留" {
 }
 
 ///|
-test "P1 CSS：@import 记录告警" {
-  let (_out, warnings) = @resource.process_css(
+test "P1 CSS：@import 整条剥离并告警，不残留 url" {
+  let (out, warnings) = @resource.process_css(
     "@import url(extra.css); p{color:red}",
     "OEBPS/style.css",
     fn(_p) { true },
@@ -69,4 +66,33 @@ test "P1 CSS：@import 记录告警" {
     }
   }
   assert_true(found, msg="应有 @import 告警")
+  assert_true(!out.contains("@import"), msg="@import 应被剥离：" + out)
+  assert_true(
+    !out.contains("extra.css"),
+    msg="不应残留被导入 URL：" + out,
+  )
+  assert_true(out.contains("p{color:red}"), msg="后续规则保留")
+}
+
+///|
+test "P1 CSS：data: SVG/脚本被拒绝，安全引号形式保留" {
+  let (out, w) = @resource.process_css(
+    "p{background:url(\"data:image/svg+xml;base64,PHN2Zz4=\")}",
+    "OEBPS/style.css",
+    fn(_p) { true },
+    true,
+  )
+  assert_true(out.contains("url(\"\")"), msg="data SVG 降级：" + out)
+  assert_true(w.length() == 1 && w[0].contains("data:"), msg="data 告警")
+  let css = "p{background:url(\"data:image/png;base64,AA)\"}"
+  let (out2, w2) = @resource.process_css(
+    css,
+    "OEBPS/style.css",
+    fn(_p) { true },
+    false,
+  )
+  assert_true(
+    w2.length() == 0 && out2 == css,
+    msg="安全 data 图片原样保留：" + out2,
+  )
 }
