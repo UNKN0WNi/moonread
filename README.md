@@ -62,13 +62,16 @@ bash scripts/ci.sh              # 全部本地检查
 - [分页](docs/PAGINATION.md) — 策略、不变式与术语
 - [EPUB 标准符合性声明](docs/EPUB-CONFORMANCE.md) — 支持终点、规范条款与合法输入/预期结果
 - [EPUB 覆盖范围](docs/EPUB-COVERAGE.md) — 支持的能力与边界
-- [渲染后端](docs/RENDER-BACKEND.md) — `Backend::Null` 与 Crater 占位
+- [渲染后端](docs/RENDER-BACKEND.md) — `Backend::Null` 与 Crater 0.19.3 接入
+- [迭代计划与执行记录](docs/ITERATION-PLAN.md) — P0/P1/P2 逐项状态与验收
 - [开发指南](docs/DEV-GUIDE.md) — 包清单约定、命令与配置说明
 - [示例配置与规则](examples/) · [JSON Schema](schema/)
 
 ## Status
 
-本仓库交付的是**阅读内核 + 最小 CLI**，不是完整阅读器应用；桌面壳见 [MoonRead Desktop](https://github.com/UNKN0WNi/moonread-desktop)，Web 壳由宿主提供。DRM / 加密 EPUB 会显式拒绝（不解密），`Backend::Crater` 尚未接入真实渲染器。安全边界与报告方式见 `SECURITY.md`。
+本仓库交付的是**阅读内核 + 最小 CLI + JSON 门面**，不是完整阅读器应用；桌面壳见 [MoonRead Desktop](https://github.com/UNKN0WNi/moonread-desktop)，Web 壳由宿主提供。DRM / 加密 EPUB 会显式拒绝（不解密）。`Backend::Crater` 已接入 crater 0.19.3（单文件适配，可做真实行盒度量）；`Backend::Null` 仍是四端逐字节一致的确定性近似。安全边界与报告方式见 `SECURITY.md`。
+
+新增能力：`core` 提供字节/JSON 门面（`open_book_from_bytes` / `book_report_to_json` 等），`render_html.py --kernel` 与 `tools/kernel_parity.py` 可对账目录/章节文本/锚点落页；CJK 禁则与标点挤压、竖排度量、ruby；跨章全文搜索与用户高亮/批注；多栏分页、可配置孤行/寡行；漫画 PNG/JPEG/WebP 图像头解析；npm 包骨架 `packages/moonread-kernel` 与 WIT 接口 `sdk/wit/moonread.wit`。
 
 当前验证：四端 `moon check --deny-warn` 零警告、四端测试通过、native / js / wasm-gc 输出一致，JSON 校验、`moon prove` 形式化证明，以及自建与复核样书的内核对账全部通过。语料断言按章定位、标签/目标/层级/属性成对校验（`tools/corpus_check.py --self-test` 可检出互换目标与跨章顶替），拼错的断言键会被 manifest 校验拒绝。`tests/fixtures/manifest.json` 与 `tests/review-cases/manifest.json` 逐本声明了 EPUBCheck 期望，由 `tools/epubcheck.py` 对两份清单执行。HTML 导出器另有 `tools/test_render_html.py`（H01–H16 回归）与 `tools/export_check.py`（浏览器侧导航/锚点/资源/隔离契约门禁），均在 CI 中运行。
 
@@ -76,4 +79,4 @@ bash scripts/ci.sh              # 全部本地检查
 
 Apache-2.0。根目录 `LICENSE` 是来自 <https://www.apache.org/licenses/LICENSE-2.0>、与 OSI 批准条目逐字节一致的未删改原文（SHA-256 `cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30`），版权归属声明见 `NOTICE`。`tools/check_license.py` 在 CI 中校验这一一致性，防止出现实质删改的变体。
 
-语料来源：27 本自建 fixture 的许可与逐本 SHA-256 见 `tests/fixtures/manifest.json`；2 本第三方公版 EPUB 的来源 URL 与 SHA-256 见 `tests/corpus/manifest.json`，其公版来源与声明已得到印证；30 本审查复核样本的逐本 SHA-256 见 `tests/review-cases/manifest.json`。全部 59 本语料都由 `tools/corpus_check.py` 校验哈希，缺失或改动即失败。`tests/review-cases/` 中审查方提供样本的分发许可另有具体未决项，未被表述为已确认授权或已确认侵权。
+语料来源：27 本自建 fixture 的许可与逐本 SHA-256 见 `tests/fixtures/manifest.json`；2 本第三方公版 EPUB 的来源 URL 与 SHA-256 见 `tests/corpus/manifest.json`；30 本复核样本已全部替换为 `tools/gen_review_cases.py` 从零生成的自建 EPUB（Apache-2.0），逐本来源、许可与 SHA-256 见 `tests/review-cases/manifest.json`。全部 59 本语料都由 `tools/corpus_check.py` 校验哈希，缺失或改动即失败。

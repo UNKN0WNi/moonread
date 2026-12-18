@@ -1,0 +1,53 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "moonread/moonread/src/annotation"
+
+import {
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub fn add(Store, String, String, Int32, Int32, String, String, String) -> Int32
+
+pub fn find(Store, Int32) -> Annotation?
+
+pub fn from_json_text(String) -> Result[Store, String]
+
+pub fn highlight_text(String, Int32, Int32) -> String
+
+pub fn in_chapter(Store, String) -> Array[Annotation]
+
+pub fn new_store(String) -> Store
+
+pub fn next_id(Store) -> Int32
+
+pub fn remove(Store, Int32) -> (Store, Bool)
+
+pub fn to_json_text(Store) -> String
+
+pub fn update_note(Store, Int32, String) -> Bool
+
+// Errors
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) struct Annotation {
+  id : Int32
+  chapter_path : String
+  block_path : String
+  start_offset : Int32
+  end_offset : Int32
+  color : String
+  note : String
+  created : String
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct Store {
+  book_key : String
+  items : Array[Annotation]
+  mut next_serial : Int32
+}
+
+// Type aliases
+
+// Traits

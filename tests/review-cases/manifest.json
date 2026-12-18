@@ -1,15 +1,15 @@
 {
   "$schema": "https://moonread.dev/schema/fixtures-manifest.json",
   "version": 1,
-  "license": "见各条 license 字段",
-  "source": "审查方随 MoonRead_EPUB_Audit_v1 提供的 30 本最小复核样本",
-  "note": "期望值是修复后（2026-11-30）用 tools/probe 采集的**回归基线**，同时逐本核对了复核报告里声明的预期行为（rootfileencoded 能打开、escaped-attr 正文可读、vector 至少一页、mixed 含列表与表格、epub2guide 保留片段、pageextra 有 page-list）。采集方式：moon run --target native tools/probe tests/review-cases",
+  "license": "Apache-2.0",
+  "source": "自建：tools/gen_review_cases.py 生成的 30 本最小复核样本",
+  "note": "期望值与定向断言沿用原复核场景，用 tools/probe 对自建样本重新对账；所有样本均由 tools/gen_review_cases.py 从零生成（Apache-2.0）。",
   "books": [
     {
       "file": "books/attdefault.epub",
       "name": "attdefault",
-      "license": "未单独声明，随审查报告用于回归",
-      "source": "MoonRead_EPUB_Review_Cases_v1（审查方提供，EPUBCheck 5.3.0 零 error）",
+      "license": "Apache-2.0",
+      "source": "自建：tools/gen_review_cases.py（行为等价的最小复核样本）",
       "expect": {
         "title": "Title",
         "chapters": 1,
@@ -34,13 +34,13 @@
           ]
         ]
       },
-      "sha256": "8f6e12185bc51cee21025d3b58c46b3b7cd0afb9e5b7b81dbbc880be6cbf2dca"
+      "sha256": "7d9acd283a416fde2633f3c28fa760b83e02828a62fa923a0cfa79a204a04d76"
     },
     {
       "file": "books/base.epub",
       "name": "base",
-      "license": "未单独声明，随审查报告用于回归",
-      "source": "MoonRead_EPUB_Review_Cases_v1（审查方提供，EPUBCheck 5.3.0 零 error）",
+      "license": "Apache-2.0",
+      "source": "自建：tools/gen_review_cases.py（行为等价的最小复核样本）",
       "expect": {
         "title": "Title",
         "chapters": 1,
@@ -59,13 +59,13 @@
           "Appendix"
         ]
       },
-      "sha256": "2fe826afcd6dd5f604bb625746de2f3a88542c8c075485591f6720922525ace0"
+      "sha256": "895370647f93d2a1d47d87d22152d2f41c00a96a5a95823e2bbef484d64fa199"
     },
     {
       "file": "books/br-close.epub",
       "name": "br-close",
-      "license": "未单独声明，随审查报告用于回归",
-      "source": "MoonRead_EPUB_Review_Cases_v1（审查方提供，EPUBCheck 5.3.0 零 error）",
+      "license": "Apache-2.0",
+      "source": "自建：tools/gen_review_cases.py（行为等价的最小复核样本）",
       "expect": {
         "title": "Title",
         "chapters": 1,
@@ -81,13 +81,13 @@
           "A\nB"
         ]
       },
-      "sha256": "b4a539c326cb9f99460546e13452f232370f224c888c285f6b8eb3d41b793fbc"
+      "sha256": "1fba0c32f27f0ae248b8024fa84d54d78a1654a28121edfa1588d478d426e7a9"
     },
     {
       "file": "books/control.epub",
       "name": "control",
-      "license": "未单独声明，随审查报告用于回归",
-      "source": "MoonRead_EPUB_Review_Cases_v1（审查方提供，EPUBCheck 5.3.0 零 error）",
+      "license": "Apache-2.0",
+      "source": "自建：tools/gen_review_cases.py（行为等价的最小复核样本）",
       "expect": {
         "title": "Independent",
         "chapters": 1,
@@ -106,13 +106,13 @@
           ]
         ]
       },
-      "sha256": "279f5b0ee8b4edef4c6e235a51dcee53afd82c9c7c9b6618e4f4faf6a5ba976f"
+      "sha256": "8a3b979996480419bbb0e04d8173df418cf0869f192a7d62d21145abfd3da4bd"
     },
     {
       "file": "books/epub2entity.epub",
       "name": "epub2entity",
-      "license": "未单独声明，随审查报告用于回归",
-      "source": "MoonRead_EPUB_Review_Cases_v1（审查方提供，EPUBCheck 5.3.0 零 error）",
+      "license": "Apache-2.0",
+      "source": "自建：tools/gen_review_cases.py（行为等价的最小复核样本）",
       "expect": {
         "title": "Title",
         "chapters": 1,
@@ -150,13 +150,13 @@
           ]
         ]
       },
-      "sha256": "8095d77dbe445c25eec15a57106d561b8102b65d5ec0cc15977e51df033ce66c"
+      "sha256": "e0e6948eb259655d6b2d0c5dfcc5833695f2cb4c57ba8d042bfd9be503be722d"
     },
     {
       "file": "books/epub2guide.epub",
       "name": "epub2guide",
-      "license": "未单独声明，随审查报告用于回归",
-      "source": "MoonRead_EPUB_Review_Cases_v1（审查方提供，EPUBCheck 5.3.0 零 error）",
+      "license": "Apache-2.0",
+      "source": "自建：tools/gen_review_cases.py（行为等价的最小复核样本）",
       "expect": {
         "title": "Title",
         "chapters": 1,
@@ -172,13 +172,13 @@
           "Wanted"
         ]
       },
-      "sha256": "031654a938e1ed98c5ac453056fa649006a2997ad40651f9762a83c1f25d2f5d"
+      "sha256": "5e1cc8cdbb6e46105bee86dca38186205ddc04bf97b5b7671c142f413817722a"
     },
     {
       "file": "books/epub3-illustration.epub",
       "name": "epub3-illustration",
-      "license": "未单独声明，随审查报告用于回归",
-      "source": "MoonRead_EPUB_Review_Cases_v1（审查方提供，EPUBCheck 5.3.0 零 error）",
+      "license": "Apache-2.0",
+      "source": "自建：tools/gen_review_cases.py（行为等价的最小复核样本）",
       "expect": {
         "title": "Counterexample",
         "chapters": 1,
@@ -200,13 +200,13 @@
           "Reading"
         ]
       },
-      "sha256": "9bf31132fb981ac00afb80709e3251adad2f7dec2c6c99e6acb348c4fbe73e44"
+      "sha256": "714109dee47b6155e850f8f6c16f1d50cb8d499e91d29ab073146af187f8574a"
     },
     {
       "file": "books/epub3-md-alias.epub",
       "name": "epub3-md-alias",
-      "license": "未单独声明，随审查报告用于回归",
-      "source": "MoonRead_EPUB_Review_Cases_v1（审查方提供，EPUBCheck 5.3.0 零 error）",
+      "license": "Apache-2.0",
+      "source": "自建：tools/gen_review_cases.py（行为等价的最小复核样本）",
       "expect": {
         "title": "Part One",
         "chapters": 1,
@@ -227,13 +227,13 @@
           ]
         ]
       },
-      "sha256": "84a7713ec0ebae6f017649b486447e51dd5fed60d40f104a440dcab8ede3b9f2"
+      "sha256": "d0d2aeeca7f27cb3f9bb33abb51dc3c4656adcd0f8fbdae76be21d11d481e75e"
     },
     {
       "file": "books/epub3-resource-time.epub",
       "name": "epub3-resource-time",
-      "license": "未单独声明，随审查报告用于回归",
-      "source": "MoonRead_EPUB_Review_Cases_v1（审查方提供，EPUBCheck 5.3.0 零 error）",
+      "license": "Apache-2.0",
+      "source": "自建：tools/gen_review_cases.py（行为等价的最小复核样本）",
       "expect": {
         "title": "Counterexample",
         "chapters": 1,
@@ -248,13 +248,13 @@
       "verify": {
         "modified_equals": "2024-01-01T00:00:00Z"
       },
-      "sha256": "e10a435e17551c50611651b65d39725907c8e56f952ce9f258ff93fecdbceb51"
+      "sha256": "4ad81984cabbc2b768c4c308b0ad3e90486a1579f71efe3ea3f77a05c3a5fb70"
     },
     {
       "file": "books/escaped-attr.epub",
       "name": "escaped-attr",
-      "license": "未单独声明，随审查报告用于回归",
-      "source": "MoonRead_EPUB_Review_Cases_v1（审查方提供，EPUBCheck 5.3.0 零 error）",
+      "license": "Apache-2.0",
+      "source": "自建：tools/gen_review_cases.py（行为等价的最小复核样本）",
       "expect": {
         "title": "Independent",
         "chapters": 1,
@@ -274,13 +274,13 @@
           ]
         ]
       },
-      "sha256": "9bbb12017eddc92c4800adb8d3e889225880f35fb4123d8a5389ff1a5d34bc5d"
+      "sha256": "c40042d131182c9f0bbea727241b6233698b67c721a278888c9aa8e55c8c9a25"
     },
     {
       "file": "books/extensionless.epub",
       "name": "extensionless",
-      "license": "未单独声明，随审查报告用于回归",
-      "source": "MoonRead_EPUB_Review_Cases_v1（审查方提供，EPUBCheck 5.3.0 零 error）",
+      "license": "Apache-2.0",
+      "source": "自建：tools/gen_review_cases.py（行为等价的最小复核样本）",
       "expect": {
         "title": "Independent",
         "chapters": 1,
@@ -301,13 +301,13 @@
           "EPUB/read"
         ]
       },
-      "sha256": "20e965e6dc74d83bdb01ae6a756510ee3cd70ba3ecd4161c530a3b9678a9c59f"
+      "sha256": "ae854ef7a36eb56fbe5ac99b09bc673581b6dc440f0c10679f1722349a96265b"
     },
     {
       "file": "books/flag_off.epub",
       "name": "flag_off",
-      "license": "未单独声明，随审查报告用于回归",
-      "source": "MoonRead_EPUB_Review_Cases_v1（审查方提供，EPUBCheck 5.3.0 零 error）",
+      "license": "Apache-2.0",
+      "source": "自建：tools/gen_review_cases.py（行为等价的最小复核样本）",
       "expect": {
         "title": "MoonRead 样例",
         "chapters": 2,
@@ -329,13 +329,13 @@
           ]
         ]
       },
-      "sha256": "e0bd5ccbe1400786a1eb01fd2a868bac1e12a99f98ea71cc89d9eab6a6ceb282"
+      "sha256": "38dc8d550c7a70f860b36e47c3f4545e9ddfacb0d3f6600cb1c352c18fc06992"
     },
     {
       "file": "books/flag_on.epub",
       "name": "flag_on",
-      "license": "未单独声明，随审查报告用于回归",
-      "source": "MoonRead_EPUB_Review_Cases_v1（审查方提供，EPUBCheck 5.3.0 零 error）",
+      "license": "Apache-2.0",
+      "source": "自建：tools/gen_review_cases.py（行为等价的最小复核样本）",
       "expect": {
         "title": "MoonRead 样例",
         "chapters": 2,
@@ -357,13 +357,13 @@
           ]
         ]
       },
-      "sha256": "3d52ca9e4e544af6763d952f2511b4265a5ec4061fb307fbc86f676474842ac6"
+      "sha256": "6d8ddb7099a08324e53d4286ac18973dbcf6c91ab78e8ea820acbba536ec8ef9"
     },
     {
       "file": "books/foreignhref.epub",
       "name": "foreignhref",
-      "license": "未单独声明，随审查报告用于回归",
-      "source": "MoonRead_EPUB_Review_Cases_v1（审查方提供，EPUBCheck 5.3.0 零 error）",
+      "license": "Apache-2.0",
+      "source": "自建：tools/gen_review_cases.py（行为等价的最小复核样本）",
       "expect": {
         "title": "Title",
         "chapters": 1,
@@ -379,13 +379,13 @@
           "OPS/Text/appendix.xhtml#%E6%B3%A8"
         ]
       },
-      "sha256": "7b34f08b84107d725f1e36e9ce468dbf463bce4d3518091884a114132b7bdee3"
+      "sha256": "895370647f93d2a1d47d87d22152d2f41c00a96a5a95823e2bbef484d64fa199"
     },
     {
       "file": "books/internalmarkup.epub",
       "name": "internalmarkup",
-      "license": "未单独声明，随审查报告用于回归",
-      "source": "MoonRead_EPUB_Review_Cases_v1（审查方提供，EPUBCheck 5.3.0 零 error）",
+      "license": "Apache-2.0",
+      "source": "自建：tools/gen_review_cases.py（行为等价的最小复核样本）",
       "expect": {
         "title": "Title",
         "chapters": 1,
@@ -407,13 +407,13 @@
           "Bold"
         ]
       },
-      "sha256": "a07cf11894e40a144ed70f41419ffbe35f85c17b2acd4b7af4033f07d1bb5dfd"
+      "sha256": "074ed803e651cbf8746d4d75ab74e319ff85299507927ee8b5dcd9d060443fdf"
     },
     {
       "file": "books/lists.epub",
       "name": "lists",
-      "license": "未单独声明，随审查报告用于回归",
-      "source": "MoonRead_EPUB_Review_Cases_v1（审查方提供，EPUBCheck 5.3.0 零 error）",
+      "license": "Apache-2.0",
+      "source": "自建：tools/gen_review_cases.py（行为等价的最小复核样本）",
       "expect": {
         "title": "Independent",
         "chapters": 1,
@@ -435,13 +435,13 @@
           "ABCD"
         ]
       },
-      "sha256": "d22007f1684da3d581ccbeb8ed0fc19ca318c7973d7f65c8a26df10d0d5a4bff"
+      "sha256": "e146d2131023a4d65e0d98cbbd85b505c5132604f06cb52f44463878150c0429"
     },
     {
       "file": "books/mixed.epub",
       "name": "mixed",
-      "license": "未单独声明，随审查报告用于回归",
-      "source": "MoonRead_EPUB_Review_Cases_v1（审查方提供，EPUBCheck 5.3.0 零 error）",
+      "license": "Apache-2.0",
+      "source": "自建：tools/gen_review_cases.py（行为等价的最小复核样本）",
       "expect": {
         "title": "Sample",
         "chapters": 1,
@@ -465,13 +465,13 @@
           "Chapter one"
         ]
       },
-      "sha256": "032905c24e01a1b7d10c38fb268c4bbf3767c970e34493befbf5e50a7f7e0807"
+      "sha256": "91a7b610c6049836c9d36206bf98da6277db7acf0c5eb586f619ad2dd18ed8a6"
     },
     {
       "file": "books/nav-alternate.epub",
       "name": "nav-alternate",
-      "license": "未单独声明，随审查报告用于回归",
-      "source": "MoonRead_EPUB_Review_Cases_v1（审查方提供，EPUBCheck 5.3.0 零 error）",
+      "license": "Apache-2.0",
+      "source": "自建：tools/gen_review_cases.py（行为等价的最小复核样本）",
       "expect": {
         "title": "Independent",
         "chapters": 1,
@@ -487,13 +487,13 @@
           "Illustrations"
         ]
       },
-      "sha256": "2547c39850ab36f9b3db21d506fe295860ba8fe8b7ae40a669c82ba358605de6"
+      "sha256": "20e327eaba05a3f34f0cfa3e885583991fc1d1d4e2e7873290099db71198b27b"
     },
     {
       "file": "books/nav-aux.epub",
       "name": "nav-aux",
-      "license": "未单独声明，随审查报告用于回归",
-      "source": "MoonRead_EPUB_Review_Cases_v1（审查方提供，EPUBCheck 5.3.0 零 error）",
+      "license": "Apache-2.0",
+      "source": "自建：tools/gen_review_cases.py（行为等价的最小复核样本）",
       "expect": {
         "title": "Independent",
         "chapters": 1,
@@ -512,13 +512,13 @@
           "Answers"
         ]
       },
-      "sha256": "07a02cacbeac30b3225f68396227e86212c626f787f4df14eea84e5c3597e81a"
+      "sha256": "7e3200260f23b555d72bfa50fb75fa806da8f3269dedf198480e15e0b582fc90"
     },
     {
       "file": "books/ocf-prefix.epub",
       "name": "ocf-prefix",
-      "license": "未单独声明，随审查报告用于回归",
-      "source": "MoonRead_EPUB_Review_Cases_v1（审查方提供，EPUBCheck 5.3.0 零 error）",
+      "license": "Apache-2.0",
+      "source": "自建：tools/gen_review_cases.py（行为等价的最小复核样本）",
       "expect": {
         "title": "Title",
         "chapters": 1,
@@ -536,13 +536,13 @@
           ]
         ]
       },
-      "sha256": "f41a936de8a41920ae366d0f1c551bf8f695007ac3593d8f19e766edfbdb145e"
+      "sha256": "ec4ffe27386aab5a1c5d971646767ddfd22bcf814ef55081c8edd9c6e09ac850"
     },
     {
       "file": "books/pageextra.epub",
       "name": "pageextra",
-      "license": "未单独声明，随审查报告用于回归",
-      "source": "MoonRead_EPUB_Review_Cases_v1（审查方提供，EPUBCheck 5.3.0 零 error）",
+      "license": "Apache-2.0",
+      "source": "自建：tools/gen_review_cases.py（行为等价的最小复核样本）",
       "expect": {
         "title": "Title",
         "chapters": 1,
@@ -563,13 +563,13 @@
           "Appendix"
         ]
       },
-      "sha256": "e2e4a5115bc0bd9c76a857247a8b013ca898574af3089fa62f425b99c0ff3729"
+      "sha256": "a58874a4164ccf41897779fdc9b9c1b8c8e8f0d0c922da1a734c1b6994631e52"
     },
     {
       "file": "books/pecorrect.epub",
       "name": "pecorrect",
-      "license": "未单独声明，随审查报告用于回归",
-      "source": "MoonRead_EPUB_Review_Cases_v1（审查方提供，EPUBCheck 5.3.0 零 error）",
+      "license": "Apache-2.0",
+      "source": "自建：tools/gen_review_cases.py（行为等价的最小复核样本）",
       "expect": {
         "title": "Moon",
         "chapters": 1,
@@ -583,13 +583,13 @@
       "verify": {
         "title_equals": "Moon"
       },
-      "sha256": "26db51c2e2bea25058c00d1c5b5f0ba1209b9bbac246b81ab2286d986ffd18b5"
+      "sha256": "f765c7c1436260cd4f54163561b6a29591d6306fd12fa67fbd046ccb5e3c35c0"
     },
     {
       "file": "books/rootfileencoded.epub",
       "name": "rootfileencoded",
-      "license": "未单独声明，随审查报告用于回归",
-      "source": "MoonRead_EPUB_Review_Cases_v1（审查方提供，EPUBCheck 5.3.0 零 error）",
+      "license": "Apache-2.0",
+      "source": "自建：tools/gen_review_cases.py（行为等价的最小复核样本）",
       "expect": {
         "title": "Title",
         "chapters": 1,
@@ -607,13 +607,13 @@
           ]
         ]
       },
-      "sha256": "99c5c5bb9ddd63feac5e9acc97cbf4c19c92bd3bd57e43b2c2c9bbf2fc230047"
+      "sha256": "1ac9ded29c8d35f07083b69389d650e83be18fa8cddb9dbbe1efe734973b9ecd"
     },
     {
       "file": "books/tilde.epub",
       "name": "tilde",
-      "license": "未单独声明，随审查报告用于回归",
-      "source": "MoonRead_EPUB_Review_Cases_v1（审查方提供，EPUBCheck 5.3.0 零 error）",
+      "license": "Apache-2.0",
+      "source": "自建：tools/gen_review_cases.py（行为等价的最小复核样本）",
       "expect": {
         "title": "Title",
         "chapters": 1,
@@ -634,13 +634,13 @@
           "~Book/Text/appendix.xhtml#%E6%B3%A8"
         ]
       },
-      "sha256": "373d857877ea125a6f12bf1f434c3ad5e5e448cf921c07abe6506f3941511ab3"
+      "sha256": "562b253faf532ecc20d98bf1d81f0f5e47d581a82f92d7149077a32b197ccba0"
     },
     {
       "file": "books/uid-second-no-h1.epub",
       "name": "uid-second-no-h1",
-      "license": "未单独声明，随审查报告用于回归",
-      "source": "MoonRead_EPUB_Review_Cases_v1（审查方提供，EPUBCheck 5.3.0 零 error）",
+      "license": "Apache-2.0",
+      "source": "自建：tools/gen_review_cases.py（行为等价的最小复核样本）",
       "expect": {
         "title": "Independent",
         "chapters": 1,
@@ -656,13 +656,13 @@
           "Read"
         ]
       },
-      "sha256": "42cbe1765f901b128e5b9621ee3ae011e8070e6596c5434ef51935dd527f6c9e"
+      "sha256": "1383b5703fbc676e4301b2233cb35950a596d8e5095d9f0c81cf58050e6626df"
     },
     {
       "file": "books/utf16-opf.epub",
       "name": "utf16-opf",
-      "license": "未单独声明，随审查报告用于回归",
-      "source": "MoonRead_EPUB_Review_Cases_v1（审查方提供，EPUBCheck 5.3.0 零 error）",
+      "license": "Apache-2.0",
+      "source": "自建：tools/gen_review_cases.py（行为等价的最小复核样本）",
       "expect": {
         "title": "Independent",
         "chapters": 1,
@@ -681,13 +681,13 @@
           ]
         ]
       },
-      "sha256": "5e5c77b7078026d6722e81ad07efc42c71bc1dd346e517fbc70fa21bbb0c7671"
+      "sha256": "40d12ab4e9449c0df8b19430feb5792f1724785e68d911310f235bb7d7b3d0bc"
     },
     {
       "file": "books/utf16css.epub",
       "name": "utf16css",
-      "license": "未单独声明，随审查报告用于回归",
-      "source": "MoonRead_EPUB_Review_Cases_v1（审查方提供，EPUBCheck 5.3.0 零 error）",
+      "license": "Apache-2.0",
+      "source": "自建：tools/gen_review_cases.py（行为等价的最小复核样本）",
       "expect": {
         "title": "MoonRead 样例",
         "chapters": 2,
@@ -706,13 +706,13 @@
           ]
         ]
       },
-      "sha256": "ee4408f05d1d22b2d6f430918a3a095b4dd505676cbd2233f32b3e8039a598f6"
+      "sha256": "d6c591ddf52739614fd57012132d38b343b6dc2d59eb3508f5bd9a7a6209cd0a"
     },
     {
       "file": "books/utf8bom-opf.epub",
       "name": "utf8bom-opf",
-      "license": "未单独声明，随审查报告用于回归",
-      "source": "MoonRead_EPUB_Review_Cases_v1（审查方提供，EPUBCheck 5.3.0 零 error）",
+      "license": "Apache-2.0",
+      "source": "自建：tools/gen_review_cases.py（行为等价的最小复核样本）",
       "expect": {
         "title": "Independent",
         "chapters": 1,
@@ -730,13 +730,13 @@
           ]
         ]
       },
-      "sha256": "4b4bde32dcb353bbfdb0be55f44a446eb92e0e31f7f8a4156d199cca565281a2"
+      "sha256": "6dbc9579d80cbeeb5cdc207602a367c1faf9ab65f6b712f97c1cad13b1db802f"
     },
     {
       "file": "books/vector.epub",
       "name": "vector",
-      "license": "未单独声明，随审查报告用于回归",
-      "source": "MoonRead_EPUB_Review_Cases_v1（审查方提供，EPUBCheck 5.3.0 零 error）",
+      "license": "Apache-2.0",
+      "source": "自建：tools/gen_review_cases.py（行为等价的最小复核样本）",
       "expect": {
         "title": "Independent",
         "chapters": 1,
@@ -754,13 +754,13 @@
         ],
         "min_pages_total": 1
       },
-      "sha256": "76c0b211bcdb339bef91c5ab3bf94df47e79fa3150eda0f7a3c944cd745e8120"
+      "sha256": "6b762264c8e52779a3014dd27840bbf95257bf96bdeb9e529d2f169f95f5b3b4"
     },
     {
       "file": "books/whitespace.epub",
       "name": "whitespace",
-      "license": "未单独声明，随审查报告用于回归",
-      "source": "MoonRead_EPUB_Review_Cases_v1（审查方提供，EPUBCheck 5.3.0 零 error）",
+      "license": "Apache-2.0",
+      "source": "自建：tools/gen_review_cases.py（行为等价的最小复核样本）",
       "expect": {
         "title": "Title",
         "chapters": 1,
@@ -781,7 +781,7 @@
           "Appendix"
         ]
       },
-      "sha256": "6f7d06d9be2edb3f332fff1621b3c4c34e81e72b4ca98fd010484f9f2234438a"
+      "sha256": "8cca073bedcab49fef0c7209b57053274d224d6ca73c437f37c171b532651902"
     }
   ]
 }

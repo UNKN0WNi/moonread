@@ -28,6 +28,8 @@ pub fn media_type_base(String) -> String
 
 pub fn media_type_of(String) -> String
 
+pub fn process_css(String, String, (String) -> Bool, Bool) -> (String, Array[String])
+
 pub fn resolve(String, String) -> ResourceRef
 
 pub fn resolve_dir(String, String) -> ResourceRef

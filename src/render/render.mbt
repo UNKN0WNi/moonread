@@ -255,13 +255,55 @@ pub fn measure(
   b : Backend,
   req : RenderRequest,
 ) -> Result[Array[MeasuredBlock], String] {
+  measure_with_options(b, req, default_render_options())
+}
+
+///|
+/// 带选项的度量入口：真实字形 advance、CJK 禁则/挤压、竖排与外部 CSS。
+/// 默认选项与 `measure` 完全等价（保持历史确定性输出）。
+pub fn measure_with_options(
+  b : Backend,
+  req : RenderRequest,
+  opts : RenderOptions,
+) -> Result[Array[MeasuredBlock], String] {
   match b {
-    Null => measure_null(req)
-    Crater =>
-      Err(
-        "Crater 后端尚未接入：需要 html5-mbt + css + crater-renderer（清单见 docs/RENDER-BACKEND.md）。src/zipio 只有 ZIP 解压，与排版无关。在此之前请使用 Backend::Null。",
-      )
+    Null => measure_null_with(req, opts)
+    Crater => crater_measure(req, opts)
   }
+}
+
+///|
+/// 折行上下文：把旧 `chars_per_line` 近似与新的 options 统一起来。
+priv struct LineCtx {
+  cpl : Int32
+  req_width : Double
+  opts : RenderOptions
+  metrics : GlyphMetrics
+  legacy : Bool
+}
+
+///|
+fn advance_fn_of(m : GlyphMetrics) -> (Char) -> Double {
+  fn(c : Char) -> Double { advance_of_char(m, c) }
+}
+
+///|
+fn lines_in(ctx : LineCtx, text : String) -> Int32 {
+  if ctx.legacy {
+    return lines_of(text, ctx.cpl)
+  }
+  if ctx.opts.writing_mode == "vertical-rl" {
+    let cap = if ctx.opts.viewport_height > 0.0 {
+      ctx.opts.viewport_height
+    } else {
+      ctx.req_width
+    }
+    return @cjk.break_lines(text, cap, advance_fn_of(ctx.metrics)).length()
+  }
+  if ctx.opts.kinsoku || ctx.opts.punctuation_squeeze {
+    return @cjk.break_lines(text, ctx.req_width, advance_fn_of(ctx.metrics)).length()
+  }
+  lines_with_metrics(text, ctx.req_width, ctx.metrics)
 }
 
 ///| 确定性度量：把 DOM 里的「叶子块」按顺序转成 `paginate.Block`。
@@ -274,7 +316,10 @@ pub fn measure(
 
 ///|
 /// 三端结果一致（native/js/wasm）。
-fn measure_null(req : RenderRequest) -> Result[Array[MeasuredBlock], String] {
+fn measure_null_with(
+  req : RenderRequest,
+  opts : RenderOptions,
+) -> Result[Array[MeasuredBlock], String] {
   if req.viewport_width <= 0.0 {
     return Err(
       "视口宽度必须为正，实际 " + req.viewport_width.to_string(),
@@ -286,18 +331,31 @@ fn measure_null(req : RenderRequest) -> Result[Array[MeasuredBlock], String] {
   if req.line_height <= 0.0 {
     return Err("行高必须为正，实际 " + req.line_height.to_string())
   }
-  if req.avg_char_width_ratio <= 0.0 {
+  let has_metrics = opts.metrics is Some(_)
+  if !has_metrics && req.avg_char_width_ratio <= 0.0 {
     return Err(
       "平均字宽系数必须为正，实际 " +
       req.avg_char_width_ratio.to_string(),
     )
   }
-  let unit = req.font_size_px * req.avg_char_width_ratio
+  let metrics = match opts.metrics {
+    Some(m) => m
+    None => default_glyph_metrics(req.font_size_px, req.avg_char_width_ratio)
+  }
+  let unit = if req.avg_char_width_ratio > 0.0 {
+    req.font_size_px * req.avg_char_width_ratio
+  } else {
+    metrics.default_advance
+  }
   let mut chars_per_line = 0
   while (chars_per_line + 1).to_double() * unit <= req.viewport_width {
     chars_per_line = chars_per_line + 1
   }
-  if chars_per_line <= 0 {
+  let legacy = !has_metrics &&
+    !opts.kinsoku &&
+    !opts.punctuation_squeeze &&
+    opts.writing_mode != "vertical-rl"
+  if legacy && chars_per_line <= 0 {
     return Err(
       "视口宽度放不下哪怕一个字符（宽度 " +
       req.viewport_width.to_string() +
@@ -305,6 +363,16 @@ fn measure_null(req : RenderRequest) -> Result[Array[MeasuredBlock], String] {
       unit.to_string() +
       "）",
     )
+  }
+  if !legacy && req.viewport_width <= 0.0 {
+    return Err("视口宽度必须为正")
+  }
+  let ctx = LineCtx::{
+    cpl: chars_per_line,
+    req_width: req.viewport_width,
+    opts,
+    metrics,
+    legacy,
   }
   let out : Array[MeasuredBlock] = []
   let body = find_body(req.doc)
@@ -315,7 +383,7 @@ fn measure_null(req : RenderRequest) -> Result[Array[MeasuredBlock], String] {
   // 关键：用 body 在**整棵文档**里的真实路径做起点，而不是空串。
   // 否则度量块路径是 p[1]，而 rules 记录的是 body[1]/p[1]，永远匹配不上。
   let body_path = @xml.path_of_first(req.doc, "body")
-  collect_leaf_blocks(body, body_path, out, chars_per_line, req.line_height, 0)
+  collect_leaf_blocks(body, body_path, out, ctx, req.line_height, 0)
   Ok(out)
 }
 
@@ -335,7 +403,7 @@ fn collect_leaf_blocks(
   el : @xml.Element,
   my_path : String,
   out : Array[MeasuredBlock],
-  chars_per_line : Int32,
+  ctx : LineCtx,
   line_height : Double,
   list_depth : Int32,
 ) -> Unit {
@@ -345,11 +413,11 @@ fn collect_leaf_blocks(
   if tag_l == "figure" || tag_l == "svg" || tag_l == "math" || tag_l == "table" {
     // 画布、公式与表格（含 caption）是一个不可拆的整体：内部标题/图元不能
     // 被拆成多个可分页块，否则页边界会把一幅图或一张表切到两页（R1/REN-03）。
-    out.push(measure_one(el, my_path, chars_per_line, line_height))
+    out.push(measure_one(el, my_path, ctx, line_height))
     return
   }
   if is_block_tag(el.tag) && !has_block_child {
-    out.push(measure_one(el, my_path, chars_per_line, line_height))
+    out.push(measure_one(el, my_path, ctx, line_height))
     return
   }
   let mut idx = 0
@@ -378,21 +446,15 @@ fn collect_leaf_blocks(
           @xml.attr_ci(child, "id") != None {
           // 只有遇到真正的块边界才切断 pending；相邻行内元素合并为同一个
           // 文本块，避免 `<span>A</span> <span>B</span>` 被拆成两块（REN-03）。
-          flush_text(
-            pending, my_path, text_idx, out, chars_per_line, line_height,
-          )
+          flush_text(pending, my_path, text_idx, out, ctx, line_height)
           if @util.trim(pending).length() > 0 {
             text_idx = text_idx + 1
           }
           pending = ""
           if is_list_tag(child.tag) {
-            collect_list(
-              child, cp, out, chars_per_line, line_height, list_depth,
-            )
+            collect_list(child, cp, out, ctx, line_height, list_depth)
           } else {
-            collect_leaf_blocks(
-              child, cp, out, chars_per_line, line_height, list_depth,
-            )
+            collect_leaf_blocks(child, cp, out, ctx, line_height, list_depth)
           }
         } else {
           pending = pending + text_of(child)
@@ -400,7 +462,7 @@ fn collect_leaf_blocks(
       }
     }
   }
-  flush_text(pending, my_path, text_idx, out, chars_per_line, line_height)
+  flush_text(pending, my_path, text_idx, out, ctx, line_height)
 }
 
 ///|
@@ -409,7 +471,7 @@ fn flush_text(
   parent_path : String,
   text_idx : Int32,
   out : Array[MeasuredBlock],
-  chars_per_line : Int32,
+  ctx : LineCtx,
   line_height : Double,
 ) -> Unit {
   let trimmed = @util.trim(raw)
@@ -418,7 +480,7 @@ fn flush_text(
     out.push(MeasuredBlock::{
       path,
       block: @paginate.with_text(
-        text_block_of(path, trimmed, chars_per_line, line_height),
+        text_block_of(path, trimmed, ctx, line_height),
         trimmed,
       ),
     })
@@ -452,7 +514,7 @@ fn emit_list_item(
   li : @xml.Element,
   cp : String,
   out : Array[MeasuredBlock],
-  chars_per_line : Int32,
+  ctx : LineCtx,
   line_height : Double,
   depth : Int32,
   item : Int32,
@@ -476,19 +538,12 @@ fn emit_list_item(
         let tag = @util.ascii_lower(@xml.local_name(child.tag))
         if is_list_tag(child.tag) {
           flush_list_segment(
-            buf, cp, seg, out, chars_per_line, line_height, depth, item, ordered,
+            buf, cp, seg, out, ctx, line_height, depth, item, ordered,
           )
           buf = ""
           let nested_cp = @xml.child_path(cp, child.tag, this_idx)
           seg = seg + 1
-          collect_list(
-            child,
-            nested_cp,
-            out,
-            chars_per_line,
-            line_height,
-            depth + 1,
-          )
+          collect_list(child, nested_cp, out, ctx, line_height, depth + 1)
         } else if tag == "br" {
           // `text_of(<br>)` 看不到父节点里的 br 标记，这里单独补上（R4）。
           buf = buf + BR_MARK.to_string()
@@ -498,12 +553,12 @@ fn emit_list_item(
           // R9：li 内两个 p 不能压成 FirstSecond。块级子节点各自成为
           // 一个续段，保留边界与顺序；第一段仍持有列表编号。
           flush_list_segment(
-            buf, cp, seg, out, chars_per_line, line_height, depth, item, ordered,
+            buf, cp, seg, out, ctx, line_height, depth, item, ordered,
           )
           seg = seg + 1
           buf = text_of(child)
           flush_list_segment(
-            buf, cp, seg, out, chars_per_line, line_height, depth, item, ordered,
+            buf, cp, seg, out, ctx, line_height, depth, item, ordered,
           )
           seg = seg + 1
           buf = ""
@@ -513,9 +568,7 @@ fn emit_list_item(
       }
     }
   }
-  flush_list_segment(
-    buf, cp, seg, out, chars_per_line, line_height, depth, item, ordered,
-  )
+  flush_list_segment(buf, cp, seg, out, ctx, line_height, depth, item, ordered)
 }
 
 ///|
@@ -524,7 +577,7 @@ fn flush_list_segment(
   cp : String,
   seg : Int32,
   out : Array[MeasuredBlock],
-  chars_per_line : Int32,
+  ctx : LineCtx,
   line_height : Double,
   depth : Int32,
   item : Int32,
@@ -537,7 +590,7 @@ fn flush_list_segment(
   let path = if seg == 0 { cp } else { cp + "/#cont" + seg.to_string() }
   // 续文块不重复列表标记，否则一个 li 会被画成多个编号。
   let show_marker = seg == 0
-  let lines = lines_of(text, chars_per_line)
+  let lines = lines_in(ctx, text)
   let block = @paginate.with_text(
     @paginate.list_block(
       path,
@@ -563,7 +616,7 @@ fn collect_list(
   el : @xml.Element,
   my_path : String,
   out : Array[MeasuredBlock],
-  chars_per_line : Int32,
+  ctx : LineCtx,
   line_height : Double,
   depth : Int32,
 ) -> Unit {
@@ -614,21 +667,12 @@ fn collect_list(
               }
             None => item
           }
-          emit_list_item(
-            li, cp, out, chars_per_line, line_height, depth, li_item, ordered,
-          )
+          emit_list_item(li, cp, out, ctx, line_height, depth, li_item, ordered)
           item = if reversed { li_item - 1 } else { li_item + 1 }
         } else {
           let cp = @xml.child_path(my_path, li.tag, idx)
           idx = idx + 1
-          collect_leaf_blocks(
-            li,
-            cp,
-            out,
-            chars_per_line,
-            line_height,
-            depth + 1,
-          )
+          collect_leaf_blocks(li, cp, out, ctx, line_height, depth + 1)
         }
       @xml.EText(_) => ()
       @xml.EPi(_, _) => ()
@@ -640,7 +684,7 @@ fn collect_list(
 fn measure_one(
   el : @xml.Element,
   path : String,
-  chars_per_line : Int32,
+  ctx : LineCtx,
   line_height : Double,
 ) -> MeasuredBlock {
   let tag = @util.ascii_lower(@xml.local_name(el.tag))
@@ -671,7 +715,7 @@ fn measure_one(
     }
   } else if is_heading(el.tag) {
     let text = collapsed_text(el)
-    let lines = lines_of(text, chars_per_line)
+    let lines = lines_in(ctx, text)
     let scale = heading_scale(tag)
     MeasuredBlock::{
       path,
@@ -720,7 +764,7 @@ fn measure_one(
     MeasuredBlock::{
       path,
       block: @paginate.with_text(
-        text_block_of(path, text, chars_per_line, line_height),
+        text_block_of(path, text, ctx, line_height),
         text,
       ),
     }
@@ -729,7 +773,7 @@ fn measure_one(
     MeasuredBlock::{
       path,
       block: @paginate.with_text(
-        text_block_of(path, text, chars_per_line, line_height),
+        text_block_of(path, text, ctx, line_height),
         text,
       ),
     }
@@ -740,10 +784,10 @@ fn measure_one(
 fn text_block_of(
   path : String,
   text : String,
-  chars_per_line : Int32,
+  ctx : LineCtx,
   line_height : Double,
 ) -> @paginate.Block {
-  let lines = lines_of(text, chars_per_line)
+  let lines = lines_in(ctx, text)
   @paginate.text_block(path, lines, line_height)
 }
 

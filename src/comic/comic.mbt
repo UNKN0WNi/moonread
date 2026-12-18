@@ -115,11 +115,24 @@ pub fn open(a : @container.Archive) -> ComicBook {
   let pages : Array[ComicPage] = []
   let mut i = 0
   while i < picked.length() {
+    let mut w = 0.0
+    let mut h = 0.0
+    match @container.read_bytes(a, picked[i]) {
+      Ok(bytes) =>
+        match image_dimensions(bytes) {
+          Some(d) => {
+            w = d.0
+            h = d.1
+          }
+          None => ()
+        }
+      Err(_) => ()
+    }
     pages.push(ComicPage::{
       path: picked[i],
       index: i,
-      width_hint: 0.0,
-      height_hint: 0.0,
+      width_hint: w,
+      height_hint: h,
     })
     i = i + 1
   }

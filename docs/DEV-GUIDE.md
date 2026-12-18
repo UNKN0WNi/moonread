@@ -86,8 +86,10 @@ pkgtype(kind: "executable")
 
 - `page.width_mm/height_mm/margin_*_mm/direction`：直接进 `PagePolicy`；
 - `typography.font_size_pt/line_height/paragraph_spacing_em`：进度量请求与分页策略；
-- `page.column_gap_mm`：已写入 `PagePolicy`，但内核当前只有单栏排版，
-  多栏尚未实现，因此该字段**暂时不改变输出**；不要把它当作已生效的调参项。
+- `page.column_gap_mm` / `page.columns`：多栏排布已实现（`column_width` +
+  `PageFlow`），`column_gap_mm` 决定栏间距；
+- `page.orphan_min` / `page.widow_min`：进入 `PagePolicy`，控制被拆块的孤行/寡行；
+- `page.writing_mode`：`vertical-rl` 启用竖排度量与 CJK 禁则/标点挤压。
 
 以下字段由**宿主**消费，内核只做解析、校验和持久化，不读它们的值：
 
@@ -95,9 +97,8 @@ pkgtype(kind: "executable")
 - `typography.font_family`（字体解析交给后端/宿主）；
 - `behavior.*`、`storage.*`（阅读模式、预取、动画、进度落盘策略）。
 
-`orphan_min` / `widow_min` / 页眉页脚模板目前由 `to_page_policy` 固定为
-`2 / 2 / 空 / "{page} / {total}"`，配置 schema 里没有对应字段；改动需同时扩展
-schema 与字段表，不是宿主可直接调的选项。
+页眉页脚模板仍由 `to_page_policy` 固定为 `空 / "{page} / {total}"`，
+配置 schema 里暂未提供对应字段。
 
 ## 6. 提交前检查清单
 

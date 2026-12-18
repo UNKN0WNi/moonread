@@ -124,6 +124,32 @@
             "ltr",
             "rtl"
           ]
+        },
+        "columns": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4,
+          "description": "多栏数量。1 为单栏；>1 时每页依次排若干栏，栏间距取 column_gap_mm。"
+        },
+        "orphan_min": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10,
+          "description": "块被拆分时前一页至少保留的行数（CSS orphans）。"
+        },
+        "widow_min": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10,
+          "description": "块被拆分时后一页至少保留的行数（CSS widows）。"
+        },
+        "writing_mode": {
+          "type": "string",
+          "enum": [
+            "horizontal-tb",
+            "vertical-rl"
+          ],
+          "description": "书写模式。vertical-rl 启用竖排度量与 CJK 禁则/标点挤压。"
         }
       },
       "patternProperties": {

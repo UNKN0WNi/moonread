@@ -1,0 +1,29 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "moonread/moonread/src/cjk"
+
+// Values
+pub fn break_lines(String, Double, (Char) -> Double) -> Array[String]
+
+pub fn can_break_between(Char, Char) -> Bool
+
+pub fn is_fullwidth_punct(Char) -> Bool
+
+pub fn is_line_end_forbidden(Char) -> Bool
+
+pub fn is_line_start_forbidden(Char) -> Bool
+
+pub fn ruby_fallback_text(String, String) -> String
+
+pub fn ruby_width(String, String, (Char) -> Double, Double) -> Double
+
+pub fn squeeze_factor(Char, Char?, Char?) -> Double
+
+pub fn vertical_columns(String, Double, (Char) -> Double) -> Int32
+
+// Errors
+
+// Types and methods
+
+// Type aliases
+
+// Traits

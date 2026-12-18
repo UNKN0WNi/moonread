@@ -1,0 +1,5 @@
+// 用户批注 / 高亮（与 rules 的 annotate 规则动作区分）。
+import {
+  "moonread/moonread/src/util",
+  "moonread/moonread/src/jsonio",
+}

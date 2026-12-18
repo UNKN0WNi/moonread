@@ -19,6 +19,7 @@ fn page_limit(height_mm : Double) -> @paginate.PagePolicy {
     widow_min: p.widow_min,
     break_after_chapter_start: p.break_after_chapter_start,
     honor_rtl: false,
+    columns: p.columns,
   }
 }
 
@@ -39,6 +40,7 @@ fn no_break_policy() -> @paginate.PagePolicy {
     widow_min: 0,
     break_after_chapter_start: false,
     honor_rtl: false,
+    columns: p.columns,
   }
 }
 
@@ -248,6 +250,7 @@ test "break_after_chapter_start=false 时章节不强制新页" {
     widow_min: 0,
     break_after_chapter_start: false,
     honor_rtl: false,
+    columns: base.columns,
   }
   let blocks = [
     @paginate.text_block("a", 10, 1.0),
@@ -402,6 +405,7 @@ test "页眉页脚模板变量" {
       widow_min: p.widow_min,
       break_after_chapter_start: p.break_after_chapter_start,
       honor_rtl: p.honor_rtl,
+      columns: p.columns,
     },
     r,
     "第一章",
@@ -424,6 +428,7 @@ test "页眉页脚模板变量" {
       widow_min: p.widow_min,
       break_after_chapter_start: p.break_after_chapter_start,
       honor_rtl: p.honor_rtl,
+      columns: p.columns,
     },
     r,
     "第一章",
@@ -457,6 +462,7 @@ test "RTL 影响内外边距" {
     widow_min: ltr.widow_min,
     break_after_chapter_start: ltr.break_after_chapter_start,
     honor_rtl: true,
+    columns: ltr.columns,
   }
   assert_true(
     @paginate.approx_eq(@paginate.content_indent(p), p.margin_outer),
@@ -633,6 +639,7 @@ test "T3 等高块被替换时不变式必须失败" {
             continues: false,
             is_continuation: false,
             seq: 0,
+            column: 0,
           },
           @paginate.PlacedFragment::{
             block_id: "a",
@@ -642,6 +649,7 @@ test "T3 等高块被替换时不变式必须失败" {
             continues: false,
             is_continuation: false,
             seq: 1,
+            column: 0,
           },
         ],
       },
@@ -678,6 +686,7 @@ test "T3 页内几何不自洽时单调不变式失败" {
             continues: false,
             is_continuation: false,
             seq: 0,
+            column: 0,
           },
           @paginate.PlacedFragment::{
             block_id: "b",
@@ -687,6 +696,7 @@ test "T3 页内几何不自洽时单调不变式失败" {
             continues: false,
             is_continuation: false,
             seq: 1,
+            column: 0,
           },
         ],
       },
@@ -734,4 +744,65 @@ test "R13 连续标题链不被第二个标题拆开" {
     msg="应同页，实际 " + result.pages.length().to_string(),
   )
   assert_true(result.pages[0].fragments.length() == 3, msg="三段都在首页")
+}
+
+///|
+test "P2 多栏：每页按 columns 栏排布并记录 column 下标" {
+  let p1 = page_limit(10.0)
+  let p2 = @paginate.PagePolicy::{ ..p1, columns: 2, }
+  let blocks = [
+    @paginate.text_block("a", 15, 1.0),
+    @paginate.text_block("b", 5, 1.0),
+  ]
+  let r = @paginate.paginate(blocks, p2)
+  assert_true(
+    @paginate.page_count(r) == 1,
+    msg="两栏合计 20 行可放一页",
+  )
+  assert_true(
+    @paginate.approx_eq(r.pages[0].used, 20.0),
+    msg="used 为栏高总和",
+  )
+  assert_true(r.pages[0].fragments[0].column == 0, msg="首片段在第 0 栏")
+  let mut has_col1 = false
+  for f in r.pages[0].fragments {
+    if f.column == 1 {
+      has_col1 = true
+    }
+  }
+  assert_true(has_col1, msg="溢出内容进入第 1 栏")
+  assert_true(
+    @paginate.check_all_invariants(blocks, p2).length() == 0,
+    msg="多栏满足四条不变式",
+  )
+}
+
+///|
+test "P2 多栏：显式断页仍结束整页而不是下一栏" {
+  let p = @paginate.PagePolicy::{ ..page_limit(10.0), columns: 2, }
+  let a = @paginate.text_block("a", 3, 1.0)
+  let b = @paginate.with_break_before(@paginate.text_block("b", 3, 1.0))
+  let r = @paginate.paginate([a, b], p)
+  assert_true(@paginate.page_count(r) == 2, msg="break-before 起新页")
+  assert_true(
+    @paginate.check_all_invariants([a, b], p).length() == 0,
+    msg="不变式保持",
+  )
+}
+
+///|
+test "P2 多栏：栏宽扣除 column_gap 后平分" {
+  let p = @paginate.PagePolicy::{
+    ..@paginate.default_policy(),
+    page_width: 200.0,
+    margin_inner: 10.0,
+    margin_outer: 10.0,
+    column_gap: 20.0,
+    columns: 2,
+  }
+  // 内容宽 180，扣 20 间距后每栏 80
+  assert_true(
+    @paginate.approx_eq(@paginate.column_width(p), 80.0),
+    msg="每栏 80px，实际 " + @paginate.column_width(p).to_string(),
+  )
 }

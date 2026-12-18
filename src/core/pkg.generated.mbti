@@ -3,10 +3,12 @@ package "moonread/moonread/src/core"
 
 import {
   "moonbitlang/core/debug",
+  "moonread/moonread/src/annotation",
   "moonread/moonread/src/bookmark",
   "moonread/moonread/src/config",
   "moonread/moonread/src/container",
   "moonread/moonread/src/epub",
+  "moonread/moonread/src/jsonio",
   "moonread/moonread/src/paginate",
   "moonread/moonread/src/paginator",
   "moonread/moonread/src/render",
@@ -16,13 +18,31 @@ import {
 }
 
 // Values
+pub fn add_annotation(@annotation.Store, String, String, Int32, Int32, String, String, String) -> Int32
+
 pub fn add_bookmark(@bookmark.Store, String, String, @paginator.Locator, String) -> Int32
 
 pub fn anchor_offset_on_page(ChapterPages, Int32, String) -> Int32
 
+pub fn anchors_to_json(ChapterPages) -> @jsonio.Json
+
+pub fn annotation_page(ChapterPages, @annotation.Annotation) -> Int32
+
+pub fn annotations(@annotation.Store) -> Array[@annotation.Annotation]
+
+pub fn annotations_from_json(String) -> Result[@annotation.Store, String]
+
+pub fn annotations_to_json(@annotation.Store) -> String
+
+pub fn backend_from_name(String) -> Result[@render.Backend, String]
+
 pub fn block_ids_on_page(ChapterPages, Int32) -> Array[String]
 
 pub fn book_key(Book) -> String
+
+pub fn book_metadata_to_json(Book) -> String
+
+pub fn book_report_to_json(Book) -> String
 
 pub fn bookmarks(@bookmark.Store) -> Array[@bookmark.Bookmark]
 
@@ -34,9 +54,13 @@ pub fn chapter_count(Book) -> Int32
 
 pub fn chapter_index_of_path(Book, String) -> Int32
 
+pub fn chapter_pages_to_json(ChapterPages) -> String
+
 pub fn chapter_title(Book, Int32) -> String
 
 pub fn chapters(Book) -> Array[String]
+
+pub fn css_bundle_for_book(Book) -> (Array[String], Array[String])
 
 pub fn current_page(Reader, ChapterPages) -> Result[@paginate.Page, String]
 
@@ -46,6 +70,8 @@ pub fn goto_chapter(Reader, Int32) -> Result[Reader, String]
 
 pub fn kernel_info() -> String
 
+pub fn new_annotations(String) -> @annotation.Store
+
 pub fn new_bookmarks(String) -> @bookmark.Store
 
 pub fn new_reader(Book) -> Reader
@@ -53,6 +79,12 @@ pub fn new_reader(Book) -> Reader
 pub fn next_page(Reader) -> Result[Reader, String]
 
 pub fn open_book(@container.Archive, @config.Config, @rules.RuleSet, @render.Backend) -> Result[Book, String]
+
+pub fn open_book_from_bytes(String, Bytes, @config.Config, @rules.RuleSet, @render.Backend) -> Result[Book, String]
+
+pub fn open_book_from_bytes_budget(String, Bytes, @config.Config, @rules.RuleSet, @render.Backend, Int32) -> Result[Book, String]
+
+pub fn open_book_from_json(String, Bytes, String, String, String) -> Result[Book, String]
 
 pub fn open_target(Book, String, String) -> Result[(ChapterPages, Int32), String]
 
@@ -66,9 +98,15 @@ pub fn pagination_stats(Book) -> (Int32, Int32)
 
 pub fn prev_page(Reader) -> Result[Reader, String]
 
+pub fn progress_from_json(String) -> Result[@paginator.Progress, String]
+
 pub fn progress_of(Reader, ChapterPages, String) -> @paginator.Progress
 
+pub fn progress_to_json(@paginator.Progress) -> String
+
 pub fn reader_chapter_count(Reader) -> Int32
+
+pub fn remove_annotation(@annotation.Store, Int32) -> (@annotation.Store, Bool)
 
 pub fn remove_bookmark(@bookmark.Store, Int32) -> (@bookmark.Store, Bool)
 
@@ -78,7 +116,13 @@ pub fn render_path(Book, String) -> Result[ChapterPages, String]
 
 pub fn restore_reader(Reader, @paginator.Progress) -> @paginator.Restore
 
+pub fn search_book(Book, String, Int32) -> Array[SearchHit]
+
+pub fn search_to_json(Book, String, Int32) -> String
+
 pub fn step(Reader, Int32) -> Result[Reader, String]
+
+pub fn toc_to_json(Book) -> String
 
 pub fn with_config(Book, @config.Config) -> Book
 
@@ -142,6 +186,18 @@ pub(all) struct Reader {
   book : Book
   chapter : Int32
   page : Int32
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct SearchHit {
+  chapter_index : Int32
+  chapter_path : String
+  chapter_title : String
+  page : Int32
+  block_path : String
+  start_offset : Int32
+  end_offset : Int32
+  snippet : String
 }
 
 // Type aliases

@@ -5,10 +5,10 @@
 ## 1. 分层与包映射
 
 ```text
-L1  util / jsonio / xml
+L1  util / jsonio / xml / cjk
 L2  container / resource / epub / comic / zipio
 L3  render
-L4  paginate / paginator / toc / bookmark / rules / config / core
+L4  paginate / paginator / toc / bookmark / annotation / rules / config / core
 应用 apps/embed-demo
 ```
 
@@ -17,6 +17,7 @@ L4  paginate / paginator / toc / bookmark / rules / config / core
 | L1 | `util` | 字符串、字符、数值、路径、JSON 辅助 |
 | L1 | `jsonio` | 严格 JSON：有序对象、严格转义、**重复键拒绝**、未知字段拒绝、**整数超出 `Int32` 直接报错不回绕**、错误位置 |
 | L1 | `xml` | XML 子集 tokenizer + tree builder，EPUB OPF / nav / NCX 的基础 |
+| L1 | `cjk` | CJK 禁则、标点挤压、竖排折行与 ruby 度量（纯规则，可独立测试） |
 | L2 | `container` | `Archive` 抽象，统一 ZIP / CBZ 暴露方式 |
 | L2 | `resource` | 相对路径、URL 编码、base64 内嵌、远程资源策略 |
 | L2 | `epub` | container.xml → OPF → spine / manifest → nav / NCX → 章节 |
@@ -27,6 +28,7 @@ L4  paginate / paginator / toc / bookmark / rules / config / core
 | L4 | `paginator` | 页码、进度、定位 |
 | L4 | `toc` | 目录树 |
 | L4 | `bookmark` | 书签与阅读位置持久化 |
+| L4 | `annotation` | 用户高亮/批注（与 rules 的 annotate 规则动作区分） |
 | L4 | `rules` | JSON 规则加载与规则应用 |
 | L4 | `config` | 严格 JSON 配置与分页参数换算 |
 | L4 | `core` | 门面：把 L2 / L3 / L4 编排成可嵌入 API |
@@ -64,11 +66,12 @@ L4  paginate / paginator / toc / bookmark / rules / config / core
 |---|---|---|
 | XML | 自实现 `src/xml` | 主线零依赖可编译；只需 XML 1.0 良构子集 |
 | ZIP | `src/zipio` 用 `hustcer/fzip` 真实解压，调用收敛在 `fzip_adapter.mbt` | 换解压后端只改一个文件，`entries_to_archive` 不受影响 |
-| 渲染 | `Backend::Null` 可测，`Backend::Crater` 留占位 | crater 公共 API 尚未稳定，先固定度量接口 |
+| 渲染 | `Backend::Null` 确定性近似；`Backend::Crater` 已接入 crater 0.19.3（单文件适配 `src/render/crater_adapter.mbt`） | 版本钉死，升级只改适配器；Null 保持跨端逐字节一致 |
+| 排版扩展 | `src/cjk` 禁则/挤压/竖排/ruby 度量 | 纯规则可单测，与分页不变式天然契合 |
 
 ## 5. 当前限制
 
-- `Backend::Crater` 尚未接入真实 crater；
-- `apps/epub-cli` 依赖 `moonbitlang/x/fs` 读磁盘文件，因此只在 native 运行；内核本身四端可编译；
-- 仓库没有 Web / 桌面 / 服务端应用壳，只有 `apps/embed-demo` 与 native 的 `apps/epub-cli`；
+- Crater 适配按块合成文档布局（非整章单次布局），后代/兄弟 CSS 选择器与浏览器仍有差异；
+- `apps/epub-cli` / `apps/kernel-json` 依赖 `moonbitlang/x/fs` 读磁盘文件，因此只在 native 运行；内核本身四端可编译；
+- 仓库没有 Web / 桌面 / 服务端应用壳，只有 `apps/embed-demo`、`apps/epub-cli`、`apps/kernel-json` 与 `packages/moonread-kernel`；
 - `moon prove` 依赖外部 SMT 求解器；`scripts/setup_solver.sh` 负责安装，`scripts/prove.sh` 负责执行，已接入 CI。

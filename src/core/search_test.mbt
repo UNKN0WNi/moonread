@@ -1,0 +1,64 @@
+///|
+test "P2 搜索：跨章命中并定位到页与块" {
+  let b = basic_book()
+  let hits = @core.search_book(b, "MoonBit", 10)
+  assert_true(hits.length() >= 1, msg="至少一个命中")
+  let h = hits[0]
+  assert_true(h.chapter_index == 0, msg="命中第一章")
+  assert_true(h.page == 0, msg="落在第 0 页")
+  assert_true(h.block_path.length() > 0, msg="带块路径")
+  assert_true(
+    h.start_offset >= 0 && h.end_offset > h.start_offset,
+    msg="偏移合法",
+  )
+  assert_true(
+    h.snippet.contains("MoonBit"),
+    msg="片段包含关键词：" + h.snippet,
+  )
+  let hits2 = @core.search_book(b, "第二章", 10)
+  assert_true(hits2.length() >= 1, msg="跨章搜索到第二章")
+  assert_true(hits2[0].chapter_index == 1, msg="第二章索引")
+  let json = @core.search_to_json(b, "MoonBit", 1)
+  match @jsonio.parse(json) {
+    Ok(@jsonio.JArr(xs)) => assert_true(xs.length() == 1, msg="limit=1 生效")
+    _ => panic()
+  }
+  assert_true(
+    @core.search_book(b, "", 10).length() == 0,
+    msg="空查询返回空",
+  )
+}
+
+///|
+test "P2 批注：门面序列化与页码换算" {
+  let b = basic_book()
+  let cp = match @core.render_chapter(b, 0) {
+    Ok(c) => c
+    Err(_) => panic()
+  }
+  let block = cp.blocks[0]
+  let store = @core.new_annotations("book-1")
+  let id = @core.add_annotation(
+    store,
+    cp.chapter_path,
+    block.id,
+    0,
+    1,
+    "yellow",
+    "笔记",
+    "2026-01-01T00:00:00Z",
+  )
+  assert_true(id == 1, msg="批注 id")
+  let items = @core.annotations(store)
+  assert_true(items.length() == 1, msg="一条批注")
+  let pg = @core.annotation_page(cp, items[0])
+  assert_true(pg == 0, msg="批注落在第 0 页，实际 " + pg.to_string())
+  let text = @core.annotations_to_json(store)
+  match @core.annotations_from_json(text) {
+    Err(e) => assert_true(false, msg="回读失败：" + e)
+    Ok(s2) =>
+      assert_true(@core.annotations(s2).length() == 1, msg="回读一条")
+  }
+  let (s3, hit) = @core.remove_annotation(store, id)
+  assert_true(hit && @core.annotations(s3).length() == 0, msg="删除")
+}

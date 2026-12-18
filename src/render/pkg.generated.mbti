@@ -8,13 +8,25 @@ import {
 }
 
 // Values
+pub fn advance_of_char(GlyphMetrics, Char) -> Double
+
+pub fn advance_of_text(GlyphMetrics, String) -> Double
+
 pub fn apply_break_marks(Array[MeasuredBlock], Array[String], Array[String]) -> Array[@paginate.Block]
 
 pub fn backend_name(Backend) -> String
 
 pub fn collapsed_text(@xml.Element) -> String
 
+pub fn crater_measure(RenderRequest, RenderOptions) -> Result[Array[MeasuredBlock], String]
+
+pub fn default_glyph_metrics(Double, Double) -> GlyphMetrics
+
+pub fn default_render_options() -> RenderOptions
+
 pub fn display_width(Char) -> Int32
+
+pub fn glyph_metrics_with(GlyphMetrics, Array[(String, Double)]) -> GlyphMetrics
 
 pub fn invariant_visible_text_preserved(@xml.Element, Array[MeasuredBlock]) -> Bool
 
@@ -22,9 +34,19 @@ pub fn is_hidden_element(@xml.Element) -> Bool
 
 pub fn lines_of(String, Int32) -> Int32
 
+pub fn lines_with_metrics(String, Double, GlyphMetrics) -> Int32
+
 pub fn measure(Backend, RenderRequest) -> Result[Array[MeasuredBlock], String]
 
+pub fn measure_with_options(Backend, RenderRequest, RenderOptions) -> Result[Array[MeasuredBlock], String]
+
 pub fn preserved_text(@xml.Element) -> String
+
+pub fn ruby_advance(@xml.Element, GlyphMetrics, Double) -> Double
+
+pub fn ruby_lines(@xml.Element, Double, GlyphMetrics, Double) -> Int32
+
+pub fn ruby_parts(@xml.Element) -> (String, String)
 
 pub fn total_height(Array[MeasuredBlock]) -> Double
 
@@ -40,9 +62,27 @@ pub(all) enum Backend {
 }
 
 #derive(Eq, @debug.Debug)
+pub(all) struct GlyphMetrics {
+  default_advance : Double
+  cjk_advance : Double
+  advances : Array[(String, Double)]
+}
+
+#derive(Eq, @debug.Debug)
 pub(all) struct MeasuredBlock {
   path : String
   block : @paginate.Block
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct RenderOptions {
+  writing_mode : String
+  viewport_height : Double
+  kinsoku : Bool
+  punctuation_squeeze : Bool
+  ruby_scale : Double
+  metrics : GlyphMetrics?
+  css : Array[String]
 }
 
 #derive(Eq, @debug.Debug)

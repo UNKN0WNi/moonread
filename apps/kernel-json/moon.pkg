@@ -1,0 +1,9 @@
+// 内核 JSON 报告 CLI：把一本书交给 core 门面，输出结构化 JSON。
+// 供 tools/kernel_parity.py 与宿主示例调用。
+pkgtype(kind: "executable")
+
+import {
+  "moonread/moonread/src/core",
+  "moonbitlang/x/fs",
+  "moonbitlang/core/env",
+}

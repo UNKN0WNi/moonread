@@ -1,0 +1,26 @@
+{
+  "name": "@moonread/kernel",
+  "version": "0.1.0",
+  "description": "MoonRead EPUB/CBZ reading kernel (JS/wasm-gc facade) - open book, TOC, chapter pagination, anchors as JSON",
+  "type": "module",
+  "main": "./index.mjs",
+  "exports": {
+    ".": "./index.mjs"
+  },
+  "bin": {
+    "moonread-kernel": "./bin/moonread-kernel.mjs"
+  },
+  "files": [
+    "index.mjs",
+    "bin",
+    "dist"
+  ],
+  "scripts": {
+    "build": "bash ../../scripts/build_npm.sh",
+    "prepublishOnly": "npm run build"
+  },
+  "license": "Apache-2.0",
+  "engines": {
+    "node": ">=18"
+  }
+}

@@ -25,4 +25,7 @@ options(
 import {
   "hustcer/fzip@0.8.8",
   "moonbitlang/x@0.5.7",
+  "mizchi/crater-dom@0.19.3",
+  "mizchi/crater-renderer@0.19.3",
+  "mizchi/crater-core@0.19.3",
 }

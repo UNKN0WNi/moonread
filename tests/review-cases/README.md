@@ -1,17 +1,13 @@
-# MoonRead EPUB 复核样本 v1
+# MoonRead EPUB 复核样本（自建）
 
-这些 EPUB 均为本轮使用的最小样本，EPUBCheck 5.3.0 逐本检查，fatal 和 error 均为 0。control.epub 为普通对照。检查器警告数量与 MoonRead native CLI 退出码见 results.csv。退出码 0 的样本也可能包含章节读取失败、空页或空目录。
+本目录 30 本最小 EPUB 全部由 `tools/gen_review_cases.py` 从零生成，
+许可为 Apache-2.0，来源与 SHA-256 见 `manifest.json`。
+它们覆盖原复核报告涉及的最小行为场景（属性转义、内部标记、列表/表格、
+UTF-16 OPF/CSS、UTF-8 BOM、OCF 前缀、容器路径编码、目录别名/辅助页、
+页列表、SVG 向量页等）。
 
-books/ 是原始 EPUB。observed/ 是审查提交 fe511a7355c24795c8182b8ac5f1c6ea9ffdcee2 的 native CLI 输出及 Python 导出器所提取的数据。有些问题只在公开 API 可见，查看主报告定位对应字段。两份原始输入都只用于比较时，以 flag_on/flag_off 为配对。改变文件名不会改变 EPUB 内部路径。
-
-## Windows PowerShell
-
-在仓库根目录、安装 MoonBit 和 Java 后，按解压位置调整路径。
-
-```powershell
-java -jar C:\tools\epubcheck\epubcheck.jar .\books\escaped-attr.epub
-moon run --target native apps/epub-cli .\books\escaped-attr.epub
-py tools/render_html.py .\books\mixed.epub -o .\mixed-preview.html
+```bash
+python3 tools/gen_review_cases.py          # 重新生成并刷新 SHA-256
+python3 tools/gen_review_cases.py --check  # 校验文件与 manifest 一致
+python3 tools/corpus_check.py --require-manifest --require-probe
 ```
-
-mixed 导出页应可看见原章节的列表和表格。escaped-attr 章节应能打开。vector 应能取得至少一页。目录附录、图片替代文字、语言和作者角色等 API 验收详见报告。

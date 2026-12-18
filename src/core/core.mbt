@@ -725,16 +725,38 @@ fn render_at(
   }
   let applied = @rules.apply_rules(raw_doc, b.rules)
   let policy = @config.to_page_policy(b.config)
+  let css_sheets : Array[String] = []
+  let css_warnings : Array[String] = []
+  if b.backend == @render.Crater {
+    let (sheets, ws) = css_bundle_for_book(b)
+    for s in sheets {
+      css_sheets.push(s)
+    }
+    for w in ws {
+      css_warnings.push(w)
+    }
+  }
+  let opts = @render.RenderOptions::{
+    ..@render.default_render_options(),
+    writing_mode: b.config.page.writing_mode,
+    viewport_height: @paginate.content_height(policy),
+    kinsoku: b.config.page.writing_mode == "vertical-rl",
+    punctuation_squeeze: b.config.page.writing_mode == "vertical-rl",
+    css: css_sheets,
+  }
   let req = @render.RenderRequest::{
     doc: applied.doc,
-    viewport_width: @paginate.content_width(policy),
+    viewport_width: @paginate.column_width(policy),
     line_height: @config.line_height_px(b.config),
     font_size_px: @config.pt_to_px(b.config.typography.font_size_pt),
     avg_char_width_ratio: 0.5,
   }
-  let measured = match @render.measure(b.backend, req) {
+  let measured = match @render.measure_with_options(b.backend, req, opts) {
     Err(e) => return Err("度量失败：" + e)
     Ok(m) => m
+  }
+  for w in css_warnings {
+    push_diagnostic(warnings, diagnostics, Recovery, w)
   }
   let blocks = @render.apply_break_marks(
     measured,

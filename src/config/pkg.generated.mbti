@@ -62,6 +62,10 @@ pub(all) struct PageGeom {
   margin_outer_mm : Double
   column_gap_mm : Double
   direction : String
+  columns : Int32
+  orphan_min : Int32
+  widow_min : Int32
+  writing_mode : String
 }
 
 #derive(Eq, @debug.Debug)

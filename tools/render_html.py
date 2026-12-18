@@ -29,6 +29,7 @@ import json
 import os
 import posixpath
 import re
+import subprocess
 import sys
 import tempfile
 import zipfile
@@ -1494,8 +1495,8 @@ def parse_nav(z: zipfile.ZipFile, path: str, base: str) -> list[dict]:
             if label and not li_hidden:
                 t = target.strip()
                 if not t:
-                    # EXP-02：空 href 按 URL 规范指向基址文档自身，不是无效引用。
-                    p, frag = base_doc, ""
+                    # 分组 span 没有 href：目标是空，而不是 nav 文档自身。
+                    p, frag = "", ""
                 elif t.startswith("#"):
                     # 纯锚点：文件型 base 下指向 base 文档，不是 nav 自身。
                     p, frag = base_doc, unquote(t[1:])
@@ -1984,7 +1985,7 @@ def parse_epub(epub_path: Path) -> dict:
         for it in toc_items:
             idx = index_of.get(it["path"])
             toc.append({"level": it["level"], "title": it["title"],
-                        "idx": idx, "frag": it["frag"]})
+                        "idx": idx, "frag": it["frag"], "path": it["path"]})
         # 章节标题：正文 h1–h3 → 目录首个指向该项的标题 → 文件名
         by_idx = {}
         for t in toc:
@@ -2005,6 +2006,87 @@ def parse_epub(epub_path: Path) -> dict:
             "warnings": warnings,
             "total_chars": sum(len(re.sub(r"<[^>]+>", "", c["html"])) for c in chapters),
         }
+
+
+def kernel_report(epub_path: Path) -> dict:
+    """调用 MoonBit 内核 CLI 获取完整 JSON 报告（P0：内核是唯一事实源）。"""
+    repo = Path(__file__).resolve().parent.parent
+    cmd = [
+        os.environ.get("MOON", "moon"),
+        "run",
+        "--target",
+        "native",
+        "apps/kernel-json",
+        str(epub_path),
+    ]
+    proc = subprocess.run(
+        cmd,
+        cwd=str(repo),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    if proc.returncode != 0:
+        raise ValueError(
+            "内核 CLI 失败（退出码 %d）：%s"
+            % (proc.returncode, (proc.stderr or proc.stdout)[-500:])
+        )
+    text = proc.stdout
+    start = text.find("{")
+    if start < 0:
+        raise ValueError("内核 CLI 没有输出 JSON")
+    return json.loads(text[start:])
+
+
+def parse_epub_kernel(epub_path: Path) -> dict:
+    """用内核 JSON 报告构造与 parse_epub 相同的导出结构。"""
+    report = kernel_report(epub_path)
+    md = report.get("metadata", {})
+    chapters = []
+    for ch in report.get("chapters", []):
+        if "error" in ch:
+            continue
+        chapters.append({
+            "title": ch.get("title", ""),
+            "html": ch.get("html", ""),
+            "lang": ch.get("lang", ""),
+            "dir": ch.get("dir", ""),
+        })
+    if not chapters:
+        raise ValueError("内核没有返回任何可阅读章节")
+    path_to_idx = {}
+    for ch in report.get("chapters", []):
+        if "error" not in ch:
+            path_to_idx.setdefault(ch.get("chapter_path", ""), ch.get("chapter_index", 0))
+    toc = []
+    for it in report.get("toc", {}).get("entries", []):
+        toc.append({
+            "level": it.get("level", 0),
+            "title": it.get("label", ""),
+            "idx": path_to_idx.get(it.get("path", "")),
+            "frag": it.get("fragment", ""),
+        })
+    css_text = "\n".join(c.get("text", "") for c in report.get("css", []))
+    warnings = []
+    for w in report.get("warnings", {}).get("epub", []):
+        warnings.append(w)
+    for w in report.get("warnings", {}).get("toc", []):
+        warnings.append(w)
+    return {
+        "title": md.get("title", "") or "（无标题）",
+        "author": ", ".join(md.get("authors", [])),
+        "refines": [],
+        "book_id": md.get("book_key", ""),
+        "chapters": chapters,
+        "book_css": sanitize_css(css_text),
+        "toc": toc,
+        "toc_source": report.get("toc", {}).get("source", "none"),
+        "warnings": warnings,
+        "total_chars": sum(
+            len(re.sub(r"<[^>]+>", "", c["html"])) for c in chapters
+        ),
+    }
 
 
 def _chapter_paths(opf: dict) -> list[str]:
@@ -2029,14 +2111,14 @@ class SameFileError(ValueError):
     """输出与输入指向同一文件；写盘前必须拒绝，保留原书字节。"""
 
 
-def render(epub_path: Path, out_path: Path) -> dict:
+def render(epub_path: Path, out_path: Path, use_kernel: bool = False) -> dict:
     # 同文件检查必须落在真正写盘的函数里：CLI 自己查过，但宿主直接
     # 调用 render(path, path) 仍会覆盖原 EPUB（H1）。
     if same_file(epub_path, out_path):
         raise SameFileError(
             "输出路径与输入 EPUB 是同一个文件，拒绝覆盖原书：%s" % out_path
         )
-    info = parse_epub(epub_path)
+    info = parse_epub_kernel(epub_path) if use_kernel else parse_epub(epub_path)
     lang = next((c["lang"] for c in info["chapters"] if c["lang"]), "zh-CN")
     doc = fill_template(HTML_TEMPLATE, {
         "__LANG__": htmlescape(lang),
@@ -2089,6 +2171,11 @@ def main(argv=None) -> int:
     )
     parser.add_argument("epub", type=Path, help="输入 .epub 文件路径")
     parser.add_argument("-o", "--output", type=Path, help="输出 .html 路径；默认与 EPUB 同名同目录")
+    parser.add_argument(
+        "--kernel",
+        action="store_true",
+        help="通过 MoonBit 内核 JSON 门面解析（需要 moon 工具链；默认使用纯 Python 独立模式）",
+    )
     args = parser.parse_args(argv)
 
     if not args.epub.is_file():
@@ -2101,7 +2188,7 @@ def main(argv=None) -> int:
         return 4
 
     try:
-        info = render(args.epub, out)
+        info = render(args.epub, out, use_kernel=args.kernel)
     except SameFileError as exc:
         print("错误：%s" % exc, file=sys.stderr)
         return 4

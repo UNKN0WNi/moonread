@@ -43,6 +43,12 @@ step "语料 manifest / 内核对账 / 断言自检"
 python3 tools/corpus_check.py --corpus tests/corpus,tests/fixtures,tests/review-cases \
   --require-manifest --require-probe --self-test
 
+step "复核样本生成器一致性"
+python3 tools/gen_review_cases.py --check
+
+step "内核 JSON 门面与 Python 导出器对账（P0）"
+python3 tools/kernel_parity.py
+
 step "HTML 导出器回归与安全门禁"
 python3 tools/test_render_html.py
 

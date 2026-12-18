@@ -16,6 +16,6 @@ The self-built EPUB fixtures under tests/fixtures/ are Apache-2.0, as declared
 in tests/fixtures/manifest.json. The two third-party public-domain EPUBs under
 tests/corpus/ carry their source URLs and SHA-256 digests in
 tests/corpus/manifest.json; their public-domain source and declaration have
-been independently confirmed. Distribution terms for the reviewer-supplied
-sample EPUBs in tests/review-cases/ have specific open items and are not
-represented here as a confirmed grant or as confirmed infringement.
+been independently confirmed. The 30 review-case EPUBs under
+tests/review-cases/ are generated from scratch by tools/gen_review_cases.py
+and are Apache-2.0, as declared per book in tests/review-cases/manifest.json.

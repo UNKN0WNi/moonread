@@ -28,7 +28,11 @@
     "margin_inner_mm": 12,
     "margin_outer_mm": 12,
     "column_gap_mm": 0,
-    "direction": "ltr"
+    "direction": "ltr",
+    "columns": 1,
+    "orphan_min": 2,
+    "widow_min": 2,
+    "writing_mode": "horizontal-tb"
   },
   "behavior": {
     "_comment": "阅读行为。paginated=翻页，scrolled=滚动；prefetch_pages 是预取页数。",

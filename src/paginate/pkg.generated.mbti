@@ -14,6 +14,8 @@ pub fn check_all_invariants(Array[Block], PagePolicy) -> Array[String]
 
 pub fn check_consistent(Block) -> String
 
+pub fn column_width(PagePolicy) -> Double
+
 pub fn content_ending(PagePolicy) -> Double
 
 pub fn content_height(PagePolicy) -> Double
@@ -130,6 +132,7 @@ pub(all) struct PagePolicy {
   widow_min : Int32
   break_after_chapter_start : Bool
   honor_rtl : Bool
+  columns : Int32
 }
 
 #derive(Eq, @debug.Debug)
@@ -147,6 +150,7 @@ pub(all) struct PlacedFragment {
   continues : Bool
   is_continuation : Bool
   seq : Int32
+  column : Int32
 }
 
 // Type aliases

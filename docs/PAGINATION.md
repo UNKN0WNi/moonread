@@ -41,7 +41,21 @@
 
 `orphan_min` / `widow_min` 采用 CSS 原始定义：对**被拆分的那个块**生效——
 `orphan_min` 是该块在前页留下的最少行数，`widow_min` 是在后页留下的最少行数。
-不是「章节末 / 章节首」的整章概念。
+不是「章节末 / 章节首」的整章概念。两者已进入 `PagePolicy` 与配置 schema
+（`page.orphan_min` / `page.widow_min`，默认 2 / 2），不再写死。
+
+### 4.1 多栏与竖排
+
+- `page.columns`（1..4）与 `page.column_gap_mm` 进入 `PagePolicy`；
+  `column_width(policy)` 给出单栏宽度（总内容宽扣除 `columns - 1` 条栏间距后平分）。
+  分页器按「每栏一页高」顺序填充，`PageFlow` 把 `columns` 栏合成一个 `Page`：
+  每个 `PlacedFragment` 带 `column`（页内 0 起），`y` 为栏内坐标，
+  `Page.used` 为该页各栏高度之和。显式断页（break-before / break-after /
+  章节起始）仍结束整页而不是下一栏。
+- 不变式 2 在多栏下检查 `used <= content_height * columns`，且每个片段
+  `y <= content_height`；不变式 3 按栏重置 `y` 并验证栏内首尾相接。
+- `page.writing_mode = "vertical-rl"` 时度量层启用竖排折行与 CJK 禁则/标点挤压；
+  横向模式保持历史近似模型不变。
 
 ## 5. 可拆与不可拆块
 
@@ -57,6 +71,8 @@
 
 ## 7. 当前限制
 
-- 尚未接入真实 crater 的 `fragmentation` 公共 API；
+- 尚未接入 crater 的 `fragmentation` 公共 API（分片仍由本层完成）；
+- 多栏的栏内片段按栏高切分，跨栏标题/图片的平衡（column balancing）尚未实现；
+- 竖排目前只改变度量层折行模型，页面分页方向与页面级竖排布局仍由宿主/后端完成；
 - 还没有与 KOReader / foliate 做逐页边界对照；
 - `moon prove` 需要外部 SMT 求解器；CI 通过 `scripts/setup_solver.sh` 安装并执行 `scripts/prove.sh`，本地可用 `bash scripts/setup_solver.sh` 准备环境。

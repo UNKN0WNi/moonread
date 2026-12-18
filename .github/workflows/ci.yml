@@ -58,6 +58,12 @@ jobs:
       - name: Corpus manifest and kernel reconciliation
         run: python tools/corpus_check.py --require-manifest --require-probe --self-test
 
+      - name: Review-case generator reproducibility
+        run: python tools/gen_review_cases.py --check
+
+      - name: Kernel JSON facade parity (P0)
+        run: python tools/kernel_parity.py
+
       - name: HTML exporter regressions (H01-H16)
         run: python tools/test_render_html.py
 
@@ -194,3 +200,4 @@ jobs:
           python tools/gen_legacy_codecs.py --check
           python tools/check_legacy_entries.py
           python tools/corpus_check.py --require-manifest --self-test
+          python tools/gen_review_cases.py --check

@@ -1,9 +1,9 @@
 # 测试资产
 
 仓库包含 `fixtures/`（项目自建）、`corpus/`（第三方公版 EPUB）与
-`review-cases/`（审查方提供的复核样本）。`review-cases/` 的分发许可尚未单独声明，
-`manifest.json` 逐本标注「未单独声明」；不要把这里的「随仓提供」表述成
-「已确认授权」。根目录 `README.md` / `NOTICE` 给出完整边界。
+`review-cases/`（由 `tools/gen_review_cases.py` 从零生成的行为等价复核样本）。
+三套语料均为可再分发内容：`fixtures/` 与 `review-cases/` 为 Apache-2.0 自建，
+`corpus/` 为明确标注来源的公版 EPUB；逐本许可与来源见各自 `manifest.json`。
 
 ## fixtures
 
@@ -16,8 +16,8 @@ tests/
 │   ├── epub/            2 本第三方公版 EPUB（含 Kobo 变体）
 │   └── manifest.json    来源、许可、SHA-256 与期望值
 └── review-cases/
-    ├── epub/            30 本审查复核样本（许可未单独声明）
-    └── manifest.json    来源、许可状态、SHA-256 与期望值
+    ├── books/           30 本自建复核样本（Apache-2.0）
+    └── manifest.json    来源、许可、SHA-256 与期望值
 ```
 
 生成与检查：

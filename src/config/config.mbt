@@ -40,6 +40,14 @@ pub(all) struct PageGeom {
   column_gap_mm : Double
   /// `ltr` / `rtl`
   direction : String
+  /// 多栏数量（1..4）；1 表示单栏。
+  columns : Int32
+  /// 块被拆分时前一页至少保留的行数（CSS orphans）。
+  orphan_min : Int32
+  /// 块被拆分时后一页至少保留的行数（CSS widows）。
+  widow_min : Int32
+  /// 书写模式：`horizontal-tb` / `vertical-rl`。
+  writing_mode : String
 }
 
 ///|
@@ -101,6 +109,10 @@ pub fn default_config() -> Config {
       margin_outer_mm: 12.0,
       column_gap_mm: 0.0,
       direction: "ltr",
+      columns: 1,
+      orphan_min: 2,
+      widow_min: 2,
+      writing_mode: "horizontal-tb",
     },
     behavior: Behavior::{
       default_mode: "paginated",
@@ -138,7 +150,8 @@ let typography_fields : ReadOnlyArray[String] = [
 ///|
 let page_fields : ReadOnlyArray[String] = [
   "width_mm", "height_mm", "margin_top_mm", "margin_bottom_mm", "margin_inner_mm",
-  "margin_outer_mm", "column_gap_mm", "direction",
+  "margin_outer_mm", "column_gap_mm", "direction", "columns", "orphan_min", "widow_min",
+  "writing_mode",
 ]
 
 ///|
@@ -535,6 +548,29 @@ fn parse_page(v : @jsonio.Json, path : String) -> Result[PageGeom, String] {
         Ok(__try_v_17) => __try_v_17
         Err(__try_e_17) => return Err(__try_e_17)
       }
+      let columns = match require_int_in(v, "columns", path, 1, 1, 4) {
+        Ok(__try_v_c1) => __try_v_c1
+        Err(__try_e_c1) => return Err(__try_e_c1)
+      }
+      let orphan_min = match require_int_in(v, "orphan_min", path, 2, 1, 10) {
+        Ok(__try_v_c2) => __try_v_c2
+        Err(__try_e_c2) => return Err(__try_e_c2)
+      }
+      let widow_min = match require_int_in(v, "widow_min", path, 2, 1, 10) {
+        Ok(__try_v_c3) => __try_v_c3
+        Err(__try_e_c3) => return Err(__try_e_c3)
+      }
+      let writing_mode = match
+        require_str_in(
+          v,
+          "writing_mode",
+          path,
+          ["horizontal-tb", "vertical-rl"],
+          "horizontal-tb",
+        ) {
+        Ok(__try_v_c4) => __try_v_c4
+        Err(__try_e_c4) => return Err(__try_e_c4)
+      }
       if mt + mb >= h {
         return Err(
           path +
@@ -553,6 +589,16 @@ fn parse_page(v : @jsonio.Json, path : String) -> Result[PageGeom, String] {
           w.to_string(),
         )
       }
+      if columns > 1 && gap * (columns - 1).to_double() >= w - mi - mo {
+        return Err(
+          path +
+          "：多栏间距之和 " +
+          (gap * (columns - 1).to_double()).to_string() +
+          " 不小于内容区宽度，无法容纳 " +
+          columns.to_string() +
+          " 栏",
+        )
+      }
       Ok(PageGeom::{
         width_mm: w,
         height_mm: h,
@@ -562,6 +608,10 @@ fn parse_page(v : @jsonio.Json, path : String) -> Result[PageGeom, String] {
         margin_outer_mm: mo,
         column_gap_mm: gap,
         direction: dir,
+        columns,
+        orphan_min,
+        widow_min,
+        writing_mode,
       })
     }
   }
@@ -647,6 +697,12 @@ fn parse_storage(v : @jsonio.Json, path : String) -> Result[Storage, String] {
 ///|
 /// 配置 -> 分页策略（唯一换算点）。这是唯一的换算点，保证「改配置即改分页」。
 pub fn to_page_policy(c : Config) -> @paginate.PagePolicy {
+  let cols = c.page.columns
+  if cols > 1 &&
+    c.page.column_gap_mm * (cols - 1).to_double() >=
+    c.page.width_mm - c.page.margin_inner_mm - c.page.margin_outer_mm {
+    ()
+  }
   @paginate.PagePolicy::{
     page_width: @paginate.mm_to_px(c.page.width_mm),
     page_height: @paginate.mm_to_px(c.page.height_mm),
@@ -657,10 +713,11 @@ pub fn to_page_policy(c : Config) -> @paginate.PagePolicy {
     column_gap: @paginate.mm_to_px(c.page.column_gap_mm),
     header_template: "",
     footer_template: "{page} / {total}",
-    orphan_min: 2,
-    widow_min: 2,
+    orphan_min: c.page.orphan_min,
+    widow_min: c.page.widow_min,
     break_after_chapter_start: true,
     honor_rtl: c.page.direction == "rtl",
+    columns: c.page.columns,
   }
 }
 

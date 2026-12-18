@@ -54,6 +54,8 @@ pub(all) struct PagePolicy {
   break_after_chapter_start : Bool
   /// 漫画/日文书：页序与内外边距左右翻转。
   honor_rtl : Bool
+  /// 多栏数量；1 为单栏，>1 时每页依次排若干栏，栏间距为 `column_gap`。
+  columns : Int32
 }
 
 ///|
@@ -78,6 +80,7 @@ pub fn default_policy() -> PagePolicy {
     widow_min: 2,
     break_after_chapter_start: true,
     honor_rtl: false,
+    columns: 1,
   }
 }
 
@@ -121,6 +124,24 @@ pub fn content_width(p : PagePolicy) -> Double {
     } else {
       w
     }
+  }
+}
+
+///|
+/// 单栏宽度（CSS px）：总内容宽度扣除 `columns - 1` 条栏间距后平分。
+/// `columns <= 1` 时等于 `content_width`。
+pub fn column_width(p : PagePolicy) -> Double {
+  let w = content_width(p)
+  let cols = if p.columns > 1 { p.columns } else { 1 }
+  if cols <= 1 {
+    return w
+  }
+  let gap = if p.column_gap > 0.0 { p.column_gap } else { 0.0 }
+  let inner = w - gap * (cols - 1).to_double()
+  if inner <= 0.0 {
+    0.0
+  } else {
+    inner / cols.to_double()
   }
 }
 
@@ -390,6 +411,8 @@ pub(all) struct PlacedFragment {
   is_continuation : Bool
   /// 全局单调序号（不变式 3 的可检查形式）。
   seq : Int32
+  /// 片段所在栏（页内 0 起）；单栏恒为 0。
+  column : Int32
 }
 
 ///|
@@ -445,6 +468,13 @@ pub fn paginate(blocks : Array[Block], policy : PagePolicy) -> Paginated {
       error: "内容区高度非正（页高 - 上边距 - 下边距 <= 0）",
     }
   }
+  let cols = if policy.columns > 1 { policy.columns } else { 1 }
+  if policy.columns > 1 && column_width(policy) <= 0.0 {
+    return Paginated::{
+      pages: [],
+      error: "多栏排布下单栏宽度非正（检查 page.columns / column_gap / 边距）",
+    }
+  }
   let mut i = 0
   while i < blocks.length() {
     let bad = check_consistent(blocks[i])
@@ -453,10 +483,9 @@ pub fn paginate(blocks : Array[Block], policy : PagePolicy) -> Paginated {
     }
     i = i + 1
   }
-  let pages : Array[Page] = []
+  let flow = PageFlow::new(cols)
   let mut frag : Array[PlacedFragment] = []
   let mut used = 0.0
-  let mut page_index = 0
   let mut seq = 0
   // R13：记录上一块是否声明了 keep_with_next。若为真，本块属于同一条
   // keep-with-next 链，必须留在上一块所在页——此时本块自身的 break_before
@@ -476,8 +505,7 @@ pub fn paginate(blocks : Array[Block], policy : PagePolicy) -> Paginated {
     let force_break = (b.break_before && !in_keep_chain) ||
       (b.chapter_start && policy.break_after_chapter_start && !in_keep_chain)
     if force_break && frag.length() > 0 {
-      flush(pages, page_index, frag, used)
-      page_index = page_index + 1
+      flow.finish_column(frag, used, true)
       frag = []
       used = 0.0
     }
@@ -488,8 +516,7 @@ pub fn paginate(blocks : Array[Block], policy : PagePolicy) -> Paginated {
       // 把本来能同页的 h1+h2+正文拆成两页。
       let need = keep_chain_height(blocks, k, policy.orphan_min)
       if limit - used + 0.000000001 < need && frag.length() > 0 {
-        flush(pages, page_index, frag, used)
-        page_index = page_index + 1
+        flow.finish_column(frag, used, false)
         frag = []
         used = 0.0
       }
@@ -498,8 +525,7 @@ pub fn paginate(blocks : Array[Block], policy : PagePolicy) -> Paginated {
     if !b.splittable {
       // 3) 不可拆块
       if limit - used + 0.000000001 < b.height && frag.length() > 0 {
-        flush(pages, page_index, frag, used)
-        page_index = page_index + 1
+        flow.finish_column(frag, used, false)
         frag = []
         used = 0.0
       }
@@ -511,12 +537,12 @@ pub fn paginate(blocks : Array[Block], policy : PagePolicy) -> Paginated {
         continues: false,
         is_continuation: false,
         seq,
+        column: 0,
       })
       seq = seq + 1
       used = used + b.height
       if b.break_after {
-        flush(pages, page_index, frag, used)
-        page_index = page_index + 1
+        flow.finish_column(frag, used, true)
         frag = []
         used = 0.0
       }
@@ -560,8 +586,7 @@ pub fn paginate(blocks : Array[Block], policy : PagePolicy) -> Paginated {
       }
       if take <= 0 {
         if frag.length() > 0 {
-          flush(pages, page_index, frag, used)
-          page_index = page_index + 1
+          flow.finish_column(frag, used, false)
           frag = []
           used = 0.0
           continue
@@ -579,40 +604,96 @@ pub fn paginate(blocks : Array[Block], policy : PagePolicy) -> Paginated {
         continues: rem - take > 0,
         is_continuation: !is_first_piece,
         seq,
+        column: 0,
       })
       seq = seq + 1
       used = used + h
       rem = rem - take
       is_first_piece = false
       if rem > 0 {
-        flush(pages, page_index, frag, used)
-        page_index = page_index + 1
+        flow.finish_column(frag, used, false)
         frag = []
         used = 0.0
       }
     }
     if b.break_after {
-      flush(pages, page_index, frag, used)
-      page_index = page_index + 1
+      flow.finish_column(frag, used, true)
       frag = []
       used = 0.0
     }
     k = k + 1
   }
   if frag.length() > 0 {
-    flush(pages, page_index, frag, used)
+    flow.finish_column(frag, used, false)
   }
-  Paginated::{ pages, error: "", }
+  flow.flush_page()
+  Paginated::{ pages: flow.pages, error: "", }
 }
 
 ///|
-fn flush(
-  pages : Array[Page],
-  index : Int32,
+/// 多栏分页累加器：按栏收片，每 `columns` 栏合成一页；
+/// 显式断页（break-before/break-after/章节起始）直接结束当前页。
+priv struct PageFlow {
+  pages : Array[Page]
+  mut page_frags : Array[PlacedFragment]
+  mut page_used : Double
+  mut cols_in_page : Int32
+  limit_cols : Int32
+}
+
+///|
+fn PageFlow::new(limit_cols : Int32) -> PageFlow {
+  PageFlow::{
+    pages: [],
+    page_frags: [],
+    page_used: 0.0,
+    cols_in_page: 0,
+    limit_cols,
+  }
+}
+
+///|
+fn PageFlow::finish_column(
+  self : PageFlow,
   fragments : Array[PlacedFragment],
   used : Double,
+  page_break : Bool,
 ) -> Unit {
-  pages.push(Page::{ index, fragments, used, })
+  if fragments.length() > 0 {
+    let col = self.cols_in_page
+    for f in fragments {
+      self.page_frags.push(PlacedFragment::{
+        block_id: f.block_id,
+        kind: f.kind,
+        y: f.y,
+        height: f.height,
+        continues: f.continues,
+        is_continuation: f.is_continuation,
+        seq: f.seq,
+        column: col,
+      })
+    }
+    self.page_used = self.page_used + used
+    self.cols_in_page = self.cols_in_page + 1
+  }
+  if page_break || self.cols_in_page >= self.limit_cols {
+    self.flush_page()
+  }
+}
+
+///|
+fn PageFlow::flush_page(self : PageFlow) -> Unit {
+  if self.page_frags.length() > 0 || self.cols_in_page > 0 {
+    let idx = self.pages.length()
+    self.pages.push(Page::{
+      index: idx,
+      fragments: self.page_frags,
+      used: self.page_used,
+    })
+    self.page_frags = []
+    self.page_used = 0.0
+    self.cols_in_page = 0
+  }
 }
 
 ///|
@@ -767,16 +848,22 @@ pub fn invariant_within_page_height(
   result : Paginated,
 ) -> Bool {
   let limit = content_height(policy)
+  let cols = if policy.columns > 1 { policy.columns } else { 1 }
+  let total_limit = limit * cols.to_double()
   let mut ok = true
   for pg in result.pages {
     if pg.used < 0.0 {
       ok = false
     }
-    if pg.fragments.length() > 1 && pg.used > limit + 0.000001 {
+    if pg.fragments.length() > 1 && pg.used > total_limit + 0.000001 {
       ok = false
     }
     for f in pg.fragments {
+      // 片段 y 是栏内坐标，单栏与多栏都不得超过栏高
       if f.height < 0.0 || f.y < 0.0 || f.y > limit + 0.000001 {
+        ok = false
+      }
+      if cols > 1 && (f.column < 0 || f.column >= cols) {
         ok = false
       }
     }
@@ -813,6 +900,8 @@ pub fn invariant_monotonic(result : Paginated) -> Bool {
   let mut last = -1
   for pg in result.pages {
     let mut y = 0.0
+    let mut last_col = -1
+    let mut total = 0.0
     for f in pg.fragments {
       if f.seq <= last {
         return false
@@ -821,12 +910,20 @@ pub fn invariant_monotonic(result : Paginated) -> Bool {
       if f.height < 0.0 {
         return false
       }
+      if f.column < last_col {
+        return false
+      }
+      if f.column != last_col {
+        last_col = f.column
+        y = 0.0
+      }
       if !approx_eq(f.y, y) {
         return false
       }
       y = y + f.height
+      total = total + f.height
     }
-    if !approx_eq(y, pg.used) {
+    if !approx_eq(total, pg.used) {
       return false
     }
   }
