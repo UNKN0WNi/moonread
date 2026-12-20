@@ -47,10 +47,10 @@
 
 - [x] `moon.mod` 钉死 `mizchi/crater-dom@0.19.3`、`mizchi/crater-renderer@0.19.3`、`mizchi/crater-core@0.19.3`（传递依赖由各自模块声明约束）。
 - [x] `src/render/crater_adapter.mbt` 是唯一 `@crater` 调用点；`measure(Crater, ..)` 走真实布局。
-- [x] 只改 `measure` 的 `Crater` 分支，`Null` 输出不变；四端一致性与既有测试不受影响。
-- [x] 整章 DOM 一次布局：保留祖先/真实标题/内联标记；合成 marker `__mr_N`、原 id 移 `data-mr-id` 并改写 CSS `#id` 选择器；从计算样式取实际 line-height，margin 计入块高的契约已写入 RENDER-BACKEND.md。
-- [x] 行盒级回归样本：`src/render/crater_test.mbt`（祖先选择器、真实行高、真实标题、margin、marker 冲突）、`src/render/render_test.mbt`。
-- [~] 已知边界：正文内联 `<style>` 未并入外部 CSS；无像素级截图回归。
+- [x] 只改 `measure` 的 `Crater` 分支；Null 对纯拉丁文本保持历史近似，含 CJK 文本按默认禁则折行；四端一致性与既有测试不受影响。
+- [x] 整章 DOM 一次布局：保留祖先/真实标题/内联标记；合成 marker `__mr_N`（marker 即真实 id，原 id 的 `#id` 选择器同步改写为 `#marker`，特异性不变）；从计算样式取实际 line-height，margin 计入块高的契约已写入 RENDER-BACKEND.md。
+- [x] 行盒级回归样本：`src/render/crater_test.mbt`（祖先选择器、真实行高、真实标题、margin、marker 冲突、`#text` 段、CSS id 重写）、`src/render/render_test.mbt`。
+- [~] 已知边界：正文内联 `<style>` 已收集经 `process_css` 作为外部 CSS（`ChapterPages.chapter_css`，导出器再过 `sanitize_css`）；无像素级截图回归。
 
 ### P1-2 字形度量抽象
 
@@ -73,7 +73,7 @@
 
 ### P2-2 阅读语义扩展
 
-- [x] 全文搜索：`core.search_book` 跨章索引并按页返回命中（章、页、块路径、字符偏移、片段）；默认 Unicode case folding + NFC/NFD 归一化并映射回原文偏移；块页索引预计算；`limit<=0` 默认上限 100；`core.search_to_json`。
+- [x] 全文搜索：`core.search_book` 跨章索引并按页返回命中（章、页、块路径、字符偏移、片段）；默认 Unicode case folding + NFC/NFD 归一化并映射回原文偏移（含 Hangul 预组合/分解互搜）；块页索引预计算；`limit<=0` 使用公开常量 `SEARCH_DEFAULT_LIMIT`（100）；`core.search_to_json`。
 - [x] 用户高亮/批注：`src/annotation`（与 `rules.annotate` 规则动作区分），严格 JSON 序列化，core 门面。
 - [x] 回归样本：`src/core/search_test.mbt`、`src/core/facade_test.mbt`、`src/annotation/annotation_test.mbt`。
 
@@ -90,7 +90,7 @@
 
 ### P2-5 宿主 SDK
 
-- [x] `sdk/wit/moonread.wit`：**无状态** WIT 接口（`kernel-info` + `open-book-report`），不声明未实现的句柄/注册表函数；报告 `html` 字段明确为已清洗静态 HTML。
+- [x] `sdk/wit/moonread.wit`：**无状态** WIT 接口（`kernel-info` + `open-book-report`）加回无状态 JSON 进出的 `bookmarks-*` / `annotations-*` / `progress-*`；需要句柄的 metadata/toc/chapter/search/close-book 已删除；报告 `html` 字段明确为已清洗静态 HTML，`chapter_css` 为经 `process_css` 预处理、导出器再过 `sanitize_css` 的章节样式。
 - [x] `packages/moonread-kernel` JS 宿主封装 + JSON 门面契约；native/js/wasm-gc 可编译。
 - [~] 生成标准 wasm component 绑定需要外部 `wit-bindgen` 工具链，本仓库提供 WIT 与可调用门面，不声称已产出 component 二进制。
 

@@ -7,8 +7,8 @@
 /// 接入方式（整章一次布局，分页层零改动）：
 /// 1. Null 遍历给出同一套块序列与结构路径（规则断页路径一致）；
 /// 2. 把整章 DOM 序列化为完整 HTML（保留祖先/兄弟结构与真实标签、内联标记），
-///    给每个待测块写唯一合成 id（`__mr_N`），原 `id` 挪到 `data-mr-id`；
-///    后代锚点 id 保持不变；
+///    给每个待测块写唯一合成 id（`__mr_N`，即真实 id；原 `id` 的 CSS 选择器
+///    改写成 `#__mr_N`，特异性不变）；后代锚点 id 保持不变；
 /// 3. crater 一次性解析 + CSS 级联 + 布局（外部 CSS 走
 ///    `render_to_node_and_layout_with_external_css`），同时拿到 Node 树上的
 ///    计算样式（真实 line-height）与 Layout 树上的几何；
@@ -129,19 +129,6 @@ fn layout_marker(id : String) -> String? {
 }
 
 ///|
-fn find_element(
-  elements : Array[(String, @xml.Element)],
-  path : String,
-) -> @xml.Element? {
-  for kv in elements {
-    if kv.0 == path {
-      return Some(kv.1)
-    }
-  }
-  None
-}
-
-///|
 fn choose_marker_prefix(elements : Array[(String, @xml.Element)]) -> String {
   let mut prefix = "__mr_"
   while true {
@@ -193,15 +180,6 @@ fn write_layout_attrs(
       out.write_string(" id=\"")
       out.write_string(m)
       out.write_string("\"")
-      match @xml.attr_ci(el, "id") {
-        Some(orig) =>
-          if orig.length() > 0 {
-            out.write_string(" data-mr-id=\"")
-            out.write_string(html_escape_attr(orig))
-            out.write_string("\"")
-          }
-        None => ()
-      }
     }
     None =>
       match @xml.attr_ci(el, "id") {
@@ -233,6 +211,146 @@ fn write_layout_attrs(
 }
 
 ///|
+/// 输出一个文本段 `[start, end)` 内的子节点，返回更新后的元素子节点序号。
+/// 文本段按 `collect_leaf_blocks` 的同一谓词切分：空白的直接文本节点与不带
+/// `id` 的行内元素都属于同一段，不在此切断 marker。
+fn write_crater_run(
+  children : Array[@xml.Node],
+  start : Int32,
+  end : Int32,
+  path : String,
+  dom : CraterDom,
+  out : StringBuilder,
+  child_idx : Int32,
+) -> Int32 {
+  let mut idx = child_idx
+  let mut k = start
+  while k < end {
+    match children[k] {
+      @xml.EPi(_, _) => ()
+      @xml.EText(t) => out.write_string(html_escape_text(t))
+      @xml.EElement(child) => {
+        let cp = @xml.child_path(path, child.tag, idx)
+        idx = idx + 1
+        serialize_crater_dom(child, cp, dom, out)
+      }
+    }
+    k = k + 1
+  }
+  idx
+}
+
+///|
+/// 从当前 marker 队列取下一个 `#text` marker（按 `collect_leaf_blocks` 的
+/// 非空文本段计数）。
+fn take_text_marker(queue : Array[String]?, qpos : Int32) -> (String?, Int32) {
+  match queue {
+    Some(q) =>
+      if qpos < q.length() {
+        (Some(q[qpos]), qpos + 1)
+      } else {
+        (None, qpos)
+      }
+    None => (None, qpos)
+  }
+}
+
+///|
+/// 与 `collect_leaf_blocks` 同构地切分父元素的子节点为「文本段」与「块边界」：
+/// 每个非空文本段消费一个 `#text[N]` marker，并把**整段**（文本节点与
+/// 不带 id 的行内元素）包进同一个 marker span；否则行内元素会裸输出、
+/// 高度只量到段首文本节点（P0）。
+fn write_crater_children(
+  el : @xml.Element,
+  path : String,
+  dom : CraterDom,
+  out : StringBuilder,
+) -> Unit {
+  let children = el.children
+  let n = children.length()
+  let queue = dom.text_queues.get(path)
+  let mut qpos = match dom.text_pos.get(path) {
+    Some(p) => p
+    None => 0
+  }
+  let mut i = 0
+  let mut child_idx = 0
+  let mut run_start = 0
+  let mut pending = ""
+  while i < n {
+    match children[i] {
+      @xml.EPi(_, _) => i = i + 1
+      @xml.EText(t) => {
+        pending = pending + t
+        i = i + 1
+      }
+      @xml.EElement(child) =>
+        if is_hidden_element(child) || is_ruby_annotation(child) {
+          // 隐藏子树在度量侧不产生文本、不切断 pending；序列化仍保留节点
+          // （crater 会把 hidden / display:none 布局为零高）。
+          i = i + 1
+        } else if text_run_boundary(child) {
+          let (marker, next_pos) = if @util.trim(pending).length() > 0 {
+            take_text_marker(queue, qpos)
+          } else {
+            (None, qpos)
+          }
+          qpos = next_pos
+          match marker {
+            Some(m) => {
+              out.write_string("<span id=\"")
+              out.write_string(m)
+              out.write_string("\" class=\"mr-text\">")
+              child_idx = write_crater_run(
+                children, run_start, i, path, dom, out, child_idx,
+              )
+              out.write_string("</span>")
+            }
+            None =>
+              child_idx = write_crater_run(
+                children, run_start, i, path, dom, out, child_idx,
+              )
+          }
+          pending = ""
+          let cp = @xml.child_path(path, child.tag, child_idx)
+          child_idx = child_idx + 1
+          serialize_crater_dom(child, cp, dom, out)
+          i = i + 1
+          run_start = i
+        } else {
+          pending = pending + text_of(child)
+          i = i + 1
+        }
+    }
+  }
+  if run_start < n {
+    let (marker, next_pos) = if @util.trim(pending).length() > 0 {
+      take_text_marker(queue, qpos)
+    } else {
+      (None, qpos)
+    }
+    qpos = next_pos
+    match marker {
+      Some(m) => {
+        out.write_string("<span id=\"")
+        out.write_string(m)
+        out.write_string("\" class=\"mr-text\">")
+        child_idx = write_crater_run(
+          children, run_start, n, path, dom, out, child_idx,
+        )
+        out.write_string("</span>")
+      }
+      None =>
+        child_idx = write_crater_run(
+          children, run_start, n, path, dom, out, child_idx,
+        )
+    }
+  }
+  dom.text_pos.set(path, qpos)
+  let _ = child_idx
+}
+
+///|
 fn serialize_crater_dom(
   el : @xml.Element,
   path : String,
@@ -251,42 +369,7 @@ fn serialize_crater_dom(
   if crater_void_tag(tag) {
     return
   }
-  let mut child_idx = 0
-  for c in el.children {
-    match c {
-      @xml.EText(t) =>
-        if @util.trim(t).length() > 0 {
-          match dom.text_queues.get(path) {
-            Some(q) => {
-              let pos = match dom.text_pos.get(path) {
-                Some(p) => p
-                None => 0
-              }
-              if pos < q.length() {
-                let marker = q[pos]
-                dom.text_pos.set(path, pos + 1)
-                out.write_string("<span id=\"")
-                out.write_string(marker)
-                out.write_string("\" class=\"mr-text\">")
-                out.write_string(html_escape_text(t))
-                out.write_string("</span>")
-              } else {
-                out.write_string(html_escape_text(t))
-              }
-            }
-            None => out.write_string(html_escape_text(t))
-          }
-        } else {
-          out.write_string(html_escape_text(t))
-        }
-      @xml.EPi(_, _) => ()
-      @xml.EElement(child) => {
-        let cp = @xml.child_path(path, child.tag, child_idx)
-        child_idx = child_idx + 1
-        serialize_crater_dom(child, cp, dom, out)
-      }
-    }
-  }
+  write_crater_children(el, path, dom, out)
   out.write_string("</")
   out.write_string(tag_out)
   out.write_string(">")
@@ -298,44 +381,225 @@ fn css_ident_char(c : Char) -> Bool {
   (c >= 'A' && c <= 'Z') ||
   (c >= '0' && c <= '9') ||
   c == '_' ||
-  c == '-'
+  c == '-' ||
+  @util.char_to_int(c) >= 0x80
 }
 
 ///|
-/// 被标记块的原 `id` 从 `id=` 移到 `data-mr-id=`；CSS 中对应 `#id` 选择器
-/// 同步改写成 `[data-mr-id="id"]`，避免作者样式因 marker 去冲突而失效。
+fn copy_css_quoted(
+  cs : Array[Char],
+  n : Int32,
+  start : Int32,
+  quote : Char,
+  out : StringBuilder,
+) -> Int32 {
+  let mut j = start
+  out.write_char(cs[j])
+  j = j + 1
+  while j < n {
+    let c = cs[j]
+    if c == '\\' && j + 1 < n {
+      out.write_char(c)
+      out.write_char(cs[j + 1])
+      j = j + 2
+    } else {
+      out.write_char(c)
+      j = j + 1
+      if c == quote {
+        break
+      }
+    }
+  }
+  j
+}
+
+///|
+fn is_url_open(cs : Array[Char], i : Int32) -> Bool {
+  let n = cs.length()
+  if i + 3 >= n {
+    return false
+  }
+  if i > 0 && css_ident_char(cs[i - 1]) {
+    return false
+  }
+  let u = cs[i]
+  let r = cs[i + 1]
+  let l = cs[i + 2]
+  (u == 'u' || u == 'U') &&
+  (r == 'r' || r == 'R') &&
+  (l == 'l' || l == 'L') &&
+  cs[i + 3] == '('
+}
+
+///|
+/// 原样复制 `url(...)`（含引号与转义），绝不改写其中的 `#fragment`。
+fn copy_css_url(
+  cs : Array[Char],
+  n : Int32,
+  start : Int32,
+  out : StringBuilder,
+) -> Int32 {
+  let mut j = start
+  while j < start + 4 && j < n {
+    out.write_char(cs[j])
+    j = j + 1
+  }
+  let mut quote : Char? = None
+  while j < n {
+    let c = cs[j]
+    match quote {
+      Some(q) =>
+        if c == '\\' && j + 1 < n {
+          out.write_char(c)
+          out.write_char(cs[j + 1])
+          j = j + 2
+        } else {
+          out.write_char(c)
+          j = j + 1
+          if c == q {
+            quote = None
+          }
+        }
+      None =>
+        if c == '"' || c == '\'' {
+          quote = Some(c)
+          out.write_char(c)
+          j = j + 1
+        } else if c == ')' {
+          out.write_char(c)
+          j = j + 1
+          return j
+        } else {
+          out.write_char(c)
+          j = j + 1
+        }
+    }
+  }
+  j
+}
+
+///|
+fn is_grouping_at_rule(name : String) -> Bool {
+  name == "media" ||
+  name == "supports" ||
+  name == "layer" ||
+  name == "container" ||
+  name == "scope" ||
+  name == "document"
+}
+
+///|
+/// 被标记块改用合成 `id`（marker 本身是真实 id）后，把 CSS **选择器**里的
+/// `#原id` 改写成 `#marker`：
+/// - 仍是 id 选择器，特异性 `(1,0,0)` 不变（不再降级成属性选择器）；
+/// - 只在选择器上下文改写，跳过注释、字符串与 `url(...)`，不会误伤
+///   `color:#d41d8c` 之类的十六进制颜色；
+/// - 支持 `@media` 等分组 at-rule 内部的选择器。
 fn rewrite_css_ids(css : String, pairs : Array[(String, String)]) -> String {
   if pairs.length() == 0 {
     return css
+  }
+  let table : Map[String, String] = Map([])
+  for kv in pairs {
+    if table.get(kv.0) is None {
+      table.set(kv.0, kv.1)
+    }
   }
   let cs = @util.to_chars(css)
   let n = cs.length()
   let out = StringBuilder()
   let mut i = 0
+  let mut in_selector = true
+  let stack : Array[Bool] = []
+  let mut at_rule = ""
   while i < n {
-    if cs[i] == '#' {
+    let c = cs[i]
+    if c == '/' && i + 1 < n && cs[i + 1] == '*' {
+      out.write_string("/*")
+      i = i + 2
+      while i < n {
+        if cs[i] == '*' && i + 1 < n && cs[i + 1] == '/' {
+          out.write_string("*/")
+          i = i + 2
+          break
+        }
+        out.write_char(cs[i])
+        i = i + 1
+      }
+      continue
+    }
+    if c == '"' || c == '\'' {
+      i = copy_css_quoted(cs, n, i, c, out)
+      continue
+    }
+    if is_url_open(cs, i) {
+      i = copy_css_url(cs, n, i, out)
+      continue
+    }
+    if c == '@' && in_selector {
+      let mut j = i + 1
+      let name_chars : Array[Char] = []
+      while j < n && css_ident_char(cs[j]) {
+        name_chars.push(cs[j])
+        j = j + 1
+      }
+      let name = @util.ascii_lower(@util.from_chars(name_chars))
+      if name.length() > 0 {
+        at_rule = name
+      }
+      while i < j {
+        out.write_char(cs[i])
+        i = i + 1
+      }
+      continue
+    }
+    if c == '{' {
+      stack.push(in_selector)
+      if in_selector {
+        in_selector = is_grouping_at_rule(at_rule)
+      } else {
+        in_selector = false
+      }
+      at_rule = ""
+      out.write_char(c)
+      i = i + 1
+      continue
+    }
+    if c == '}' {
+      in_selector = match stack.pop() {
+        Some(v) => v
+        None => true
+      }
+      at_rule = ""
+      out.write_char(c)
+      i = i + 1
+      continue
+    }
+    if c == ';' {
+      at_rule = ""
+      out.write_char(c)
+      i = i + 1
+      continue
+    }
+    if c == '#' && in_selector {
       let mut j = i + 1
       while j < n && css_ident_char(cs[j]) {
         j = j + 1
       }
       if j > i + 1 {
         let id = @util.from_chars(@util.slice_chars(cs, i + 1, j))
-        let mut found = false
-        for kv in pairs {
-          if kv.0 == id {
-            found = true
+        match table.get(id) {
+          Some(marker) => {
+            out.write_char('#')
+            out.write_string(marker)
+            i = j
+            continue
           }
-        }
-        if found {
-          out.write_string("[data-mr-id=\"")
-          out.write_string(id)
-          out.write_string("\"]")
-          i = j
-          continue
+          None => ()
         }
       }
     }
-    out.write_char(cs[i])
+    out.write_char(c)
     i = i + 1
   }
   out.to_string()
@@ -476,6 +740,10 @@ pub fn crater_measure(
   }
   let elements : Array[(String, @xml.Element)] = []
   @xml.walk_paths(req.doc, "", elements)
+  let path_map : Map[String, @xml.Element] = Map([])
+  for kv in elements {
+    path_map.set(kv.0, kv.1)
+  }
   let prefix = choose_marker_prefix(elements)
   let elem_markers : Map[String, String] = Map([])
   let text_queues : Map[String, Array[String]] = Map([])
@@ -485,7 +753,9 @@ pub fn crater_measure(
   let mut bi = 0
   while bi < base.length() {
     let path = base[bi].block.id
-    if @util.ends_with(path, "#text") {
+    if @util.contains(path, "#text") {
+      // `flush_text` 产出的路径是 `.../#text[N]`（带序号），marker 归入父元素
+      // 的文本段队列，由序列化器按同一段边界消费。
       let slash = last_slash(path)
       let parent = if slash > 0 {
         @util.slice_string(path, 0, slash)
@@ -506,7 +776,7 @@ pub fn crater_measure(
       counter = counter + 1
       elem_markers.set(path, m)
       marker_by_block.set(bi, m)
-      match find_element(elements, path) {
+      match path_map.get(path) {
         Some(el) =>
           match @xml.attr_ci(el, "id") {
             Some(orig) => if orig.length() > 0 { orig_ids.push((orig, m)) }

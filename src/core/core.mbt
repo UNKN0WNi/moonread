@@ -183,6 +183,9 @@ pub(all) struct ChapterPages {
   warnings : Array[String]
   /// 同一批诊断的结构化版本；`warnings[i]` 与 `diagnostics[i]` 一一对应。
   diagnostics : Array[Diagnostic]
+  /// 章节内 `<style>` 经 `process_css` 预处理后的 CSS（Crater 外部样式表来源；
+  /// 导出器须再过 `sanitize_css` 才能嵌入宿主 DOM）。
+  chapter_css : String
 }
 
 ///|
@@ -736,6 +739,20 @@ fn render_at(
       css_warnings.push(w)
     }
   }
+  // 章节正文内的 <style> 也是书籍排版语义：收集后走同一 process_css 预处理，
+  // 作为外部 CSS 交给 Crater，并暴露到 ChapterPages.chapter_css 供导出器
+  //（经 sanitize_css 清洗后嵌入）。安全清洗后的 html 字段仍不内联 <style>。
+  let (chapter_css, chapter_css_warnings) = process_chapter_css(
+    b,
+    applied.doc,
+    path,
+  )
+  for w in chapter_css_warnings {
+    css_warnings.push(w)
+  }
+  if chapter_css.length() > 0 {
+    css_sheets.push(chapter_css)
+  }
   let opts = @render.RenderOptions::{
     ..@render.default_render_options(),
     writing_mode: b.config.page.writing_mode,
@@ -858,6 +875,7 @@ fn render_at(
     effects: applied.effects,
     warnings,
     diagnostics,
+    chapter_css,
   })
 }
 
@@ -1261,4 +1279,42 @@ pub fn kernel_info() -> String {
     "moonread-core 0.1.0", "后端：Backend::Null（确定性度量）/ Backend::Crater（需外部依赖）",
     "容器：EPUB2 spine+NCX / EPUB3 全量 / CBZ", "不处理：DRM 解密、PDF、音视频",
   ])
+}
+
+///|
+/// 收集章节内 `<style>` 元素的文本（正文与 head 均可），按文档顺序拼接。
+fn collect_chapter_style_text(doc : @xml.Element) -> String {
+  let out = StringBuilder()
+  let mut first = true
+  for d in @xml.descendants(doc) {
+    if @util.ascii_lower(@xml.local_name(d.tag)) == "style" {
+      let t = @xml.text_content(d)
+      if @util.trim(t).length() > 0 {
+        if !first {
+          out.write_string("\n")
+        }
+        first = false
+        out.write_string(t)
+      }
+    }
+  }
+  out.to_string()
+}
+
+///|
+fn process_chapter_css(
+  b : Book,
+  doc : @xml.Element,
+  path : String,
+) -> (String, Array[String]) {
+  let raw = collect_chapter_style_text(doc)
+  if @util.trim(raw).length() == 0 {
+    return ("", [])
+  }
+  @resource.process_css(
+    raw,
+    path,
+    fn(p) { @container.has(b.epub.archive, p) },
+    false,
+  )
 }

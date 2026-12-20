@@ -53,6 +53,26 @@ fn is_combining_mark(cp : Int32) -> Bool {
 }
 
 ///|
+fn is_hangul_l(cp : Int32) -> Bool {
+  (cp >= 0x1100 && cp <= 0x115f) || (cp >= 0xa960 && cp <= 0xa97c)
+}
+
+///|
+fn is_hangul_v(cp : Int32) -> Bool {
+  (cp >= 0x1160 && cp <= 0x11a7) || (cp >= 0xd7b0 && cp <= 0xd7c6)
+}
+
+///|
+fn is_hangul_t(cp : Int32) -> Bool {
+  (cp >= 0x11a8 && cp <= 0x11ff) || (cp >= 0xd7cb && cp <= 0xd7fb)
+}
+
+///|
+fn is_hangul_syllable(cp : Int32) -> Bool {
+  cp >= 0xac00 && cp <= 0xd7a3
+}
+
+///|
 fn normalize_segment(text : String, opts : SearchOptions) -> String {
   if opts.case_sensitive {
     if opts.normalize {
@@ -80,6 +100,20 @@ fn normalize_with_map(
   while i < n {
     let start = i
     let mut j = i + 1
+    let cp0 = @util.char_to_int(cs[start])
+    if is_hangul_l(cp0) {
+      if j < n && is_hangul_v(@util.char_to_int(cs[j])) {
+        j = j + 1
+      }
+      if j < n && is_hangul_t(@util.char_to_int(cs[j])) {
+        j = j + 1
+      }
+    } else if is_hangul_syllable(cp0) {
+      // 预组合 LV 音节 + T Jamo 可再合成为 LVT。
+      if j < n && is_hangul_t(@util.char_to_int(cs[j])) {
+        j = j + 1
+      }
+    }
     while j < n && is_combining_mark(@util.char_to_int(cs[j])) {
       j = j + 1
     }

@@ -97,3 +97,33 @@ test "ruby：宽度取 base 与注音较大者" {
     msg="回退文本",
   )
 }
+
+///|
+/// 希腊/西里尔字母也是不可断单词（不再只覆盖到 U+036F）。
+test "CJK 折行：希腊与西里尔单词不在词内断行" {
+  let greek = @cjk.break_lines("xx αβγδ", 20.0, fn(_c) { 4.0 })
+  assert_true(greek.length() == 2, msg="两行")
+  assert_true(greek[0] == "xx ", msg="第一行：" + greek[0])
+  assert_true(greek[1] == "αβγδ", msg="希腊词完整：" + greek[1])
+  let cyr = @cjk.break_lines("xx при", 20.0, fn(_c) { 4.0 })
+  assert_true(cyr.length() == 2, msg="两行")
+  assert_true(cyr[0] == "xx ", msg="第一行：" + cyr[0])
+  assert_true(cyr[1] == "при", msg="西里尔词完整：" + cyr[1])
+}
+
+///|
+/// 逐字符额外宽度（ruby 位置加宽）走同一禁则/词边界路径。
+test "CJK 折行：break_lines_with_extras 按位置加宽" {
+  let no = @cjk.break_lines_with_extras("aa bb", 16.0, fn(_c) { 4.0 }, [
+    0.0, 0.0, 0.0, 0.0, 0.0,
+  ])
+  assert_true(no.length() == 2, msg="无额外宽度两行")
+  let extra = @cjk.break_lines_with_extras("aa bb", 16.0, fn(_c) { 4.0 }, [
+    0.0, 0.0, 0.0, 0.0, 8.0,
+  ])
+  assert_true(
+    extra.length() == 2,
+    msg="额外宽度在末尾词仍按单元换行",
+  )
+  assert_true(extra[0] == "aa ", msg="第一行：" + extra[0])
+}

@@ -60,20 +60,21 @@ pub fn apply_break_marks(
 | 1. HTML5 解析 | crater 0.19.3 的 HTML parser（经由 `render_with_external_css`） | 合成文档 DOM |
 | 2. 样式级联 | crater CSS cascade；外部 CSS 来自 `core.css_bundle_for_book`（`@epub.read_all_css` + `@resource.process_css`，处理 `@font-face`、相对 `url()`、缺失资源降级告警） | computed style |
 | 3. 布局 | `mizchi/crater-renderer/renderer` 的 `render_with_external_css(html, ctx, css)` | `@crater_core.Layout` 树 |
-| 4. 行盒→行数 | **整章 DOM 一次序列化/布局**（保留祖先/兄弟结构与真实标题/内联标记）；每个待测块写合成 marker `__mr_N`，原 `id` 挪到 `data-mr-id` 并同步改写 CSS `#id` 选择器；从 Node 树取**实际计算 line-height**，从 Layout 树取 border-box 与 margin/padding/border；文本块把「内容高 + 上下 margin」按实际行高折算为整数行盒，原子块用 `border-box + margin` 高度 | `MeasuredBlock.block.lines/height/line_height` |
+| 4. 行盒→行数 | **整章 DOM 一次序列化/布局**（保留祖先/兄弟结构与真实标题/内联标记）；每个待测块写合成 marker `__mr_N`（marker 即真实 id），原 id 只存在于 CSS 选择器并改写为 `#marker`（特异性不变，跳过注释/字符串/`url(...)`/十六进制颜色）；`#text` 段与 Null 共用切分谓词，整段（文本节点 + 无 id 行内元素）包进同一个 marker span；从 Node 树取**实际计算 line-height**，从 Layout 树取 border-box 与 margin/padding/border；文本块把「内容高 + 上下 margin」按实际行高折算为整数行盒，原子块用 `border-box + margin` 高度 | `MeasuredBlock.block.lines/height/line_height` |
 | 5. 分片 | 仍由 `src/paginate` 负责（crater fragmentation 公共 API 未纳入） | 分页片段 |
 
 度量契约（宿主/回归共用）：
 
 - **行高**：来自 crater 计算样式（`Style.line_height`），不是配置里的默认值反推；作者 CSS 改 `line-height` / `font-size` 会直接反映在 `Block.line_height` 与行数上。
 - **margin**：计入块高。文本可拆块把上下 margin 与内容高合并后按实际行高折算为整数行盒（`height = lines * line_height` 仍严格成立）；原子块高度为 `border-box + margin-top + margin-bottom`。相邻 margin 折叠未单独建模（保守上界）。
-- **marker**：统一用合成 `__mr_N`（前缀自动避开文档已有 id），不存在作者 id/后代 id 覆盖 marker 的冲突；原 id 在 `data-mr-id` 保留供 CSS 选择器改写。
-- **属性**：`xmlns*` 不输出成错误属性，`xml:lang`→`lang`、`epub:type`→`data-epub-type`，事件属性与 `style` 属性不进合成文档的敏感路径（块内联 style 仍保留用于排版）。
+- **marker**：统一用合成 `__mr_N`（前缀自动避开文档已有 id），不存在作者 id/后代 id 覆盖 marker 的冲突；被标记元素的原 `id` 选择器在 CSS 中改写为 `#__mr_N`（仍是 id 选择器，特异性不变），不再输出 `data-mr-id`。
+- **文本段**：`#text[N]` 块在 Null 与 Crater 侧按同一谓词切分（遇列表、块级、含块子元素或带 `id` 的元素才切断），Crater 把整段包进 marker span，跨行高度由 crater 行盒布局给出。
+- **属性**：`xmlns*` 不输出成错误属性，`xml:lang`→`lang`、`epub:type`→`data-epub-type`，事件属性不进合成文档的敏感路径（`on*` 过滤在清洗阶段完成；块内联 style 仍保留用于排版）。
 
 接入约束：
 
-- 只影响 `measure` 的 `Crater` 分支；`Null` 的确定性输出与历史结果逐字节不变，
-  四端测试与一致性脚本不受影响。
+- `Crater` 分支只影响 `Crater` 后端；`Null` 对纯拉丁文本保持历史近似，含 CJK
+  文本按默认禁则折行（`typography.cjk_kinsoku=true`），四端测试与一致性脚本保持一致。
 - 默认 `measure` 使用 `RenderOptions` 默认值；新增的 `measure_with_options`
   支持注入真实字形 advance（`GlyphMetrics`）、CJK 禁则/标点挤压、竖排与外部 CSS。
 - 分页几何仍由 `src/paginate` 负责，Crater 只提供块高度/行盒数；结构路径仍由
@@ -84,7 +85,9 @@ pub fn apply_break_marks(
 
 - `src/zipio` **只是 ZIP 解压适配**（`hustcer/fzip`），与 crater 排版无关。
 - Crater 已是整章 DOM 一次布局；作者 CSS 的祖先/后代/兄弟选择器与真实标题元素
-  生效。若章节自身在 `<body>` 内含 `<style>`，当前只通过 manifest CSS 收集，
-  正文内联样式表尚未并入 crater 外部 CSS。
+  生效。章节内 `<style>`（正文或 head）会收集并经 `process_css` 预处理后作为
+  外部 CSS 交给 crater；同一份 CSS 暴露在 `ChapterPages.chapter_css`，导出器嵌入
+  宿主 DOM 前仍经过 `sanitize_css` 白名单清洗。安全清洗后的 `html` 字段不内联
+  `<style>`；内联 `style` 属性经白名单清洗后保留安全排版声明。
 - 远程资源与字体文件加载仍只做到策略/告警与 `url()` 校验；不加载字体二进制；
   无像素级截图回归（当前有行盒级、祖先 CSS、真实行高、margin、marker 冲突回归）。

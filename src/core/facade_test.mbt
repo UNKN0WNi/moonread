@@ -197,3 +197,77 @@ test "SEC 门面：html 字段清洗 script/事件/javascript/SVG 主动元素" 
   }
   assert_true(found_legacy, msg="a@name 锚点也进入 anchors")
 }
+
+///|
+/// P2：章节内 `<style>` 经 process_css 收集到 chapter_css（Crater 外部 CSS /
+/// 导出器 sanitize_css 来源）；内联 style 属性保留安全排版声明并剔除脚本式内容。
+test "P2 门面：章节 style 收集与内联 style 属性清洗" {
+  let a = @container.archive("css.epub", [
+    ("mimetype", "application/epub+zip"),
+    (
+      "META-INF/container.xml", "<?xml version=\"1.0\"?><container version=\"1.0\" xmlns=\"urn:oasis:names:tc:opendocument:xmlns:container\"><rootfiles><rootfile full-path=\"OEBPS/content.opf\" media-type=\"application/oebps-package+xml\"/></rootfiles></container>",
+    ),
+    (
+      "OEBPS/content.opf", "<?xml version=\"1.0\"?><package xmlns=\"http://www.idpf.org/2007/opf\" version=\"3.0\" unique-identifier=\"uid\"><metadata xmlns:dc=\"http://purl.org/dc/elements/1.1/\"><dc:identifier id=\"uid\">urn:uuid:css</dc:identifier><dc:title>CSS</dc:title><dc:language>zh</dc:language><meta property=\"dcterms:modified\">2026-01-01T00:00:00Z</meta></metadata><manifest><item id=\"nav\" href=\"nav.xhtml\" media-type=\"application/xhtml+xml\" properties=\"nav\"/><item id=\"ch1\" href=\"ch1.xhtml\" media-type=\"application/xhtml+xml\"/></manifest><spine><itemref idref=\"ch1\"/></spine></package>",
+    ),
+    (
+      "OEBPS/nav.xhtml", "<?xml version=\"1.0\"?><html xmlns=\"http://www.w3.org/1999/xhtml\" xmlns:epub=\"http://www.idpf.org/2007/ops\"><body><nav epub:type=\"toc\"><ol><li><a href=\"ch1.xhtml\">Ch</a></li></ol></nav></body></html>",
+    ),
+    (
+      "OEBPS/ch1.xhtml", "<?xml version=\"1.0\"?><html xmlns=\"http://www.w3.org/1999/xhtml\"><head><title>Ch</title><style>@import url(evil.css); p{font-weight:700}</style></head><body><p style=\"color:red; behavior:url(x); width:expression(alert(1)); background-image:url(javascript:alert(2))\">正文</p><img src=\"https://example.com/pic.png\" alt=\"remote\"/></body></html>",
+    ),
+  ])
+  let b = match
+    @core.open_book(a, @config.default_config(), empty_rules(), @render.Null) {
+    Ok(b) => b
+    Err(_) => panic()
+  }
+  let cp = match @core.render_chapter(b, 0) {
+    Ok(c) => c
+    Err(_) => panic()
+  }
+  assert_true(
+    cp.chapter_css.contains("font-weight:700"),
+    msg="章节 style 应收集：" + cp.chapter_css,
+  )
+  assert_true(
+    !cp.chapter_css.contains("@import"),
+    msg="@import 应被 process_css 剥离：" + cp.chapter_css,
+  )
+  let mut warned = false
+  for w in cp.warnings {
+    if w.contains("@import") {
+      warned = true
+    }
+  }
+  assert_true(warned, msg="@import 剥离应有 Recovery 告警")
+  let text = @core.chapter_pages_to_json(cp)
+  let html = match @jsonio.parse(text) {
+    Ok(v) =>
+      match @jsonio.obj_get(v, "html") {
+        Some(@jsonio.JStr(h)) => h
+        _ => panic()
+      }
+    Err(_) => panic()
+  }
+  assert_true(
+    html.contains("style=\"color:red\""),
+    msg="安全内联 style 应保留：" + html,
+  )
+  assert_true(
+    html.contains("src=\"https://example.com/pic.png\""),
+    msg="https 图片 URL 应保留（不再被 :// 一概拒绝）：" + html,
+  )
+  for bad in ["behavior", "expression", "javascript:", "<style"] {
+    assert_true(!html.contains(bad), msg="不得含 " + bad + "：" + html)
+  }
+  let has_css_field = match @jsonio.parse(text) {
+    Ok(v) =>
+      match @jsonio.obj_get(v, "chapter_css") {
+        Some(@jsonio.JStr(s)) => s.contains("font-weight:700")
+        _ => false
+      }
+    Err(_) => false
+  }
+  assert_true(has_css_field, msg="章节 JSON 暴露 chapter_css 字段")
+}

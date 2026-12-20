@@ -29,4 +29,5 @@ import {
   "mizchi/crater-renderer@0.19.3",
   "mizchi/crater-core@0.19.3",
   "moonbit-community/unicode@0.9.0",
+  "moonbit-community/unicode-data@0.9.0",
 }

@@ -71,7 +71,7 @@ bash scripts/ci.sh              # 全部本地检查
 
 本仓库交付的是**阅读内核 + 最小 CLI + JSON 门面**，不是完整阅读器应用；桌面壳见 [MoonRead Desktop](https://github.com/UNKN0WNi/moonread-desktop)，Web 壳由宿主提供。DRM / 加密 EPUB 会显式拒绝（不解密）。`Backend::Crater` 已接入 crater 0.19.3（单文件适配，可做真实行盒度量）；`Backend::Null` 仍是四端逐字节一致的确定性近似。安全边界与报告方式见 `SECURITY.md`。
 
-新增能力：`core` 提供字节/JSON 门面（`open_book_from_bytes` / `book_report_to_json` 等），`render_html.py --kernel` 与 `tools/kernel_parity.py` 可对账目录/章节文本/锚点落页；CJK 禁则与标点挤压、竖排度量、ruby；跨章全文搜索与用户高亮/批注；多栏分页、可配置孤行/寡行；漫画 PNG/JPEG/WebP 图像头解析；npm 包骨架 `packages/moonread-kernel` 与 WIT 接口 `sdk/wit/moonread.wit`。
+新增能力：`core` 提供字节/JSON 门面（`open_book_from_bytes` / `book_report_to_json` 等），`render_html.py --kernel` 与 `tools/kernel_parity.py` 可对账目录/章节文本/锚点落页；CJK 禁则与标点挤压、竖排度量、ruby；跨章全文搜索与用户高亮/批注（默认上限为公开常量 `core.SEARCH_DEFAULT_LIMIT = 100`）；多栏分页、可配置孤行/寡行；漫画 PNG/JPEG/WebP 图像头解析；npm 包骨架 `packages/moonread-kernel` 与 WIT 接口 `sdk/wit/moonread.wit`。
 
 当前验证：四端 `moon check --deny-warn` 零警告、四端测试通过、native / js / wasm-gc 输出一致，JSON 校验、`moon prove` 形式化证明，以及自建与复核样书的内核对账全部通过。语料断言按章定位、标签/目标/层级/属性成对校验（`tools/corpus_check.py --self-test` 可检出互换目标与跨章顶替），拼错的断言键会被 manifest 校验拒绝。`tests/fixtures/manifest.json` 与 `tests/review-cases/manifest.json` 逐本声明了 EPUBCheck 期望，由 `tools/epubcheck.py` 对两份清单执行。HTML 导出器另有 `tools/test_render_html.py`（H01–H16 回归）与 `tools/export_check.py`（浏览器侧导航/锚点/资源/隔离契约门禁），均在 CI 中运行。
 

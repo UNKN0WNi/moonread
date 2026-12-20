@@ -4,7 +4,10 @@
 // 原始字节与配置/规则 JSON，一次性返回 JSON 报告。目录、章节分页、块文本、
 // 锚点落页、CSS 等全部在 `open-book-report` 的 JSON 中；宿主后续交互（跳转、
 // 搜索展示、批注/书签存储）基于该 JSON 数据结构完成，不依赖内核进程内状态。
-// 这与 `src/core/facade.mbt` 的公开门面一一对应，不声明任何未实现函数。
+//
+// 书签、批注与进度本身就是「JSON 进、JSON 出」的无状态纯函数，因此没有
+// book-key 句柄；metadata / toc / 单章 / 搜索 / close-book 需要打开书的
+// 进程内状态，已删除，由 `open-book-report` 一次性返回，不存在未实现声明。
 package moonread:kernel@0.1.0;
 
 interface types {
@@ -15,8 +18,9 @@ interface types {
   /// `bytes` 为 EPUB/CBZ 原始字节；`config-json` / `rules-json` 允许空串使用默认值；
   /// `backend` 取 `"null"` 或 `"crater"`。
   /// 报告内每章的 `html` 字段是**已清洗的静态 HTML**（不含 script/style/on* /
-  /// javascript: / 主动 SVG），可直接插入宿主 DOM；原始 XHTML 源码需宿主从
-  /// 归档自行读取。
+  /// javascript: / 主动 SVG），可直接插入宿主 DOM；`chapter_css` 为该章 `<style>`
+  /// 经 `process_css` 预处理后的 CSS（宿主嵌入 `<style>` 前仍需按自身外壳做 CSS
+  /// 白名单清洗，导出器走 `sanitize_css`）。原始 XHTML 源码需宿主从归档自行读取。
   open-book-report: func(
     name: string,
     bytes: list<u8>,
@@ -24,6 +28,20 @@ interface types {
     rules-json: string,
     backend: string,
   ) -> result<string, string>;
+
+  /// 书签存储（严格 JSON，store-json 进、store-json 出）。
+  bookmarks-new: func(book-key: string) -> string;
+  bookmarks-add: func(store-json: string, label: string, note: string, chapter: u32, page: u32, anchor: string, offset: u32, created: string) -> result<string, string>;
+  bookmarks-remove: func(store-json: string, id: u32) -> result<string, string>;
+
+  /// 进度（严格 JSON，无状态换算/恢复检查）。
+  progress-describe: func(progress-json: string) -> result<string, string>;
+  progress-restore: func(book-key: string, progress-json: string) -> result<string, string>;
+
+  /// 用户批注存储（严格 JSON，与 rules 的 annotate 规则动作不同）。
+  annotations-new: func(book-key: string) -> string;
+  annotations-add: func(store-json: string, chapter-path: string, block-path: string, start: u32, end: u32, color: string, note: string, created: string) -> result<string, string>;
+  annotations-remove: func(store-json: string, id: u32) -> result<string, string>;
 }
 
 world moonread-kernel {

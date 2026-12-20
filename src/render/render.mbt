@@ -416,6 +416,26 @@ fn find_body(root : @xml.Element) -> @xml.Element {
   }
 }
 
+///|
+/// 子元素是否切断父元素的「文本段」：遇到列表、块级元素、内部含块级元素的
+/// 行内容器或带 `id` 的元素才切断。度量（`collect_leaf_blocks`）与 Crater
+/// 适配层（`serialize_crater_dom`）共用这一谓词，避免两个后端的 `#text`
+/// 块 marker 映射漂移（P0）。
+fn is_ruby_annotation(el : @xml.Element) -> Bool {
+  let t = @util.ascii_lower(@xml.local_name(el.tag))
+  t == "rt" || t == "rp"
+}
+
+///|
+/// 与 `text_of` 相同：ruby 注音（`rt`/`rp`）不进入正文可见文本、不切断
+/// 文本段、也不产生块（P1）。
+fn text_run_boundary(child : @xml.Element) -> Bool {
+  is_list_tag(child.tag) ||
+  is_block_tag(child.tag) ||
+  contains_block_child(child) ||
+  @xml.attr_ci(child, "id") != None
+}
+
 ///| 「叶子块」= 块级元素且其内部不含其它块级元素。这样嵌套结构（div>section>p）
 
 ///|
@@ -456,15 +476,13 @@ fn collect_leaf_blocks(
         // 一致，否则隐藏段之后的可见段落会拿到 p[0] 而 DOM 是 p[1]。
         let cp = @xml.child_path(my_path, child.tag, idx)
         idx = idx + 1
-        if is_hidden_element(child) {
+        if is_hidden_element(child) || is_ruby_annotation(child) {
           // 不可见元素不产生块：hidden / display:none / template / script
           // 的内容不能计入可见文本，也不能为它留页（R2）。
           continue
         }
-        if is_list_tag(child.tag) ||
-          is_block_tag(child.tag) ||
-          contains_block_child(child) ||
-          @xml.attr_ci(child, "id") != None {
+        if text_run_boundary(child) {
+
           // 只有遇到真正的块边界才切断 pending；相邻行内元素合并为同一个
           // 文本块，避免 `<span>A</span> <span>B</span>` 被拆成两块（REN-03）。
           flush_text(pending, my_path, text_idx, out, ctx, line_height)
@@ -553,7 +571,7 @@ fn emit_list_item(
       @xml.EElement(child) => {
         let this_idx = child_idx
         child_idx = child_idx + 1
-        if is_hidden_element(child) {
+        if is_hidden_element(child) || is_ruby_annotation(child) {
           continue
         }
         let tag = @util.ascii_lower(@xml.local_name(child.tag))
@@ -831,13 +849,156 @@ fn ruby_extra_advance(
 }
 
 ///|
+
+///|
+/// 与 `text_of` 同构地收集可见文本与逐字符额外宽度：ruby 注音超出 base
+/// 的宽度按位置附加在该 ruby base 的最后一个字符上（不整体堆到首行）。
+fn append_plain_annotated(
+  chars : Array[Char],
+  extras : Array[Double],
+  s : String,
+) -> Unit {
+  for ch in @util.to_chars(s) {
+    chars.push(ch)
+    extras.push(0.0)
+  }
+}
+
+///|
+fn collect_annotated_text(
+  el : @xml.Element,
+  metrics : GlyphMetrics,
+  ruby_scale : Double,
+  chars : Array[Char],
+  extras : Array[Double],
+) -> Unit {
+  for c in el.children {
+    match c {
+      @xml.EText(t) => append_plain_annotated(chars, extras, t)
+      @xml.EPi(_, _) => ()
+      @xml.EElement(child) => {
+        if is_hidden_element(child) || is_ruby_annotation(child) {
+          continue
+        }
+        let tag = @util.ascii_lower(@xml.local_name(child.tag))
+        if tag == "br" {
+          chars.push(BR_MARK)
+          extras.push(0.0)
+        } else if tag == "pre" {
+          append_plain_annotated(chars, extras, raw_text(child))
+        } else if tag == "img" {
+          append_plain_annotated(chars, extras, alt_text(child))
+        } else if tag == "ruby" {
+          let start_len = chars.length()
+          collect_annotated_text(child, metrics, ruby_scale, chars, extras)
+          let (base, ann) = ruby_parts(child)
+          if ann.length() > 0 && chars.length() > start_len {
+            let rw = ruby_advance(child, metrics, ruby_scale)
+            let mut bw = 0.0
+            for ch in @util.to_chars(base) {
+              bw = bw + advance_of_char(metrics, ch)
+            }
+            if rw > bw {
+              let last = extras.length() - 1
+              extras[last] = extras[last] + (rw - bw)
+            }
+          }
+        } else if tag == "td" || tag == "th" {
+          chars.push(' ')
+          extras.push(0.0)
+          collect_annotated_text(child, metrics, ruby_scale, chars, extras)
+        } else {
+          collect_annotated_text(child, metrics, ruby_scale, chars, extras)
+        }
+      }
+    }
+  }
+}
+
+///|
+/// 与 `normalize_ws` 逐分支一致，同时携带每个字符的额外宽度。
+fn normalize_ws_with_extras(
+  raw : Array[Char],
+  raw_extras : Array[Double],
+  preserve : Bool,
+) -> (Array[Char], Array[Double]) {
+  let chars : Array[Char] = []
+  let extras : Array[Double] = []
+  let mut pending_space = false
+  let mut started = false
+  let mut i = 0
+  while i < raw.length() {
+    let c = raw[i]
+    let ex = raw_extras[i]
+    if c == BR_MARK {
+      chars.push('\n')
+      extras.push(0.0)
+      pending_space = false
+      started = true
+    } else if preserve && c == '\n' {
+      chars.push('\n')
+      extras.push(0.0)
+      pending_space = false
+      started = true
+    } else if !preserve && @util.is_xml_space(c) {
+      if started {
+        pending_space = true
+      }
+    } else {
+      if pending_space {
+        chars.push(' ')
+        extras.push(0.0)
+        pending_space = false
+      }
+      chars.push(c)
+      extras.push(ex)
+      started = true
+    }
+    i = i + 1
+  }
+  (chars, extras)
+}
+
+///|
 fn lines_for_el(el : @xml.Element, ctx : LineCtx, text : String) -> Int32 {
   let extra = ruby_extra_advance(el, ctx.metrics, ctx.opts.ruby_scale)
-  if extra > 0.000001 {
-    lines_with_metrics_extra(text, ctx.req_width, ctx.metrics, extra)
-  } else {
-    lines_in(ctx, text)
+  if extra <= 0.000001 {
+    return lines_in(ctx, text)
   }
+  // 有 ruby 加宽时走同一条 `break_lines` 路径（禁则/词边界/挤压一致），
+  // 额外宽度按字符位置注入 advance，而不是整块加到首行。
+  let raw_chars : Array[Char] = []
+  let raw_extras : Array[Double] = []
+  collect_annotated_text(
+    el,
+    ctx.metrics,
+    ctx.opts.ruby_scale,
+    raw_chars,
+    raw_extras,
+  )
+  let preserve = @util.ascii_lower(@xml.local_name(el.tag)) == "pre"
+  let (chars, extras) = normalize_ws_with_extras(
+    raw_chars, raw_extras, preserve,
+  )
+  if chars.length() == 0 {
+    return 1
+  }
+  let cap = if ctx.opts.writing_mode == "vertical-rl" {
+    if ctx.opts.viewport_height > 0.0 {
+      ctx.opts.viewport_height
+    } else {
+      ctx.req_width
+    }
+  } else {
+    ctx.req_width
+  }
+  @cjk.break_lines_with_extras(
+    @util.from_chars(chars),
+    cap,
+    advance_fn_of(ctx.metrics),
+    extras,
+    squeeze=ctx.opts.punctuation_squeeze,
+  ).length()
 }
 
 ///|
@@ -1238,7 +1399,7 @@ fn expected_visible_text(el : @xml.Element) -> String {
       @xml.EText(t) => out = out + t
       @xml.EPi(_, _) => ()
       @xml.EElement(child) => {
-        if is_hidden_element(child) {
+        if is_hidden_element(child) || is_ruby_annotation(child) {
           continue
         }
         if is_list_tag(child.tag) {
@@ -1324,7 +1485,7 @@ fn expected_list_item_text(li : @xml.Element) -> String {
       @xml.EText(t) => out = out + t
       @xml.EPi(_, _) => ()
       @xml.EElement(child) => {
-        if is_hidden_element(child) {
+        if is_hidden_element(child) || is_ruby_annotation(child) {
           continue
         }
         let tag = @util.ascii_lower(@xml.local_name(child.tag))
@@ -1491,7 +1652,7 @@ fn list_first_segment_has_text(li : @xml.Element) -> Bool {
       @xml.EText(t) => buf = buf + t
       @xml.EPi(_, _) => ()
       @xml.EElement(child) => {
-        if is_hidden_element(child) {
+        if is_hidden_element(child) || is_ruby_annotation(child) {
           continue
         }
         if is_list_tag(child.tag) {

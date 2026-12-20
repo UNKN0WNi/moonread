@@ -158,6 +158,7 @@ pub(all) struct ChapterPages {
   effects : @rules.RuleEffects
   warnings : Array[String]
   diagnostics : Array[Diagnostic]
+  chapter_css : String
 }
 
 #derive(Eq, @debug.Debug)

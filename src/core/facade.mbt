@@ -671,6 +671,12 @@ fn safe_url(url : String) -> Bool {
   if @util.starts_with(u, "data:") {
     return safe_data_image(u)
   }
+  // 远程栅格图片是合法书籍内容（`https://` / `http://`），不执行脚本；
+  // 其它带协议的 URL 仍拒绝。
+  let scheme = url_scheme(u)
+  if scheme == "http:" || scheme == "https:" {
+    return true
+  }
   if @util.contains(u, "://") || @util.starts_with(u, "//") {
     return false
   }
@@ -733,7 +739,8 @@ fn safe_attr_output_name(raw : String) -> String? {
     | "role"
     | "headers"
     | "abbr"
-    | "cite" => Some(low)
+    | "cite"
+    | "style" => Some(low)
     _ => None
   }
 }
@@ -752,11 +759,19 @@ fn html_common_attrs(el : @xml.Element) -> String {
           }
         }
         if !dup {
+          let value = if key == "style" {
+            sanitize_style_attr(kv.1)
+          } else {
+            kv.1
+          }
+          if key == "style" && value.length() == 0 {
+            continue
+          }
           seen.push(key)
           out.write_string(" ")
           out.write_string(key)
           out.write_string("=\"")
-          out.write_string(html_escape_attr(kv.1))
+          out.write_string(html_escape_attr(value))
           out.write_string("\"")
         }
       }
@@ -777,9 +792,16 @@ fn serialize_svg_element(el : @xml.Element) -> String {
   out.write_string(tag)
   for kv in el.attrs {
     let raw = @util.ascii_lower(kv.0)
-    if @util.starts_with(raw, "xmlns") ||
-      @util.starts_with(raw, "on") ||
-      raw == "style" {
+    if @util.starts_with(raw, "xmlns") || @util.starts_with(raw, "on") {
+      continue
+    }
+    if raw == "style" {
+      let v = sanitize_style_attr(kv.1)
+      if v.length() > 0 {
+        out.write_string(" style=\"")
+        out.write_string(html_escape_attr(v))
+        out.write_string("\"")
+      }
       continue
     }
     if raw == "href" || raw == "src" || @util.ends_with(raw, ":href") {
@@ -995,6 +1017,7 @@ pub fn chapter_pages_to_json(cp : ChapterPages) -> String {
       ("title", @jsonio.j_str(cp.title)),
       ("text", @jsonio.j_str(text)),
       ("html", @jsonio.j_str(body_html_of(cp.doc))),
+      ("chapter_css", @jsonio.j_str(cp.chapter_css)),
       ("lang", @jsonio.j_str(lang)),
       ("dir", @jsonio.j_str(dir)),
       ("page_count", @jsonio.j_int(cp.paginated.pages.length())),
@@ -1139,4 +1162,213 @@ pub fn progress_to_json(p : @paginator.Progress) -> String {
 ///|
 pub fn progress_from_json(text : String) -> Result[@paginator.Progress, String] {
   @paginator.progress_from_json(text)
+}
+
+///|
+/// 剥离内联 style 中的 CSS 注释（不碰字符串）。
+fn strip_inline_style_comments(s : String) -> String {
+  let cs = @util.to_chars(s)
+  let out = StringBuilder()
+  let mut i = 0
+  let mut quote : Char? = None
+  while i < cs.length() {
+    let c = cs[i]
+    match quote {
+      Some(q) =>
+        if c == '\\' && i + 1 < cs.length() {
+          out.write_char(c)
+          out.write_char(cs[i + 1])
+          i = i + 2
+        } else {
+          out.write_char(c)
+          i = i + 1
+          if c == q {
+            quote = None
+          }
+        }
+      None =>
+        if c == '"' || c == '\'' {
+          quote = Some(c)
+          out.write_char(c)
+          i = i + 1
+        } else if c == '/' && i + 1 < cs.length() && cs[i + 1] == '*' {
+          i = i + 2
+          while i + 1 < cs.length() && !(cs[i] == '*' && cs[i + 1] == '/') {
+            i = i + 1
+          }
+          i = i + 2
+        } else {
+          out.write_char(c)
+          i = i + 1
+        }
+    }
+  }
+  out.to_string()
+}
+
+///|
+/// 按分号拆内联声明（引号与括号内的分号不拆）。
+fn split_inline_style_decls(text : String) -> Array[String] {
+  let cs = @util.to_chars(text)
+  let out : Array[String] = []
+  let buf : Array[Char] = []
+  let mut i = 0
+  let mut quote : Char? = None
+  let mut paren = 0
+  while i < cs.length() {
+    let c = cs[i]
+    match quote {
+      Some(q) => {
+        buf.push(c)
+        if c == '\\' && i + 1 < cs.length() {
+          buf.push(cs[i + 1])
+          i = i + 2
+          continue
+        }
+        if c == q {
+          quote = None
+        }
+      }
+      None =>
+        if c == '"' || c == '\'' {
+          quote = Some(c)
+          buf.push(c)
+        } else if c == '(' {
+          paren = paren + 1
+          buf.push(c)
+        } else if c == ')' {
+          if paren > 0 {
+            paren = paren - 1
+          }
+          buf.push(c)
+        } else if c == ';' && paren == 0 {
+          out.push(@util.from_chars(buf))
+          buf.clear()
+        } else {
+          buf.push(c)
+        }
+    }
+    i = i + 1
+  }
+  out.push(@util.from_chars(buf))
+  out
+}
+
+///|
+fn style_prop_is_script(prop : String) -> Bool {
+  prop == "behavior" ||
+  prop == "-ms-behavior" ||
+  prop == "-moz-binding" ||
+  prop == "-webkit-binding" ||
+  prop == "binding" ||
+  prop == "expression"
+}
+
+///|
+/// 内联 style 值里的 `url(...)` 必须通过 `safe_url`（不执行脚本、不放过危险 data）。
+fn style_value_urls_safe(value : String) -> Bool {
+  let cs = @util.to_chars(value)
+  let n = cs.length()
+  let mut i = 0
+  while i < n {
+    let prev = if i > 0 { cs[i - 1] } else { ' ' }
+    let prev_is_ident = (prev >= 'a' && prev <= 'z') ||
+      (prev >= 'A' && prev <= 'Z') ||
+      (prev >= '0' && prev <= '9')
+    if i + 3 < n &&
+      (cs[i] == 'u' || cs[i] == 'U') &&
+      (cs[i + 1] == 'r' || cs[i + 1] == 'R') &&
+      (cs[i + 2] == 'l' || cs[i + 2] == 'L') &&
+      cs[i + 3] == '(' &&
+      !prev_is_ident {
+      let mut j = i + 4
+      while j < n && (cs[j] == ' ' || cs[j] == '\t') {
+        j = j + 1
+      }
+      let mut quote : Char? = None
+      if j < n && (cs[j] == '"' || cs[j] == '\'') {
+        quote = Some(cs[j])
+        j = j + 1
+      }
+      let start = j
+      while j < n {
+        let c = cs[j]
+        match quote {
+          Some(q) => {
+            if c == '\\' && j + 1 < n {
+              j = j + 2
+              continue
+            }
+            if c == q {
+              break
+            }
+          }
+          None => if c == ')' { break }
+        }
+        j = j + 1
+      }
+      let raw = @util.from_chars(@util.slice_chars(cs, start, j))
+      let url = @util.trim(raw)
+      if url.length() > 0 && !safe_url(url) {
+        return false
+      }
+      if j < n && quote is Some(_) {
+        while j < n && cs[j] != ')' {
+          j = j + 1
+        }
+      }
+      i = j + 1
+      continue
+    }
+    i = i + 1
+  }
+  true
+}
+
+///|
+/// 清洗内联 `style` 属性：去掉脚本式属性/表达式/危险 URL，保留常规排版声明。
+fn sanitize_style_attr(raw : String) -> String {
+  let cleaned = strip_inline_style_comments(raw)
+  let kept : Array[String] = []
+  for decl in split_inline_style_decls(cleaned) {
+    let d = @util.trim(decl)
+    if d.length() == 0 {
+      continue
+    }
+    match @util.index_of(d, ":") {
+      None => ()
+      Some(ci) => {
+        let d_chars = @util.to_chars(d)
+        let prop_raw = @util.slice_string(d, 0, ci)
+        let val_raw = @util.slice_string(d, ci + 1, d_chars.length())
+        let prop = @util.ascii_lower(@util.trim(prop_raw))
+        let value = @util.trim(val_raw)
+        if prop.length() > 0 && value.length() > 0 {
+          if style_prop_is_script(prop) {
+            continue
+          }
+          let low = @util.ascii_lower(value)
+          if @util.contains(low, "expression(") ||
+            @util.contains(low, "expression (") ||
+            @util.contains(low, "javascript:") ||
+            @util.contains(low, "@import") {
+            continue
+          }
+          if style_value_urls_safe(value) {
+            kept.push(prop + ":" + value)
+          }
+        }
+      }
+    }
+  }
+  let out = StringBuilder()
+  let mut k = 0
+  while k < kept.length() {
+    if k > 0 {
+      out.write_char(';')
+    }
+    out.write_string(kept[k])
+    k = k + 1
+  }
+  out.to_string()
 }

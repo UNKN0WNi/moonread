@@ -394,6 +394,125 @@ test "P1 Crater：合成 marker 不与作者 id 冲突" {
 }
 
 ///|
+/// P0：`#text` 段是「文本节点 + 不带 id 的行内元素」的整段，Crater 必须把
+/// 整段包进同一个 marker span（而不是只包第一个文本节点）。
+test "P0 Crater：#text 段包含行内元素时整段被 marker 包裹" {
+  let doc = match
+    @xml.parse_document(
+      "<html><body><div>序章 <em>一</em> 开始了<p>正文</p></div>" +
+      "<div><em>只有</em><p>第二段</p></div></body></html>",
+    ) {
+    Ok(d) => d
+    Err(_) => panic()
+  }
+  let req = @render.RenderRequest::{
+    doc,
+    viewport_width: 400.0,
+    line_height: 24.0,
+    font_size_px: 16.0,
+    avg_char_width_ratio: 0.5,
+  }
+  let opts = @render.RenderOptions::{
+    ..@render.default_render_options(),
+    css: [".mr-text { line-height: 48px; }"],
+  }
+  let blocks = match @render.measure_with_options(@render.Crater, req, opts) {
+    Ok(b) => b
+    Err(_) => panic()
+  }
+  assert_true(
+    blocks.length() == 4,
+    msg="四个块，实际 " + blocks.length().to_string(),
+  )
+  let text_blocks : Array[@render.MeasuredBlock] = []
+  for m in blocks {
+    if @util.ends_with(m.path, "#text") || @util.contains(m.path, "/#text") {
+      text_blocks.push(m)
+    }
+  }
+  assert_true(
+    text_blocks.length() == 2,
+    msg="两个 #text 段，实际 " + text_blocks.length().to_string(),
+  )
+  assert_true(
+    text_blocks[0].block.text == "序章 一 开始了",
+    msg="混排段文本：" + text_blocks[0].block.text,
+  )
+  assert_true(
+    text_blocks[1].block.text == "只有",
+    msg="单行内元素段文本：" + text_blocks[1].block.text,
+  )
+  for m in text_blocks {
+    assert_true(
+      m.block.line_height == 48.0,
+      msg="marker span 的 CSS 行高应生效（证明整段被包裹）：" +
+        m.path +
+        " lh=" +
+        m.block.line_height.to_string(),
+    )
+    assert_true(
+      @paginate.check_consistent(m.block) == "",
+      msg="块一致：" + @paginate.check_consistent(m.block),
+    )
+  }
+  assert_true(
+    @render.invariant_visible_text_preserved(doc, blocks),
+    msg="可见文本守恒",
+  )
+}
+
+///|
+/// P0：跨多行的 `#text` 段高度必须覆盖全部行，而不是单行盒。
+test "P0 Crater：跨多行 #text 段高度覆盖全部行" {
+  let mut long = ""
+  let mut i = 0
+  while i < 12 {
+    long = long + "This is a long text run before the block. "
+    i = i + 1
+  }
+  let doc = match
+    @xml.parse_document(
+      "<html><body><div>" + long + "<p>tail</p></div></body></html>",
+    ) {
+    Ok(d) => d
+    Err(_) => panic()
+  }
+  let req = @render.RenderRequest::{
+    doc,
+    viewport_width: 260.0,
+    line_height: 24.0,
+    font_size_px: 16.0,
+    avg_char_width_ratio: 0.5,
+  }
+  let blocks = match @render.measure(@render.Crater, req) {
+    Ok(b) => b
+    Err(_) => panic()
+  }
+  assert_true(blocks.length() == 2, msg="两个块")
+  let text_block = match blocks[0].path.contains("#text") {
+    true => blocks[0]
+    false => blocks[1]
+  }
+  assert_true(
+    text_block.block.lines >= 2,
+    msg="#text 段应折成多行，实际 " +
+      text_block.block.lines.to_string(),
+  )
+  assert_true(
+    text_block.block.height >=
+    text_block.block.lines.to_double() * text_block.block.line_height - 0.000001,
+    msg="高度应覆盖多行：h=" +
+      text_block.block.height.to_string() +
+      " lines=" +
+      text_block.block.lines.to_string(),
+  )
+  assert_true(
+    @render.invariant_visible_text_preserved(doc, blocks),
+    msg="可见文本守恒",
+  )
+}
+
+///|
 test "P1 metrics：advance_of_text 换行不计宽且取最长行" {
   let m = @render.default_glyph_metrics(16.0, 0.5)
   assert_true(
@@ -438,4 +557,100 @@ test "P2 CJK：横排禁则让行尾标点悬挂" {
     msg="关闭禁则时标点被挤到下一行",
   )
   assert_true(b[0].block.lines == 1, msg="开启禁则时标点悬挂在本行")
+}
+
+///|
+/// P1：`#id` 选择器改写成 marker id 后特异性不降级，十六进制颜色/注释/
+/// url(#fragment) 不被误改。
+test "P1 Crater：CSS id 重写保持特异性且不误伤颜色" {
+  let mut text = ""
+  let mut i = 0
+  while i < 30 {
+    text = text + "lorem ipsum dolor sit amet "
+    i = i + 1
+  }
+  let doc = match
+    @xml.parse_document(
+      "<html><body><p id=\"d41d8c\" class=\"huge\">" +
+      text +
+      "</p></body></html>",
+    ) {
+    Ok(d) => d
+    Err(_) => panic()
+  }
+  let req = @render.RenderRequest::{
+    doc,
+    viewport_width: 300.0,
+    line_height: 24.0,
+    font_size_px: 16.0,
+    avg_char_width_ratio: 0.5,
+  }
+  let base = match
+    @render.measure_with_options(@render.Crater, req, @render.RenderOptions::{
+      ..@render.default_render_options(),
+      css: [".huge { font-size: 40px; }"],
+    }) {
+    Ok(b) => b
+    Err(_) => panic()
+  }
+  let styled = match
+    @render.measure_with_options(@render.Crater, req, @render.RenderOptions::{
+      ..@render.default_render_options(),
+      css: [
+        "#d41d8c { font-size: 20px; } .huge { font-size: 40px; } p { color: #d41d8c; } /* #d41d8c */",
+      ],
+    }) {
+    Ok(b) => b
+    Err(_) => panic()
+  }
+  // `#d41d8c` 特异性 (1,0,0) 高于 `.huge` (0,1,0)：即使写在前面也生效。
+  assert_true(
+    styled[0].block.lines < base[0].block.lines,
+    msg="id 选择器应压过类选择器：styled=" +
+      styled[0].block.lines.to_string() +
+      " base=" +
+      base[0].block.lines.to_string(),
+  )
+}
+
+///|
+/// P1：`@media` 内选择器里的 `#id` 也会被改写。
+test "P1 Crater：@media 内的 id 选择器生效" {
+  let doc = match
+    @xml.parse_document(
+      "<html><body><p id=\"box\">One two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen.</p></body></html>",
+    ) {
+    Ok(d) => d
+    Err(_) => panic()
+  }
+  let req = @render.RenderRequest::{
+    doc,
+    viewport_width: 400.0,
+    line_height: 24.0,
+    font_size_px: 16.0,
+    avg_char_width_ratio: 0.5,
+  }
+  let plain = match
+    @render.measure_with_options(@render.Crater, req, @render.RenderOptions::{
+      ..@render.default_render_options(),
+      css: [],
+    }) {
+    Ok(b) => b
+    Err(_) => panic()
+  }
+  let styled = match
+    @render.measure_with_options(@render.Crater, req, @render.RenderOptions::{
+      ..@render.default_render_options(),
+      css: ["@media screen { #box { line-height: 48px; } }"],
+    }) {
+    Ok(b) => b
+    Err(_) => panic()
+  }
+  assert_true(
+    styled[0].block.line_height == 48.0,
+    msg="@media 内 id 选择器应生效，实际行高 " +
+      styled[0].block.line_height.to_string() +
+      " plain=" +
+      plain[0].block.line_height.to_string(),
+  )
 }

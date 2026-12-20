@@ -95,3 +95,42 @@ test "P2 搜索：大小写与 Unicode NFC/NFD 归一化" {
     msg="区分大小写时不命中小写查询",
   )
 }
+
+///|
+/// Hangul 预组合（가）与分解 Jamo（가）互搜；映射偏移回到原文。
+test "P2 搜索：Hangul 预组合与分解形式互搜" {
+  let spec = @epub.simple_spec()
+  spec.chapters = [("ch1", "가나다")]
+  let a = @epub.build(spec)
+  let b = match
+    @core.open_book(a, @config.default_config(), empty_rules(), @render.Null) {
+    Ok(b) => b
+    Err(_) => panic()
+  }
+  let decomp = "\u{1100}\u{1161}"
+  let hits = @core.search_book(b, decomp, 10)
+  assert_true(
+    hits.length() >= 1,
+    msg="分解 Jamo 查询应命中预组合文本",
+  )
+  assert_true(
+    hits[0].end_offset - hits[0].start_offset == 1,
+    msg="命中映射回原文 1 字符：实际 " +
+      (hits[0].end_offset - hits[0].start_offset).to_string(),
+  )
+  let spec2 = @epub.simple_spec()
+  spec2.chapters = [("ch1", "\u{1100}\u{1161}\u{1102}\u{1161}")]
+  let a2 = @epub.build(spec2)
+  let b2 = match
+    @core.open_book(a2, @config.default_config(), empty_rules(), @render.Null) {
+    Ok(b2) => b2
+    Err(_) => panic()
+  }
+  let hits2 = @core.search_book(b2, "가", 10)
+  assert_true(hits2.length() >= 1, msg="预组合查询应命中分解文本")
+  assert_true(
+    hits2[0].end_offset - hits2[0].start_offset == 2,
+    msg="命中映射回原文 2 个 Jamo：实际 " +
+      (hits2[0].end_offset - hits2[0].start_offset).to_string(),
+  )
+}

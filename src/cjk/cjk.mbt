@@ -76,16 +76,35 @@ pub fn squeeze_factor(c : Char, prev : Char?, _next : Char?) -> Double {
 }
 
 ///|
-/// 拉丁字母/数字连续段：作为不可断单元，避免中英混排时把英文单词从中间切断。
+/// CJK / 全角 / emoji 等宽字符：不参与拉丁词连续段（允许逐字断行）。
+fn is_wide_char(c : Char) -> Bool {
+  let cp = @util.char_to_int(c)
+  (cp >= 0x1100 && cp <= 0x115f) ||
+  (cp >= 0x2e80 && cp <= 0xa4cf && cp != 0x303f) ||
+  (cp >= 0xac00 && cp <= 0xd7a3) ||
+  (cp >= 0xf900 && cp <= 0xfaff) ||
+  (cp >= 0xfe10 && cp <= 0xfe19) ||
+  (cp >= 0xfe30 && cp <= 0xfe6f) ||
+  (cp >= 0xff00 && cp <= 0xff60) ||
+  (cp >= 0xffe0 && cp <= 0xffe6) ||
+  (cp >= 0x1f300 && cp <= 0x1f64f) ||
+  (cp >= 0x20000 && cp <= 0x3fffd)
+}
+
+///|
+/// 拉丁/希腊/西里尔等字母与数字连续段：作为不可断单元，避免中英混排时
+/// 把单词从中间切断。CJK 等宽字符不在此列；组合音标跟随基字符。
 fn is_word_char(c : Char) -> Bool {
-  (c >= 'A' && c <= 'Z') ||
-  (c >= 'a' && c <= 'z') ||
+  if is_wide_char(c) {
+    return false
+  }
+  @alphabetic.is_alphabetic(c) ||
   (c >= '0' && c <= '9') ||
   c == '_' ||
   c == '-' ||
   c == '\'' ||
   c == '’' ||
-  (@util.char_to_int(c) >= 0x80 && @util.char_to_int(c) <= 0x036f)
+  (@util.char_to_int(c) >= 0x0300 && @util.char_to_int(c) <= 0x036f)
 }
 
 ///|
@@ -99,24 +118,18 @@ fn is_newline(c : Char) -> Bool {
 }
 
 ///|
-fn width_at(cs : Array[Char], widths : Array[Double], i : Int32) -> Double {
-  if i < 0 || i >= cs.length() {
-    0.0
-  } else {
-    widths[i]
-  }
-}
-
-///|
-fn push_range(
+fn push_range_with_widths(
   line : Array[Char],
+  line_widths : Array[Double],
   cs : Array[Char],
+  widths : Array[Double],
   a : Int32,
   b : Int32,
 ) -> Unit {
   let mut i = a
   while i < b {
     line.push(cs[i])
+    line_widths.push(widths[i])
     i = i + 1
   }
 }
@@ -134,7 +147,7 @@ fn break_segment(
     out.push("")
     return out
   }
-  // 切成不可断单元：拉丁词整体一段，CJK/标点/空白各自一段。
+  // 切成不可断单元：拉丁/希腊/西里尔词整体一段，CJK/标点/空白各自一段。
   let units : Array[(Int32, Int32, Double)] = []
   let mut i = seg_a
   while i < seg_b {
@@ -154,13 +167,13 @@ fn break_segment(
     }
   }
   let line : Array[Char] = []
+  let line_widths : Array[Double] = []
   let mut line_width = 0.0
   let mut ui = 0
   while ui < units.length() {
     let u = units[ui]
     let u_width = u.2
     let first_char = cs[u.0]
-    let last_unit_char = cs[u.1 - 1]
     // 行尾空白允许悬挂，避免出现以空格开头的空行。
     let hanging_space = line.length() > 0 && is_space_char(first_char)
     if line.length() > 0 &&
@@ -170,18 +183,25 @@ fn break_segment(
       if is_line_start_forbidden(first_char) &&
         !(line.length() == 1 && line_width > max_width) {
         // 行首禁则：标点悬挂在本行，不把它孤立到下一行行首
-        push_range(line, cs, u.0, u.1)
+        push_range_with_widths(line, line_widths, cs, widths, u.0, u.1)
         line_width = line_width + u_width
         ui = ui + 1
         continue
       }
-      // 断行：若上一行行尾是开括号（行尾禁则），把它带到下一行
-      let carry : Array[Char] = []
+      // 断行：若上一行行尾是开括号（行尾禁则），把它带到下一行；
+      // 宽度直接随字符一起弹出（含挤压系数），不再线性搜索整串。
+      let carry_char : Array[Char] = []
+      let carry_width : Array[Double] = []
       if is_line_end_forbidden(prev_char) && line.length() > 1 {
         match line.pop() {
           Some(ch) => {
-            carry.push(ch)
-            line_width = line_width - width_at(cs, widths, u.0 - 1)
+            carry_char.push(ch)
+            let popped = match line_widths.pop() {
+              Some(w) => w
+              None => 0.0
+            }
+            carry_width.push(popped)
+            line_width = line_width - popped
             if line_width < 0.0 {
               line_width = 0.0
             }
@@ -191,14 +211,14 @@ fn break_segment(
       }
       out.push(@util.from_chars(line))
       line.clear()
+      line_widths.clear()
       line_width = 0.0
-      for ch in carry {
-        line.push(ch)
-        // carry 是紧邻当前单元的前一个字符，宽度按原字符估算
-        line_width = line_width + advance_of_char_width(cs, widths, ch)
-      }
-      if line.length() > 0 || line_width > 0.0 {
-        // 只用于保持行缓冲的 char 顺序
+      let mut ci = 0
+      while ci < carry_char.length() {
+        line.push(carry_char[ci])
+        line_widths.push(carry_width[ci])
+        line_width = line_width + carry_width[ci]
+        ci = ci + 1
       }
     }
     // 空行遇到超长单元：按字符切分兜底（例如超长拉丁词/无空格中文串边界）
@@ -209,40 +229,23 @@ fn break_segment(
         if line.length() > 0 && line_width + cw > max_width + 0.000000001 {
           out.push(@util.from_chars(line))
           line.clear()
+          line_widths.clear()
           line_width = 0.0
         }
         line.push(cs[k])
+        line_widths.push(cw)
         line_width = line_width + cw
         k = k + 1
       }
       ui = ui + 1
       continue
     }
-    push_range(line, cs, u.0, u.1)
+    push_range_with_widths(line, line_widths, cs, widths, u.0, u.1)
     line_width = line_width + u_width
     ui = ui + 1
-    // 空白单元在行宽已满时作为悬挂，下一单元会自然触发断行
-    let _ = last_unit_char
   }
   out.push(@util.from_chars(line))
   out
-}
-
-///|
-/// carry 字符的宽度估算：从当前 widths 表里找相同字符最近的宽度（简单可靠）。
-fn advance_of_char_width(
-  cs : Array[Char],
-  widths : Array[Double],
-  ch : Char,
-) -> Double {
-  let mut i = 0
-  while i < cs.length() {
-    if cs[i] == ch {
-      return widths[i]
-    }
-    i = i + 1
-  }
-  0.0
 }
 
 ///|
@@ -255,6 +258,19 @@ pub fn break_lines(
   text : String,
   max_width : Double,
   advance_of : (Char) -> Double,
+  squeeze~ : Bool = false,
+) -> Array[String] {
+  break_lines_with_extras(text, max_width, advance_of, [], squeeze~)
+}
+
+///|
+/// 同 `break_lines`，但可为每个字符附加额外宽度（例如 ruby 注音超出 base
+/// 的宽度，按位置附加在对应字符上），走同一条禁则 / 词边界 / 挤压路径。
+pub fn break_lines_with_extras(
+  text : String,
+  max_width : Double,
+  advance_of : (Char) -> Double,
+  extras : Array[Double],
   squeeze~ : Bool = false,
 ) -> Array[String] {
   let out : Array[String] = []
@@ -274,20 +290,24 @@ pub fn break_lines(
     let c = cs[i]
     if is_newline(c) {
       widths[i] = 0.0
-    } else if squeeze {
-      let prev = if i > 0 && !is_newline(cs[i - 1]) {
-        Some(cs[i - 1])
-      } else {
-        None
-      }
-      let next = if i + 1 < n && !is_newline(cs[i + 1]) {
-        Some(cs[i + 1])
-      } else {
-        None
-      }
-      widths[i] = advance_of(c) * squeeze_factor(c, prev, next)
     } else {
-      widths[i] = advance_of(c)
+      let base = if squeeze {
+        let prev = if i > 0 && !is_newline(cs[i - 1]) {
+          Some(cs[i - 1])
+        } else {
+          None
+        }
+        let next = if i + 1 < n && !is_newline(cs[i + 1]) {
+          Some(cs[i + 1])
+        } else {
+          None
+        }
+        advance_of(c) * squeeze_factor(c, prev, next)
+      } else {
+        advance_of(c)
+      }
+      let extra = if i < extras.length() { extras[i] } else { 0.0 }
+      widths[i] = base + extra
     }
     i = i + 1
   }

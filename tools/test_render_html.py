@@ -372,6 +372,7 @@ _report = {
     "chapters": [{
         "chapter_index": 0, "chapter_path": "OEBPS/c1.xhtml", "title": "C",
         "html": _mal, "lang": "", "dir": "", "page_count": 1, "anchors": [],
+        "chapter_css": "p{color:#123456;font-weight:700} body{display:none} @import url(evil.css);",
     }],
     "css": [], "warnings": {"epub": [], "toc": []},
 }
@@ -395,6 +396,12 @@ for _bad in ("<script", "javascript:", "onclick", "onerror", "onload",
     check("SEC-KERNEL", _bad not in h, f"内核 HTML 清洗后不得含 {_bad}: {h[:200]}")
 check("SEC-KERNEL", "安全正文" in h and "bad" in h,
       f"清洗后正文保留: {h[:200]}")
+_kbook_css = info.get("book_css", "")
+check("SEC-KERNEL", "font-weight:700" in _kbook_css and "#123456" in _kbook_css,
+      "章节内 style 经 sanitize_css 后保留排版语义: " + _kbook_css[:160])
+check("SEC-KERNEL",
+      "@import" not in _kbook_css and "body{display:none}" not in _kbook_css,
+      "章节内 style 的 @import / 外壳隐藏声明被 sanitize_css 剥离: " + _kbook_css[:160])
 
 
 if __name__ == "__main__":

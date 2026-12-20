@@ -2125,7 +2125,9 @@ def parse_epub_kernel(epub_path: Path) -> dict:
             "idx": path_to_idx.get(it.get("path", "")),
             "frag": it.get("fragment", ""),
         })
-    css_text = "\n".join(c.get("text", "") for c in report.get("css", []))
+    css_parts = [c.get("text", "") for c in report.get("css", [])]
+    css_parts.extend(ch.get("chapter_css", "") for ch in ok_chapters)
+    css_text = "\n".join(css_parts)
     warnings = []
     for w in report.get("warnings", {}).get("epub", []):
         warnings.append(w)
