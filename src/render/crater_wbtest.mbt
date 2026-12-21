@@ -6,3 +6,55 @@ test "P1 CSS：rewrite_css_ids 只改选择器并跳过注释/字符串/url/颜�
   let got = rewrite_css_ids(css, pairs)
   assert_true(got == want, msg="got: " + got)
 }
+
+///|
+/// P2 CSS：CSS 转义 id 选择器与 `[id="x"]` 属性选择器也同步改写。
+test "P2 CSS：rewrite_css_ids 处理转义 id 与属性选择器" {
+  let pairs = [("123", "__mr_0"), ("x", "__mr_1")]
+  let css = "#\\31 23 { color: red; } [id=\"x\"] { font-size: 20px; } [id='x'] { line-height: 30px; } [id] { color: blue; } [class=\"x\"] { color: green; } #\\78  { color: pink; }"
+  let want = "#__mr_0 { color: red; } [id=\"__mr_1\"] { font-size: 20px; } [id=\"__mr_1\"] { line-height: 30px; } [id] { color: blue; } [class=\"x\"] { color: green; } #__mr_1 { color: pink; }"
+  let got = rewrite_css_ids(css, pairs)
+  assert_true(got == want, msg="got: " + got)
+}
+
+///|
+/// P2 Crater：ruby 序列化保留 base、隐藏 rt/rp 语义并在 base 后插入宽度占位。
+test "P2 Crater：ruby 序列化插入宽度占位" {
+  let doc = match
+    @xml.parse_document(
+      "<html><body><p><ruby>漢字<rt>かんじょかんじょかんじょ</rt></ruby></p></body></html>",
+    ) {
+    Ok(d) => d
+    Err(_) => panic()
+  }
+  let body = match @xml.find_descendant(doc, "body") {
+    Some(b) => b
+    None => panic()
+  }
+  let body_path = @xml.path_of_first(doc, "body")
+  let dom = CraterDom::{
+    elem_markers: Map([]),
+    text_queues: Map([]),
+    text_pos: Map([]),
+    metrics: default_glyph_metrics(16.0, 0.5),
+    ruby_scale: 0.5,
+  }
+  let out = StringBuilder()
+  serialize_crater_dom(body, body_path, dom, out)
+  let html = out.to_string()
+  assert_true(
+    html.contains("<span>漢字"),
+    msg="ruby 降级为内联 span：" + html,
+  )
+  assert_true(
+    html.contains("<rt>かんじょかんじょかんじょ</rt>"),
+    msg="序列化 rt：" + html,
+  )
+  assert_true(
+    html.contains("mr-ruby-pad") &&
+    html.contains("width:64px") &&
+    html.contains("height:1em"),
+    msg="base 后应有 ruby 宽度占位（注音 12 字 8px 宽=96，base 32，额外 64）：" +
+      html,
+  )
+}

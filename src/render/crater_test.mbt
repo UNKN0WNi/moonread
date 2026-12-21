@@ -654,3 +654,103 @@ test "P1 Crater：@media 内的 id 选择器生效" {
       plain[0].block.line_height.to_string(),
   )
 }
+
+///|
+/// 测试辅助：按给定宽度用 Crater 度量首个块的行盒数（p 默认 margin 清零）。
+fn measure_crater_lines(html : String, width : Double) -> Int32 {
+  let doc = match @xml.parse_document(html) {
+    Ok(d) => d
+    Err(_) => panic()
+  }
+  let req = @render.RenderRequest::{
+    doc,
+    viewport_width: width,
+    line_height: 24.0,
+    font_size_px: 16.0,
+    avg_char_width_ratio: 0.5,
+  }
+  let opts = @render.RenderOptions::{
+    ..@render.default_render_options(),
+    css: ["p { margin: 0; }"],
+  }
+  match @render.measure_with_options(@render.Crater, req, opts) {
+    Ok(b) => if b.length() > 0 { b[0].block.lines } else { 0 }
+    Err(_) => panic()
+  }
+}
+
+///|
+/// P2 Crater：ruby 注音（rt/rp）被隐藏且不按正文排进行盒；超出 base 的
+/// 注音宽度用 inline-block 占位与 Null 模型对齐。
+test "P2 Crater：ruby 注音不参与行盒且宽度加宽生效" {
+  let short_doc = match
+    @xml.parse_document(
+      "<html><body><p><ruby>漢字漢字<rp>(</rp><rt>かん</rt><rp>)</rp></ruby></p></body></html>",
+    ) {
+    Ok(d) => d
+    Err(_) => panic()
+  }
+  let req_short = @render.RenderRequest::{
+    doc: short_doc,
+    viewport_width: 70.0,
+    line_height: 24.0,
+    font_size_px: 16.0,
+    avg_char_width_ratio: 0.5,
+  }
+  let opts_m0 = @render.RenderOptions::{
+    ..@render.default_render_options(),
+    css: ["p { margin: 0; }"],
+  }
+  let short = match
+    @render.measure_with_options(@render.Crater, req_short, opts_m0) {
+    Ok(b) => b
+    Err(_) => panic()
+  }
+  assert_true(
+    short[0].block.text == "漢字漢字",
+    msg="块文本只含 base：" + short[0].block.text,
+  )
+  let plain_70 = measure_crater_lines(
+    "<html><body><p>漢字漢字</p></body></html>", 70.0,
+  )
+  assert_true(
+    short[0].block.lines == plain_70,
+    msg="短注音/rp 不应撑多行：ruby=" +
+      short[0].block.lines.to_string() +
+      " plain=" +
+      plain_70.to_string(),
+  )
+  let long_doc = match
+    @xml.parse_document(
+      "<html><body><p><ruby>漢字漢字<rt>かんじょかんじょかんじょかんじょかんじょかんじょかんじょかんじょかんじょかんじょかんじょ</rt></ruby></p></body></html>",
+    ) {
+    Ok(d) => d
+    Err(_) => panic()
+  }
+  let req_long = @render.RenderRequest::{
+    doc: long_doc,
+    viewport_width: 300.0,
+    line_height: 24.0,
+    font_size_px: 16.0,
+    avg_char_width_ratio: 0.5,
+  }
+  let long = match
+    @render.measure_with_options(@render.Crater, req_long, opts_m0) {
+    Ok(b) => b
+    Err(_) => panic()
+  }
+  let plain_300 = measure_crater_lines(
+    "<html><body><p>漢字漢字</p></body></html>", 300.0,
+  )
+  assert_true(
+    long[0].block.lines > plain_300,
+    msg="长注音加宽应增加行数：long=" +
+      long[0].block.lines.to_string() +
+      " plain=" +
+      plain_300.to_string(),
+  )
+  assert_true(
+    @render.invariant_visible_text_preserved(long_doc, long),
+    msg="可见文本守恒",
+  )
+}

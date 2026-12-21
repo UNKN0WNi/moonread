@@ -32,7 +32,13 @@ pub fn annotation_page(ChapterPages, @annotation.Annotation) -> Int32
 
 pub fn annotations(@annotation.Store) -> Array[@annotation.Annotation]
 
+pub fn annotations_add_json(String, String, String, Int32, Int32, String, String, String) -> Result[String, String]
+
 pub fn annotations_from_json(String) -> Result[@annotation.Store, String]
+
+pub fn annotations_new_json(String) -> String
+
+pub fn annotations_remove_json(String, Int32) -> Result[String, String]
 
 pub fn annotations_to_json(@annotation.Store) -> String
 
@@ -48,7 +54,13 @@ pub fn book_report_to_json(Book) -> String
 
 pub fn bookmarks(@bookmark.Store) -> Array[@bookmark.Bookmark]
 
+pub fn bookmarks_add_json(String, String, String, Int32, Int32, String, Int32, String) -> Result[String, String]
+
 pub fn bookmarks_from_json(String) -> Result[@bookmark.Store, String]
+
+pub fn bookmarks_new_json(String) -> String
+
+pub fn bookmarks_remove_json(String, Int32) -> Result[String, String]
 
 pub fn bookmarks_to_json(@bookmark.Store) -> String
 
@@ -101,6 +113,8 @@ pub fn pages_in_chapter(Reader, Int32) -> Result[Int32, String]
 pub fn pagination_stats(Book) -> (Int32, Int32)
 
 pub fn prev_page(Reader) -> Result[Reader, String]
+
+pub fn progress_describe_json(String) -> Result[String, String]
 
 pub fn progress_from_json(String) -> Result[@paginator.Progress, String]
 

@@ -429,6 +429,11 @@ pub fn anchors_to_json(cp : ChapterPages) -> @jsonio.Json {
 /// 需要原始 XHTML 源码请从归档读取，不通过本字段。
 /// 序列化器采用与导出器一致的白名单：DROP 元素整棵丢弃，未知元素只保留子节点，
 /// 属性按 allowlist 输出，SVG/MathML 去掉主动元素与危险 URL。
+/// 注意：内联 `style` 属性只保证**脚本安全**（剔除 expression/behavior/
+/// javascript:/危险 url），不保证**版式安全**——`position:fixed` 覆盖层、
+/// 远程跟踪 `url(https://…)` 等仍可能保留；需要外壳隔离的宿主/导出器应在
+/// 容器或导出阶段再做更严格的 CSS 白名单（如 `tools/render_html.py` 的
+/// `sanitize_css`）。
 fn html_escape_text(s : String) -> String {
   let out = StringBuilder()
   for c in @util.to_chars(s) {
@@ -1327,6 +1332,7 @@ fn style_value_urls_safe(value : String) -> Bool {
 
 ///|
 /// 清洗内联 `style` 属性：去掉脚本式属性/表达式/危险 URL，保留常规排版声明。
+/// 只保证脚本安全，不保证版式安全（见 `chapter_pages_to_json` 的 html 契约）。
 fn sanitize_style_attr(raw : String) -> String {
   let cleaned = strip_inline_style_comments(raw)
   let kept : Array[String] = []
@@ -1341,20 +1347,23 @@ fn sanitize_style_attr(raw : String) -> String {
         let d_chars = @util.to_chars(d)
         let prop_raw = @util.slice_string(d, 0, ci)
         let val_raw = @util.slice_string(d, ci + 1, d_chars.length())
-        let prop = @util.ascii_lower(@util.trim(prop_raw))
+        let prop = @util.ascii_lower(
+          @util.trim(css_decode_escapes_for_check(prop_raw)),
+        )
         let value = @util.trim(val_raw)
         if prop.length() > 0 && value.length() > 0 {
           if style_prop_is_script(prop) {
             continue
           }
-          let low = @util.ascii_lower(value)
+          let decoded_value = css_decode_escapes_for_check(value)
+          let low = @util.ascii_lower(decoded_value)
           if @util.contains(low, "expression(") ||
             @util.contains(low, "expression (") ||
             @util.contains(low, "javascript:") ||
             @util.contains(low, "@import") {
             continue
           }
-          if style_value_urls_safe(value) {
+          if style_value_urls_safe(decoded_value) {
             kept.push(prop + ":" + value)
           }
         }
@@ -1371,4 +1380,168 @@ fn sanitize_style_attr(raw : String) -> String {
     k = k + 1
   }
   out.to_string()
+}
+
+///|
+fn style_hex_digit(c : Char) -> Bool {
+  (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
+}
+
+///|
+fn style_hex_value(c : Char) -> Int32 {
+  if c >= '0' && c <= '9' {
+    @util.char_to_int(c) - @util.char_to_int('0')
+  } else if c >= 'a' && c <= 'f' {
+    @util.char_to_int(c) - @util.char_to_int('a') + 10
+  } else {
+    @util.char_to_int(c) - @util.char_to_int('A') + 10
+  }
+}
+
+///|
+/// 为安全检测解码 CSS 转义（输出仍保留原写法）。
+fn css_decode_escapes_for_check(s : String) -> String {
+  let cs = @util.to_chars(s)
+  let out = StringBuilder()
+  let mut i = 0
+  while i < cs.length() {
+    let c = cs[i]
+    if c == '\\' && i + 1 < cs.length() {
+      let mut j = i + 1
+      if style_hex_digit(cs[j]) {
+        let mut cp = 0
+        let mut count = 0
+        while j < cs.length() && count < 6 && style_hex_digit(cs[j]) {
+          cp = cp * 16 + style_hex_value(cs[j])
+          j = j + 1
+          count = count + 1
+        }
+        if j < cs.length() &&
+          (
+            cs[j] == ' ' ||
+            cs[j] == '\t' ||
+            cs[j] == '\n' ||
+            cs[j] == '\r' ||
+            cs[j] == '\u{000C}'
+          ) {
+          j = j + 1
+        }
+        match @util.codepoint_to_char(cp) {
+          Some(ch) => out.write_char(ch)
+          None => out.write_char('\u{FFFD}')
+        }
+        i = j
+      } else if cs[j] == '\n' {
+        i = j + 1
+      } else {
+        out.write_char(cs[j])
+        i = j + 1
+      }
+    } else {
+      out.write_char(c)
+      i = i + 1
+    }
+  }
+  out.to_string()
+}
+
+// ---------------- JSON 进 / JSON 出薄包装（WIT / FFI 对齐） ----------------
+
+///|
+/// `bookmarks-new`：返回空书签存储的严格 JSON。
+pub fn bookmarks_new_json(book_key : String) -> String {
+  bookmarks_to_json(new_bookmarks(book_key))
+}
+
+///|
+/// `bookmarks-add`：store-json 进、store-json 出。
+pub fn bookmarks_add_json(
+  store_json : String,
+  label : String,
+  note : String,
+  chapter : Int32,
+  page : Int32,
+  anchor : String,
+  offset : Int32,
+  created : String,
+) -> Result[String, String] {
+  let store = match bookmarks_from_json(store_json) {
+    Err(e) => return Err(e)
+    Ok(s) => s
+  }
+  // WIT 无 total_pages 参数：书签快照总页数留 0（未知），页码/锚点/偏移照常保存。
+  let loc = @paginator.locator_at_offset(chapter, page, 0, anchor, offset)
+  let id = add_bookmark(store, label, note, loc, created)
+  if id < 0 {
+    return Err("书签编号空间耗尽，无法新增")
+  }
+  Ok(bookmarks_to_json(store))
+}
+
+///|
+/// `bookmarks-remove`：store-json 进、store-json 出；id 不存在时保持幂等。
+pub fn bookmarks_remove_json(
+  store_json : String,
+  id : Int32,
+) -> Result[String, String] {
+  let store = match bookmarks_from_json(store_json) {
+    Err(e) => return Err(e)
+    Ok(s) => s
+  }
+  let (next, _hit) = remove_bookmark(store, id)
+  Ok(bookmarks_to_json(next))
+}
+
+///|
+/// `annotations-new`：返回空批注存储的严格 JSON。
+pub fn annotations_new_json(book_key : String) -> String {
+  annotations_to_json(new_annotations(book_key))
+}
+
+///|
+/// `annotations-add`：store-json 进、store-json 出。
+pub fn annotations_add_json(
+  store_json : String,
+  chapter_path : String,
+  block_path : String,
+  start_offset : Int32,
+  end_offset : Int32,
+  color : String,
+  note : String,
+  created : String,
+) -> Result[String, String] {
+  let store = match annotations_from_json(store_json) {
+    Err(e) => return Err(e)
+    Ok(s) => s
+  }
+  let id = add_annotation(
+    store, chapter_path, block_path, start_offset, end_offset, color, note, created,
+  )
+  if id < 0 {
+    return Err("批注参数非法（路径为空或偏移越界）")
+  }
+  Ok(annotations_to_json(store))
+}
+
+///|
+/// `annotations-remove`：store-json 进、store-json 出；id 不存在时保持幂等。
+pub fn annotations_remove_json(
+  store_json : String,
+  id : Int32,
+) -> Result[String, String] {
+  let store = match annotations_from_json(store_json) {
+    Err(e) => return Err(e)
+    Ok(s) => s
+  }
+  let (next, _hit) = remove_annotation(store, id)
+  Ok(annotations_to_json(next))
+}
+
+///|
+/// `progress-describe`：进度 JSON 解析校验后返回人类可读位置文本。
+pub fn progress_describe_json(text : String) -> Result[String, String] {
+  match progress_from_json(text) {
+    Err(e) => Err(e)
+    Ok(p) => Ok(@paginator.describe(p))
+  }
 }

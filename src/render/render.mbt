@@ -461,47 +461,27 @@ fn collect_leaf_blocks(
     out.push(measure_one(el, my_path, ctx, line_height))
     return
   }
-  let mut idx = 0
   let mut text_idx = 0
-  let mut pending = ""
-  for c in el.children {
-    match c {
-      @xml.EPi(_, _) => ()
-      @xml.EText(t) =>
-        // 保留原始空白：相邻行内元素之间的空格只有留在 pending 里才不会
-        // 把 "A B" 压成 "AB"；纯空白块在 flush_text 处自然被丢掉。
-        pending = pending + t
-      @xml.EElement(child) => {
+  for seg in partition_child_segments(el) {
+    match seg {
+      ChildSegment::TextRun(_start, _end, _elem_idx, pending) => {
+        flush_text(pending, my_path, text_idx, out, ctx, line_height)
+        if @util.trim(pending).length() > 0 {
+          text_idx = text_idx + 1
+        }
+      }
+      ChildSegment::BlockChild(_pos, child, child_elem_idx) => {
         // R01：DOM 序号包含被隐藏的兄弟。度量路径必须与 `@xml.walk_paths`
         // 一致，否则隐藏段之后的可见段落会拿到 p[0] 而 DOM 是 p[1]。
-        let cp = @xml.child_path(my_path, child.tag, idx)
-        idx = idx + 1
-        if is_hidden_element(child) || is_ruby_annotation(child) {
-          // 不可见元素不产生块：hidden / display:none / template / script
-          // 的内容不能计入可见文本，也不能为它留页（R2）。
-          continue
-        }
-        if text_run_boundary(child) {
-
-          // 只有遇到真正的块边界才切断 pending；相邻行内元素合并为同一个
-          // 文本块，避免 `<span>A</span> <span>B</span>` 被拆成两块（REN-03）。
-          flush_text(pending, my_path, text_idx, out, ctx, line_height)
-          if @util.trim(pending).length() > 0 {
-            text_idx = text_idx + 1
-          }
-          pending = ""
-          if is_list_tag(child.tag) {
-            collect_list(child, cp, out, ctx, line_height, list_depth)
-          } else {
-            collect_leaf_blocks(child, cp, out, ctx, line_height, list_depth)
-          }
+        let cp = @xml.child_path(my_path, child.tag, child_elem_idx)
+        if is_list_tag(child.tag) {
+          collect_list(child, cp, out, ctx, line_height, list_depth)
         } else {
-          pending = pending + text_of(child)
+          collect_leaf_blocks(child, cp, out, ctx, line_height, list_depth)
         }
       }
     }
   }
-  flush_text(pending, my_path, text_idx, out, ctx, line_height)
 }
 
 ///|
@@ -824,6 +804,30 @@ fn measure_one(
 ///|
 /// 元素内 ruby 的额外宽度：每个 `<ruby>` 的宽度取 base 与注音较大者，
 /// 超出 base 的部分累加；用于把 `rt` 注音的影响接入真实行盒数和搜索偏移。
+fn ruby_self_extra(
+  el : @xml.Element,
+  metrics : GlyphMetrics,
+  ruby_scale : Double,
+) -> Double {
+  let (base, ann) = ruby_parts(el)
+  if ann.length() == 0 {
+    return 0.0
+  }
+  let rw = ruby_advance(el, metrics, ruby_scale)
+  let mut bw = 0.0
+  for ch in @util.to_chars(base) {
+    bw = bw + advance_of_char(metrics, ch)
+  }
+  if rw > bw {
+    rw - bw
+  } else {
+    0.0
+  }
+}
+
+///|
+/// 元素内 ruby 的额外宽度：每个 `<ruby>` 的宽度取 base 与注音较大者，
+/// 超出 base 的部分累加；用于把 `rt` 注音的影响接入真实行盒数和搜索偏移。
 fn ruby_extra_advance(
   el : @xml.Element,
   metrics : GlyphMetrics,
@@ -832,17 +836,7 @@ fn ruby_extra_advance(
   let mut extra = 0.0
   for d in @xml.descendants(el) {
     if @util.ascii_lower(@xml.local_name(d.tag)) == "ruby" {
-      let (base, ann) = ruby_parts(d)
-      if ann.length() > 0 {
-        let rw = ruby_advance(d, metrics, ruby_scale)
-        let mut bw = 0.0
-        for ch in @util.to_chars(base) {
-          bw = bw + advance_of_char(metrics, ch)
-        }
-        if rw > bw {
-          extra = extra + (rw - bw)
-        }
-      }
+      extra = extra + ruby_self_extra(d, metrics, ruby_scale)
     }
   }
   extra
@@ -851,30 +845,43 @@ fn ruby_extra_advance(
 ///|
 
 ///|
-/// 与 `text_of` 同构地收集可见文本与逐字符额外宽度：ruby 注音超出 base
-/// 的宽度按位置附加在该 ruby base 的最后一个字符上（不整体堆到首行）。
-fn append_plain_annotated(
+fn push_visible_char(
   chars : Array[Char],
-  extras : Array[Double],
-  s : String,
+  extras : Array[Double]?,
+  c : Char,
+  extra : Double,
 ) -> Unit {
-  for ch in @util.to_chars(s) {
-    chars.push(ch)
-    extras.push(0.0)
+  chars.push(c)
+  match extras {
+    Some(e) => e.push(extra)
+    None => ()
   }
 }
 
 ///|
-fn collect_annotated_text(
-  el : @xml.Element,
-  metrics : GlyphMetrics,
-  ruby_scale : Double,
+fn append_visible_text(
   chars : Array[Char],
-  extras : Array[Double],
+  extras : Array[Double]?,
+  s : String,
+) -> Unit {
+  for ch in @util.to_chars(s) {
+    push_visible_char(chars, extras, ch, 0.0)
+  }
+}
+
+///|
+/// 单一可见文本收集实现（`text_of`、ruby 加宽折行共用）：与 `text_of` 同构；
+/// `ruby_metrics = Some((metrics, scale))` 且携带 `extras` 时，ruby 注音超出
+/// base 的宽度按位置附加在该 ruby base 的最后一个字符上（不整体堆到首行）。
+fn collect_visible_chars(
+  el : @xml.Element,
+  ruby_metrics : (GlyphMetrics, Double)?,
+  chars : Array[Char],
+  extras : Array[Double]?,
 ) -> Unit {
   for c in el.children {
     match c {
-      @xml.EText(t) => append_plain_annotated(chars, extras, t)
+      @xml.EText(t) => append_visible_text(chars, extras, t)
       @xml.EPi(_, _) => ()
       @xml.EElement(child) => {
         if is_hidden_element(child) || is_ruby_annotation(child) {
@@ -882,33 +889,30 @@ fn collect_annotated_text(
         }
         let tag = @util.ascii_lower(@xml.local_name(child.tag))
         if tag == "br" {
-          chars.push(BR_MARK)
-          extras.push(0.0)
+          push_visible_char(chars, extras, BR_MARK, 0.0)
         } else if tag == "pre" {
-          append_plain_annotated(chars, extras, raw_text(child))
+          append_visible_text(chars, extras, raw_text(child))
         } else if tag == "img" {
-          append_plain_annotated(chars, extras, alt_text(child))
+          append_visible_text(chars, extras, alt_text(child))
         } else if tag == "ruby" {
           let start_len = chars.length()
-          collect_annotated_text(child, metrics, ruby_scale, chars, extras)
-          let (base, ann) = ruby_parts(child)
-          if ann.length() > 0 && chars.length() > start_len {
-            let rw = ruby_advance(child, metrics, ruby_scale)
-            let mut bw = 0.0
-            for ch in @util.to_chars(base) {
-              bw = bw + advance_of_char(metrics, ch)
-            }
-            if rw > bw {
-              let last = extras.length() - 1
-              extras[last] = extras[last] + (rw - bw)
-            }
+          collect_visible_chars(child, ruby_metrics, chars, extras)
+          match (ruby_metrics, extras) {
+            (Some((metrics, scale)), Some(ex)) =>
+              if chars.length() > start_len {
+                let extra = ruby_self_extra(child, metrics, scale)
+                if extra > 0.0 {
+                  let last = ex.length() - 1
+                  ex[last] = ex[last] + extra
+                }
+              }
+            _ => ()
           }
         } else if tag == "td" || tag == "th" {
-          chars.push(' ')
-          extras.push(0.0)
-          collect_annotated_text(child, metrics, ruby_scale, chars, extras)
+          push_visible_char(chars, extras, ' ', 0.0)
+          collect_visible_chars(child, ruby_metrics, chars, extras)
         } else {
-          collect_annotated_text(child, metrics, ruby_scale, chars, extras)
+          collect_visible_chars(child, ruby_metrics, chars, extras)
         }
       }
     }
@@ -916,10 +920,10 @@ fn collect_annotated_text(
 }
 
 ///|
-/// 与 `normalize_ws` 逐分支一致，同时携带每个字符的额外宽度。
-fn normalize_ws_with_extras(
+/// 单一空白归一化实现（`normalize_ws` 与 ruby 额外宽度路径共用）。
+fn normalize_ws_chars(
   raw : Array[Char],
-  raw_extras : Array[Double],
+  raw_extras : Array[Double]?,
   preserve : Bool,
 ) -> (Array[Char], Array[Double]) {
   let chars : Array[Char] = []
@@ -929,7 +933,10 @@ fn normalize_ws_with_extras(
   let mut i = 0
   while i < raw.length() {
     let c = raw[i]
-    let ex = raw_extras[i]
+    let ex = match raw_extras {
+      Some(xs) => if i < xs.length() { xs[i] } else { 0.0 }
+      None => 0.0
+    }
     if c == BR_MARK {
       chars.push('\n')
       extras.push(0.0)
@@ -960,6 +967,15 @@ fn normalize_ws_with_extras(
 }
 
 ///|
+fn normalize_ws_with_extras(
+  raw : Array[Char],
+  raw_extras : Array[Double],
+  preserve : Bool,
+) -> (Array[Char], Array[Double]) {
+  normalize_ws_chars(raw, Some(raw_extras), preserve)
+}
+
+///|
 fn lines_for_el(el : @xml.Element, ctx : LineCtx, text : String) -> Int32 {
   let extra = ruby_extra_advance(el, ctx.metrics, ctx.opts.ruby_scale)
   if extra <= 0.000001 {
@@ -969,12 +985,11 @@ fn lines_for_el(el : @xml.Element, ctx : LineCtx, text : String) -> Int32 {
   // 额外宽度按字符位置注入 advance，而不是整块加到首行。
   let raw_chars : Array[Char] = []
   let raw_extras : Array[Double] = []
-  collect_annotated_text(
+  collect_visible_chars(
     el,
-    ctx.metrics,
-    ctx.opts.ruby_scale,
+    Some((ctx.metrics, ctx.opts.ruby_scale)),
     raw_chars,
-    raw_extras,
+    Some(raw_extras),
   )
   let preserve = @util.ascii_lower(@xml.local_name(el.tag)) == "pre"
   let (chars, extras) = normalize_ws_with_extras(
@@ -1028,38 +1043,9 @@ fn heading_scale(tag : String) -> Double {
 ///|
 /// 递归提取可见文本：`<br>` 贡献换行，`<pre>` 子树保留原始空白。
 fn text_of(el : @xml.Element) -> String {
-  let mut out = ""
-  for c in el.children {
-    match c {
-      @xml.EText(t) => out = out + t
-      @xml.EPi(_, _) => ()
-      @xml.EElement(child) => {
-        if is_hidden_element(child) {
-          continue
-        }
-        let tag = @util.ascii_lower(@xml.local_name(child.tag))
-        if tag == "br" {
-          // 用占位符区分「显式 <br>」与源码空白，交给 normalize_ws 处理。
-          out = out + BR_MARK.to_string()
-        } else if tag == "pre" {
-          out = out + raw_text(child)
-        } else if tag == "img" {
-          // 插图没有文字子节点；替代文字就是它进入可见文本的唯一表示（R1）。
-          out = out + alt_text(child)
-        } else if tag == "rp" || tag == "rt" {
-          // `<rp>` / `<rt>` 是 ruby 注音，不进入正文可见文本（搜索/批注
-          // 字符偏移只针对 base 正文）；排版宽度由 ruby_extra_advance 计入。
-          ()
-        } else if tag == "td" || tag == "th" {
-          // 单元格之间给一个可辨认的边界，否则 2×2 表格压成 Cost20Tax3（R5）。
-          out = out + " " + text_of(child)
-        } else {
-          out = out + text_of(child)
-        }
-      }
-    }
-  }
-  out
+  let chars : Array[Char] = []
+  collect_visible_chars(el, None, chars, None)
+  @util.from_chars(chars)
 }
 
 ///|
@@ -1106,37 +1092,7 @@ const BR_MARK : Char = '\u{FFFF}'
 ///|
 fn normalize_ws(raw : String, preserve : Bool) -> String {
   let cs = @util.to_chars(raw)
-  let out : Array[Char] = []
-  let mut pending_space = false
-  let mut started = false
-  let mut i = 0
-  while i < cs.length() {
-    let c = cs[i]
-    if c == BR_MARK {
-      // `<br>`：硬换行，不受折叠影响。
-      out.push('\n')
-      pending_space = false
-      started = true
-    } else if preserve && c == '\n' {
-      out.push('\n')
-      pending_space = false
-      started = true
-    } else if !preserve && @util.is_xml_space(c) {
-      // 普通源码空白（含换行、制表）折叠成一个空格；
-      // 旧实现把源码换行当硬换行，英文段落会被拆行、数字被拆开。
-      if started {
-        pending_space = true
-      }
-    } else {
-      if pending_space {
-        out.push(' ')
-        pending_space = false
-      }
-      out.push(c)
-      started = true
-    }
-    i = i + 1
-  }
+  let (out, _) = normalize_ws_chars(cs, None, preserve)
   @util.from_chars(out)
 }
 
@@ -1670,4 +1626,61 @@ fn list_first_segment_has_text(li : @xml.Element) -> Bool {
     }
   }
   @util.trim(normalize_ws(buf, false)).length() > 0
+}
+
+///|
+/// 子节点切分结果：`collect_leaf_blocks`（Null 度量）与
+/// `write_crater_children`（Crater 序列化）共用同一份切分，避免两套 pending
+/// 累积逻辑漂移。`TextRun` 的字段是 `(起始子下标, 结束子下标, 起始元素序号,
+/// 该段可见文本)`；`BlockChild` 是 `(子节点位置, 元素, 元素序号)`。
+priv enum ChildSegment {
+  TextRun(Int32, Int32, Int32, String)
+  BlockChild(Int32, @xml.Element, Int32)
+}
+
+///|
+fn partition_child_segments(el : @xml.Element) -> Array[ChildSegment] {
+  let children = el.children
+  let n = children.length()
+  let out : Array[ChildSegment] = []
+  let mut i = 0
+  let mut elem_idx = 0
+  let mut run_start = 0
+  let mut run_elem_idx = 0
+  let mut pending = ""
+  while i < n {
+    match children[i] {
+      @xml.EPi(_, _) => i = i + 1
+      @xml.EText(t) => {
+        // 保留原始空白：相邻行内元素之间的空格只有留在 pending 里才不会
+        // 把 "A B" 压成 "AB"；纯空白块在 flush_text 处自然被丢掉。
+        pending = pending + t
+        i = i + 1
+      }
+      @xml.EElement(child) => {
+        let this_idx = elem_idx
+        elem_idx = elem_idx + 1
+        if is_hidden_element(child) || is_ruby_annotation(child) {
+          // 不可见元素 / ruby 注音不产生文本、不切断 pending。
+          i = i + 1
+        } else if text_run_boundary(child) {
+          if run_start < i {
+            out.push(ChildSegment::TextRun(run_start, i, run_elem_idx, pending))
+          }
+          out.push(ChildSegment::BlockChild(i, child, this_idx))
+          pending = ""
+          i = i + 1
+          run_start = i
+          run_elem_idx = elem_idx
+        } else {
+          pending = pending + text_of(child)
+          i = i + 1
+        }
+      }
+    }
+  }
+  if run_start < n {
+    out.push(ChildSegment::TextRun(run_start, n, run_elem_idx, pending))
+  }
+  out
 }

@@ -90,7 +90,7 @@
 
 ### P2-5 宿主 SDK
 
-- [x] `sdk/wit/moonread.wit`：**无状态** WIT 接口（`kernel-info` + `open-book-report`）加回无状态 JSON 进出的 `bookmarks-*` / `annotations-*` / `progress-*`；需要句柄的 metadata/toc/chapter/search/close-book 已删除；报告 `html` 字段明确为已清洗静态 HTML，`chapter_css` 为经 `process_css` 预处理、导出器再过 `sanitize_css` 的章节样式。
+- [x] `sdk/wit/moonread.wit`：**无状态** WIT 接口（`kernel-info` + `open-book-report`）加回无状态 JSON 进出的 `bookmarks-*` / `annotations-*` / `progress-describe`（门面提供 `bookmarks_*_json` / `annotations_*_json` / `progress_describe_json` 薄包装；需已打开书的 `progress-restore` 已删除）；需要句柄的 metadata/toc/chapter/search/close-book 已删除；报告 `html` 字段明确为已清洗静态 HTML（内联 style 只保证脚本安全，不保证版式安全），`chapter_css` 为经 `process_css` 预处理、导出器再过 `sanitize_css` 的章节样式。
 - [x] `packages/moonread-kernel` JS 宿主封装 + JSON 门面契约；native/js/wasm-gc 可编译。
 - [~] 生成标准 wasm component 绑定需要外部 `wit-bindgen` 工具链，本仓库提供 WIT 与可调用门面，不声称已产出 component 二进制。
 

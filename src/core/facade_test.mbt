@@ -271,3 +271,71 @@ test "P2 门面：章节 style 收集与内联 style 属性清洗" {
   }
   assert_true(has_css_field, msg="章节 JSON 暴露 chapter_css 字段")
 }
+
+///|
+/// P2：WIT 无状态存储包装（JSON 进 / JSON 出）与门面行为一致。
+test "P2 门面：WIT 无状态 JSON 薄包装" {
+  let empty = @core.bookmarks_new_json("book-1")
+  assert_true(empty.contains("book-1"), msg="书签空存储：" + empty)
+  let added = match
+    @core.bookmarks_add_json(
+      empty, "第一章", "笔记", 0, 0, "html[0]/body[1]/p[0]", 0, "2026-01-01T00:00:00Z",
+    ) {
+    Err(_) => panic()
+    Ok(s) => s
+  }
+  assert_true(
+    added.contains("\"label\":\"第一章\"") &&
+    added.contains("\"anchor\":\"html[0]/body[1]/p[0]\""),
+    msg="新增书签 JSON：" + added,
+  )
+  let removed = match @core.bookmarks_remove_json(added, 1) {
+    Err(_) => panic()
+    Ok(s) => s
+  }
+  assert_true(
+    removed.contains("\"items\":[]"),
+    msg="删除后空表：" + removed,
+  )
+  assert_true(
+    @core.bookmarks_add_json("{bad", "x", "", 0, 0, "", 0, "") is Err(_),
+    msg="坏 JSON 报错",
+  )
+  let ann0 = @core.annotations_new_json("book-1")
+  let ann1 = match
+    @core.annotations_add_json(
+      ann0, "OEBPS/ch1.xhtml", "html[0]/body[1]/p[0]", 0, 2, "yellow", "注", "2026-01-01T00:00:00Z",
+    ) {
+    Err(_) => panic()
+    Ok(s) => s
+  }
+  assert_true(
+    ann1.contains("\"block_path\":\"html[0]/body[1]/p[0]\""),
+    msg="新增批注 JSON：" + ann1,
+  )
+  assert_true(
+    @core.annotations_add_json(ann1, "", "p", 0, 1, "", "", "") is Err(_),
+    msg="非法批注参数报错",
+  )
+  let ann2 = match @core.annotations_remove_json(ann1, 1) {
+    Err(_) => panic()
+    Ok(s) => s
+  }
+  assert_true(ann2.contains("\"items\":[]"), msg="删除批注后空表")
+  let p = @paginator.make_progress_at(
+    "book-1", 0, 0, "html[0]/body[1]/p[0]", 1, 1, "2026-01-01T00:00:00Z",
+  )
+  let described = match
+    @core.progress_describe_json(@core.progress_to_json(p)) {
+    Err(_) => panic()
+    Ok(s) => s
+  }
+  assert_true(
+    described.contains("第 1 章") && described.contains("第 1 页"),
+    msg="进度描述：" + described,
+  )
+  assert_true(
+    @core.progress_describe_json("{bad") is Err(_),
+    msg="坏进度 JSON 报错",
+  )
+}
