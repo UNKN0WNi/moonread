@@ -50,11 +50,13 @@ pub fn book_key(Book) -> String
 
 pub fn book_metadata_to_json(Book) -> String
 
+pub fn book_report_from_json(String, Bytes, String, String, String) -> Result[String, String]
+
 pub fn book_report_to_json(Book) -> String
 
 pub fn bookmarks(@bookmark.Store) -> Array[@bookmark.Bookmark]
 
-pub fn bookmarks_add_json(String, String, String, Int32, Int32, String, Int32, String) -> Result[String, String]
+pub fn bookmarks_add_json(String, String, String, Int32, Int32, Int32, String, Int32, String) -> Result[String, String]
 
 pub fn bookmarks_from_json(String) -> Result[@bookmark.Store, String]
 

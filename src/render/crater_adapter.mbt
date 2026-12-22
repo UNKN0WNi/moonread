@@ -87,7 +87,12 @@ fn layout_drop_tag(tag : String) -> Bool {
     | "base"
     | "param"
     | "source"
-    | "track" => true
+    | "track"
+    // ruby 注音（rt/rp）不进入合成文档：Null 正文不含注音，Crater 侧用
+    // inline-block 宽度占位补足注音超出 base 的宽度；同时规避 crater 对
+    // 行内盒内 display:none 子元素导致段落行高塌缩的问题。
+    | "rt"
+    | "rp" => true
     _ => false
   }
 }
@@ -234,7 +239,9 @@ fn write_crater_run(
       @xml.EElement(child) => {
         let cp = @xml.child_path(path, child.tag, idx)
         idx = idx + 1
-        serialize_crater_dom(child, cp, dom, out)
+        if !is_hidden_element(child) {
+          serialize_crater_dom(child, cp, dom, out)
+        }
       }
     }
     k = k + 1
@@ -309,6 +316,9 @@ fn serialize_crater_dom(
   dom : CraterDom,
   out : StringBuilder,
 ) -> Unit {
+  if is_hidden_element(el) {
+    return
+  }
   let tag_out = @xml.local_name(el.tag)
   let tag = @util.ascii_lower(tag_out)
   if layout_drop_tag(tag) {
@@ -330,7 +340,7 @@ fn serialize_crater_dom(
     let extra = ruby_self_extra(el, dom.metrics, dom.ruby_scale)
     if extra > 0.000001 {
       out.write_string(
-        "<span class=\"mr-ruby-pad\" style=\"display:inline-block;height:1em;width:",
+        "<span class=\"mr-ruby-pad\" style=\"display:inline-block;height:0;width:",
       )
       out.write_string(extra.to_string())
       out.write_string("px\"></span>")
@@ -783,9 +793,7 @@ pub fn crater_measure(
   // 3) 基础排版参数 + 书内 CSS（标记改写的 #id 同步转换）
   // Crater 侧 ruby 与 Null 模型对齐：注音（rt/rp）不显示、不参与行盒；
   // 超出 base 的注音宽度由序列化时插入的 inline-block 占位补充。
-  let base_css = "html,body{margin:0;padding:0;}" +
-    "rt,rp{display:none !important;}" +
-    "body{width:" +
+  let base_css = "html,body{margin:0;padding:0;} body{width:" +
     req.viewport_width.to_string() +
     "px;font-size:" +
     req.font_size_px.to_string() +
@@ -1031,6 +1039,9 @@ fn rewrite_css_attr_selector(
     }
   } else {
     while p < close {
+      if css_is_ws(cs[p]) {
+        break
+      }
       if cs[p] == '\\' && p + 1 < close {
         let (next, ch) = css_read_escape(cs, p)
         match ch {
@@ -1044,12 +1055,17 @@ fn rewrite_css_attr_selector(
       }
     }
   }
-  let value = @util.trim(@util.from_chars(val_chars))
+  // 引号内空白是有意义的（`[id=" x"]` 不应匹配 x）；无引号在空白处收尾；
+  // 尾部 ` i`/` s` 等 flag 原样保留，不能被吞掉。
+  let value = @util.from_chars(val_chars)
+  let suffix = @util.from_chars(@util.slice_chars(cs, p, close))
   match table.get(value) {
     Some(marker) => {
       out.write_string("[id=\"")
       out.write_string(marker)
-      out.write_string("\"]")
+      out.write_string("\"")
+      out.write_string(suffix)
+      out.write_string("]")
       close + 1
     }
     None => -1

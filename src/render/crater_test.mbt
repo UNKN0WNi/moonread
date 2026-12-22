@@ -680,6 +680,29 @@ fn measure_crater_lines(html : String, width : Double) -> Int32 {
 }
 
 ///|
+fn measure_crater_height(html : String, width : Double) -> Double {
+  let doc = match @xml.parse_document(html) {
+    Ok(d) => d
+    Err(_) => panic()
+  }
+  let req = @render.RenderRequest::{
+    doc,
+    viewport_width: width,
+    line_height: 24.0,
+    font_size_px: 16.0,
+    avg_char_width_ratio: 0.5,
+  }
+  let opts = @render.RenderOptions::{
+    ..@render.default_render_options(),
+    css: ["p { margin: 0; }"],
+  }
+  match @render.measure_with_options(@render.Crater, req, opts) {
+    Ok(b) => if b.length() > 0 { b[0].block.height } else { 0.0 }
+    Err(_) => panic()
+  }
+}
+
+///|
 /// P2 Crater：ruby 注音（rt/rp）被隐藏且不按正文排进行盒；超出 base 的
 /// 注音宽度用 inline-block 占位与 Null 模型对齐。
 test "P2 Crater：ruby 注音不参与行盒且宽度加宽生效" {
@@ -742,15 +765,83 @@ test "P2 Crater：ruby 注音不参与行盒且宽度加宽生效" {
   let plain_300 = measure_crater_lines(
     "<html><body><p>漢字漢字</p></body></html>", 300.0,
   )
+  let plain_h = measure_crater_height(
+    "<html><body><p>漢字漢字</p></body></html>", 300.0,
+  )
+  // P1-1：宽度占位 height:0 不应把行盒抬高（对照段落高度）。
   assert_true(
-    long[0].block.lines > plain_300,
-    msg="长注音加宽应增加行数：long=" +
-      long[0].block.lines.to_string() +
+    long[0].block.height == plain_h,
+    msg="ruby 占位不应抬高段落高度：long=" +
+      long[0].block.height.to_string() +
       " plain=" +
+      plain_h.to_string() +
+      " plain_lines=" +
       plain_300.to_string(),
   )
   assert_true(
     @render.invariant_visible_text_preserved(long_doc, long),
     msg="可见文本守恒",
   )
+}
+
+///|
+/// P0/P1-1/P1-2：ruby 与正文混排、多 ruby 交替、内联 display:none/hidden
+/// 内容在 Crater 与 Null 下行数一致（crater 0.19.3 对行内盒内的
+/// display:none 子元素会塌缩段落高度，因此合成文档直接丢弃 rt/rp 与隐藏子树）。
+test "P0 Crater：ruby 混排与内联隐藏行数对齐 Null" {
+  let cases = [
+    "<html><body><p>前文<span>漢字</span>後文</p></body></html>", "<html><body><p><ruby>漢字漢字<rp>(</rp><rt>かん</rt><rp>)</rp></ruby></p></body></html>",
+    "<html><body><p>前文<ruby>漢字漢字<rt>かん</rt></ruby>後文</p></body></html>",
+    "<html><body><p>前文<span>漢字<rt>かん</rt></span>後文</p></body></html>",
+    "<html><body><p>前文<em>漢字<rt>かん</rt></em>後文</p></body></html>",
+    "<html><body><p><ruby>漢<rt>かん</rt></ruby><ruby>字<rt>じ</rt></ruby><ruby>文<rt>ぶん</rt></ruby><ruby>字<rt>じ</rt></ruby><ruby>漢<rt>かん</rt></ruby><ruby>字<rt>じ</rt></ruby><ruby>文<rt>ぶん</rt></ruby><ruby>字<rt>じ</rt></ruby></p></body></html>",
+    "<html><body><p>前文<span>漢字<span style=\"display:none\">かん</span></span>後文</p></body></html>",
+    "<html><body><p>前文<span hidden=\"\">隠し</span>後文</p></body></html>",
+  ]
+  let opts = @render.RenderOptions::{
+    ..@render.default_render_options(),
+    css: ["p { margin: 0; }"],
+  }
+  for html in cases {
+    let doc = match @xml.parse_document(html) {
+      Ok(d) => d
+      Err(_) => panic()
+    }
+    let req = @render.RenderRequest::{
+      doc,
+      viewport_width: 40.0,
+      line_height: 24.0,
+      font_size_px: 16.0,
+      avg_char_width_ratio: 0.5,
+    }
+    let null_blocks = match
+      @render.measure_with_options(@render.Null, req, opts) {
+      Ok(b) => b
+      Err(_) => panic()
+    }
+    let crater_blocks = match
+      @render.measure_with_options(@render.Crater, req, opts) {
+      Ok(b) => b
+      Err(_) => panic()
+    }
+    assert_true(
+      null_blocks.length() == crater_blocks.length(),
+      msg="块数一致：" + html,
+    )
+    for i in 0..<null_blocks.length() {
+      assert_true(
+        null_blocks[i].block.text == crater_blocks[i].block.text,
+        msg="块文本一致：" + html,
+      )
+      assert_true(
+        null_blocks[i].block.lines == crater_blocks[i].block.lines,
+        msg="行数一致（" +
+          null_blocks[i].block.lines.to_string() +
+          " vs " +
+          crater_blocks[i].block.lines.to_string() +
+          "）：" +
+          html,
+      )
+    }
+  }
 }

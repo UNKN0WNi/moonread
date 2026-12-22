@@ -64,6 +64,31 @@ CSS = (
 )
 
 
+def ruby_mixed_chapter_xhtml(title: str, with_css: bool = True) -> str:
+    link = (
+        '<link rel="stylesheet" type="text/css" href="style.css"/>\n'
+        if with_css
+        else ""
+    )
+    return (
+        '<?xml version="1.0" encoding="utf-8"?>\n'
+        '<html xmlns="http://www.w3.org/1999/xhtml" xml:lang="zh">\n'
+        "<head><title>{t}</title>\n"
+        + link +
+        "</head>\n"
+        "<body>\n"
+        "<h1>{t}</h1>\n"
+        "<p>前文<ruby>漢字漢字<rp>(</rp><rt>かん</rt><rp>)</rp></ruby>後文</p>\n"
+        "<p>前文<span>漢字</span>後文</p>\n"
+        "<p><ruby>漢<rt>かん</rt></ruby><ruby>字<rt>じ</rt></ruby>"
+        "<ruby>文<rt>ぶん</rt></ruby><ruby>字<rt>じ</rt></ruby></p>\n"
+        '<p>前文<span style="display:none">かん</span>後文</p>\n'
+        '<p>前文<span hidden="">隠し</span>後文</p>\n'
+        "</body>\n"
+        "</html>\n"
+    ).format(t=title)
+
+
 def opf(title, creator, lang, chapters, epub3, with_nav, with_ncx, with_css,
         with_cover, broken_idref, rich_metadata=False, internal_entities=False,
         variant=""):
@@ -380,7 +405,8 @@ def specs():
     add("internal-entities", title="内部实体书名：月亮与六便士", internal_entities=True)
     for variant in ("fallback", "svg", "nav-multivalue", "nav-prefix",
                     "cover-legacy", "package-lang", "multivalue-dc",
-                    "scheme-substring", "namespace-foreign", "param-entity"):
+                    "scheme-substring", "namespace-foreign", "param-entity",
+                    "ruby-mixed"):
         if variant == "param-entity":
             add(
                 "semantic-param-entity",
@@ -442,7 +468,11 @@ def write_epub(path: Path, name: str, s, *, omit_container=False, mimetype_last=
         if s["with_ncx"] and not malformed:
             _put(z, "OEBPS/toc.ncx", ncx_xml(title, chapters))
         for cid, t in chapters:
-            _put(z, f"OEBPS/{cid}.xhtml", chapter_xhtml(t, s["with_css"]))
+            if s.get("variant") == "ruby-mixed":
+                html_text = ruby_mixed_chapter_xhtml(t, s["with_css"])
+            else:
+                html_text = chapter_xhtml(t, s["with_css"])
+            _put(z, f"OEBPS/{cid}.xhtml", html_text)
         if s["with_css"]:
             _put(z, "OEBPS/style.css", CSS)
         if s["with_cover"] or s.get("variant") == "cover-legacy":
@@ -524,17 +554,26 @@ def main() -> int:
                 malformed=(name == "malformed-opf"),
                 encrypted=(name == "encrypted"),
             )
-        manifest["books"].append(
-            {
-                "file": f"epub/{name}.epub",
-                "name": name,
-                "license": "Apache-2.0",
-                "source": "self-generated",
-                "sha256": hashlib.sha256(p.read_bytes()).hexdigest(),
-                "expect": expect_for(name, s),
-                "check": check_for(name),
+        entry = {
+            "file": f"epub/{name}.epub",
+            "name": name,
+            "license": "Apache-2.0",
+            "source": "self-generated",
+            "sha256": hashlib.sha256(p.read_bytes()).hexdigest(),
+            "expect": expect_for(name, s),
+            "check": check_for(name),
+        }
+        if name == "semantic-ruby-mixed":
+            # Crater 后端语料级对账：ruby 混排 + 内联隐藏的章行数须与
+            # 预期一致（rt/rp 与隐藏子树不参与行盒）。
+            entry["verify"] = {
+                "chapter_text_exact": [
+                    "第一章前文漢字漢字後文前文漢字後文漢字文字前文後文前文後文",
+                    "第二章前文漢字漢字後文前文漢字後文漢字文字前文後文前文後文",
+                ]
             }
-        )
+            entry["crater"] = {"chapter_lines": [10, 10]}
+        manifest["books"].append(entry)
     (OUT.parent / "manifest.json").write_text(
         json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
     )

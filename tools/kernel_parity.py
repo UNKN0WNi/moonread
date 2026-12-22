@@ -31,7 +31,7 @@ DEFAULT_DIRS = [
 
 def strip_html(text: str) -> str:
     """与内核可见文本语义对齐：忽略 style/script，img 用 alt 参与可见文本。"""
-    text = re.sub(r"(?is)<(style|script)\b[^>]*>.*?</\1>", "", text)
+    text = re.sub(r"(?is)<(style|script|rt|rp)\b[^>]*>.*?</\1>", "", text)
 
     def img_alt(m: re.Match) -> str:
         tag = m.group(0)

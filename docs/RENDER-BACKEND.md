@@ -80,7 +80,10 @@ pub fn apply_break_marks(
   支持注入真实字形 advance（`GlyphMetrics`）、CJK 禁则/标点挤压、竖排与外部 CSS。
 - 分页几何仍由 `src/paginate` 负责，Crater 只提供块高度/行盒数；结构路径仍由
   Null 遍历产出，规则断页与锚点身份保持不变。
-- 行盒级回归样本见 `src/render/crater_test.mbt`（含外部 CSS 生效测试）。
+- 行盒级回归样本见 `src/render/crater_test.mbt`（含外部 CSS、ruby 混排/多 ruby、内联隐藏行数对齐）；
+  语料级对账由 `tools/corpus_check.py` 对整批语料再跑一次 `tools/probe --crater`，
+  核对章节文本与 Null 一致并核对 `tests/fixtures/manifest.json` 的 `crater` 期望
+  （`semantic-ruby-mixed` 为 ruby 混排 + 内联隐藏夹具）。
 
 ## 4. 当前边界
 
@@ -92,7 +95,9 @@ pub fn apply_break_marks(
   `<style>`；内联 `style` 属性经黑名单清洗后保留安全声明——只保证**脚本安全**，
   不保证**版式安全**（`position:fixed` 覆盖层、远程 `url(https://…)` 跟踪等仍可能
   保留），需要外壳隔离的宿主/导出器应使用更严格的白名单（如 `sanitize_css`）。
-- Crater 中 `<ruby>` 按内联 `<span>` 布局，作者 CSS 里仅用 `ruby` 标签选择器
-  书写的规则不会命中（class/id 选择器仍保留）。
+- Crater 中 `<ruby>` 按内联 `<span>` 布局、`rt/rp` 不进入合成文档，作者 CSS 里仅用
+  `ruby` 标签选择器书写的规则不会命中（class/id 选择器仍保留）。CSS 属性选择器
+  只改写精确 `[id="…"]`（保留 `i` 等 flag）；`[id^=]`/`[id*=]` 等其它运算符保持
+  原样，作者规则可能失配。
 - 远程资源与字体文件加载仍只做到策略/告警与 `url()` 校验；不加载字体二进制；
   无像素级截图回归（当前有行盒级、祖先 CSS、真实行高、margin、marker 冲突、ruby 回归）。

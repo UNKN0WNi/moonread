@@ -285,6 +285,8 @@ def check_manifests(corpus_dirs):
                     if k not in exp:
                         problems.append(f"{tag}: expect 缺少 {k!r}")
             problems.extend(validate_verify_spec(b.get("verify"), tag))
+            if "crater" in b and not isinstance(b["crater"], dict):
+                problems.append(f"{tag}: crater 期望必须是对象")
             book_path = (d / b.get("file", "")).resolve()
             if not book_path.exists():
                 problems.append(f"{tag}: 语料文件不存在 {b.get('file')}")
@@ -292,11 +294,12 @@ def check_manifests(corpus_dirs):
     return entries, problems
 
 
-def run_kernel_probe(dirs):
+def run_kernel_probe(dirs, crater: bool = False):
     """调用内核导出程序；跑不起来则返回 None。"""
-    cmd = ["moon", "run", "--target", "native", "tools/probe"] + [
-        str(d.relative_to(ROOT)) for d in dirs
-    ]
+    cmd = ["moon", "run", "--target", "native", "tools/probe"]
+    if crater:
+        cmd.append("--crater")
+    cmd += [str(d.relative_to(ROOT)) for d in dirs]
     try:
         out = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, timeout=300)
     except (FileNotFoundError, subprocess.TimeoutExpired):
@@ -439,6 +442,49 @@ def main() -> int:
             )
         if bad:
             return 1
+
+        # Crater 后端语料级行数对账：同一批语料切到 Crater 再跑一遍，
+        # 验证章节文本与 Null 一致、无渲染失败/零页，并核对 manifest 中
+        # 可选的 `crater` 期望（如新夹具的 chapter_lines）。
+        crater_probe = run_kernel_probe(dirs, crater=True)
+        if crater_probe is None:
+            print("== Crater 后端对账：SKIP ==")
+            if args.require_probe:
+                print("  FAIL --require-probe 下不允许跳过 Crater 对账")
+                return 1
+        else:
+            print("== Crater 后端对账 ==")
+            cbad = 0
+            for tag, _d, b in entries:
+                cgot = crater_probe.get(b["file"])
+                if cgot is None:
+                    if args.require_probe:
+                        print(f"  FAIL {tag}: Crater 输出里没有这一本")
+                        cbad += 1
+                    continue
+                ngot = probe.get(b["file"]) or {}
+                if ngot.get("chapter_texts") != cgot.get("chapter_texts"):
+                    print(f"  FAIL {tag}: Crater 章节文本与 Null 不一致")
+                    cbad += 1
+                if b["expect"].get("chapters", 0) > 0:
+                    if ngot.get("chapters_failed", 0) == 0:
+                        if cgot.get("chapters_failed", 0):
+                            print(f"  FAIL {tag}: Crater 有章节渲染失败")
+                            cbad += 1
+                        if ngot.get("pages_total", 0) > 0 and cgot.get("pages_total", 0) <= 0:
+                            print(f"  FAIL {tag}: Crater 整本 0 页")
+                            cbad += 1
+                cspec = b.get("crater")
+                if isinstance(cspec, dict):
+                    for k, v in cspec.items():
+                        if cgot.get(k) != v:
+                            print(
+                                f"  FAIL {tag}.crater.{k}: 期望 {v}，实际 {cgot.get(k)}"
+                            )
+                            cbad += 1
+            print(f"  Crater 对账 {len(entries) - cbad}/{len(entries)} 本")
+            if cbad:
+                return 1
 
     return 1 if (problems and args.require_manifest) else 0
 

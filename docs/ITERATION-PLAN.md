@@ -51,6 +51,7 @@
 - [x] 整章 DOM 一次布局：保留祖先/真实标题/内联标记；合成 marker `__mr_N`（marker 即真实 id，原 id 的 `#id` 选择器同步改写为 `#marker`，特异性不变）；从计算样式取实际 line-height，margin 计入块高的契约已写入 RENDER-BACKEND.md。
 - [x] 行盒级回归样本：`src/render/crater_test.mbt`（祖先选择器、真实行高、真实标题、margin、marker 冲突、`#text` 段、CSS id 重写）、`src/render/render_test.mbt`。
 - [~] 已知边界：正文内联 `<style>` 已收集经 `process_css` 作为外部 CSS（`ChapterPages.chapter_css`，导出器再过 `sanitize_css`）；无像素级截图回归。
+- [x] Crater 语料级对账：`tools/corpus_check.py` 在同一批语料上额外跑 `tools/probe --crater`，核对章节文本与 Null 一致、无渲染失败/零页，并核对 manifest 的 `crater.chapter_lines`；夹具 `semantic-ruby-mixed` 覆盖 ruby 混排、多 ruby 交替与内联隐藏内容。
 
 ### P1-2 字形度量抽象
 
@@ -92,7 +93,7 @@
 
 - [x] `sdk/wit/moonread.wit`：**无状态** WIT 接口（`kernel-info` + `open-book-report`）加回无状态 JSON 进出的 `bookmarks-*` / `annotations-*` / `progress-describe`（门面提供 `bookmarks_*_json` / `annotations_*_json` / `progress_describe_json` 薄包装；需已打开书的 `progress-restore` 已删除）；需要句柄的 metadata/toc/chapter/search/close-book 已删除；报告 `html` 字段明确为已清洗静态 HTML（内联 style 只保证脚本安全，不保证版式安全），`chapter_css` 为经 `process_css` 预处理、导出器再过 `sanitize_css` 的章节样式。
 - [x] `packages/moonread-kernel` JS 宿主封装 + JSON 门面契约；native/js/wasm-gc 可编译。
-- [~] 生成标准 wasm component 绑定需要外部 `wit-bindgen` 工具链，本仓库提供 WIT 与可调用门面，不声称已产出 component 二进制。
+- [~] 生成标准 wasm component 绑定需要外部 `wit-bindgen` 工具链，本仓库提供 WIT 与可调用门面，不声称已产出 component 二进制；WIT 整数类型与门面对齐为 `s32`，宿主/FFI 胶水层仍需做范围检查（超出 Int32 范围必须拒绝，不能截断成负数）。
 
 ## 验证命令
 

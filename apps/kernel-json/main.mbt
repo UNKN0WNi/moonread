@@ -28,11 +28,11 @@ fn main {
       return
     }
   }
-  match @core.open_book_from_json(path, raw, "", "", backend) {
+  match @core.book_report_from_json(path, raw, "", "", backend) {
     Err(e) => {
       eprintln("moonread-kernel-json: " + e)
       @env.exit(1)
     }
-    Ok(book) => println(@core.book_report_to_json(book))
+    Ok(report) => println(report)
   }
 }

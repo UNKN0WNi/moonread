@@ -47,14 +47,24 @@ test "P2 Crater：ruby 序列化插入宽度占位" {
     msg="ruby 降级为内联 span：" + html,
   )
   assert_true(
-    html.contains("<rt>かんじょかんじょかんじょ</rt>"),
-    msg="序列化 rt：" + html,
+    !html.contains("<rt") && !html.contains("<rp"),
+    msg="注音 rt/rp 不应进入 Crater 合成文档：" + html,
   )
   assert_true(
     html.contains("mr-ruby-pad") &&
     html.contains("width:64px") &&
-    html.contains("height:1em"),
+    html.contains("height:0"),
     msg="base 后应有 ruby 宽度占位（注音 12 字 8px 宽=96，base 32，额外 64）：" +
       html,
   )
+}
+
+///|
+/// P3 CSS：属性选择器保留大小写 flag，引号内空白不参与 trim。
+test "P3 CSS：属性选择器保留 flag 且不 trim 引号值" {
+  let pairs = [("x", "__mr_1")]
+  let css = "[id=\"x\" i] { color: red; } [id=x i] { color: blue; } [id=\" x\"] { color: green; }"
+  let want = "[id=\"__mr_1\" i] { color: red; } [id=\"__mr_1\" i] { color: blue; } [id=\" x\"] { color: green; }"
+  let got = rewrite_css_ids(css, pairs)
+  assert_true(got == want, msg="got: " + got)
 }

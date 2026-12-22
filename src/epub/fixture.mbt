@@ -91,6 +91,37 @@ pub fn chapter_xhtml_with_css(title : String, with_css : Bool) -> String {
 }
 
 ///|
+/// ruby 混排 + 内联隐藏内容夹具：覆盖 Crater 与 Null 的行盒一致性
+/// （注音不进入正文、隐藏子树不参与排版）。
+fn ruby_mixed_chapter_xhtml(title : String, with_css : Bool) -> String {
+  let lines : Array[String] = [
+    "<?xml version=\"1.0\" encoding=\"utf-8\"?>",
+    "<html xmlns=\"http://www.w3.org/1999/xhtml\" xml:lang=\"zh\">",
+    "<head><title>" + title + "</title>",
+  ]
+  if with_css {
+    lines.push(
+      "<link rel=\"stylesheet\" type=\"text/css\" href=\"style.css\"/>",
+    )
+  }
+  lines.push("</head>")
+  lines.push("<body>")
+  lines.push("<h1>" + title + "</h1>")
+  lines.push(
+    "<p>前文<ruby>漢字漢字<rp>(</rp><rt>かん</rt><rp>)</rp></ruby>後文</p>",
+  )
+  lines.push("<p>前文<span>漢字</span>後文</p>")
+  lines.push(
+    "<p><ruby>漢<rt>かん</rt></ruby><ruby>字<rt>じ</rt></ruby><ruby>文<rt>ぶん</rt></ruby><ruby>字<rt>じ</rt></ruby></p>",
+  )
+  lines.push("<p>前文<span style=\"display:none\">かん</span>後文</p>")
+  lines.push("<p>前文<span hidden=\"\">隠し</span>後文</p>")
+  lines.push("</body>")
+  lines.push("</html>")
+  @util.join_nl(lines)
+}
+
+///|
 fn opf_xml(spec : FixtureSpec) -> String {
   if spec.malformed_opf {
     return @util.join_nl([
@@ -476,9 +507,12 @@ pub fn build(spec : FixtureSpec) -> @container.Archive {
     items.push(("OEBPS/toc.ncx", ncx_xml(spec)))
   }
   for kv in spec.chapters {
-    items.push(
-      ("OEBPS/" + kv.0 + ".xhtml", chapter_xhtml_with_css(kv.1, spec.with_css)),
-    )
+    let chapter_html = if spec.semantic_variant == "ruby-mixed" {
+      ruby_mixed_chapter_xhtml(kv.1, spec.with_css)
+    } else {
+      chapter_xhtml_with_css(kv.1, spec.with_css)
+    }
+    items.push(("OEBPS/" + kv.0 + ".xhtml", chapter_html))
   }
   if spec.with_css {
     items.push(
@@ -588,7 +622,7 @@ pub fn all_fixtures() -> Array[(String, FixtureSpec)] {
   for
     variant in [
       "fallback", "svg", "nav-multivalue", "nav-prefix", "cover-legacy", "package-lang",
-      "multivalue-dc", "scheme-substring", "namespace-foreign", "param-entity",
+      "multivalue-dc", "scheme-substring", "namespace-foreign", "param-entity", "ruby-mixed",
     ] {
     let s = simple_spec()
     s.semantic_variant = variant

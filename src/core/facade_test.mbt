@@ -109,6 +109,14 @@ test "P0 门面：损坏字节打开失败而不 panic" {
     is Err(_),
     msg="损坏字节应返回错误",
   )
+  assert_true(
+    @core.book_report_from_json("bad.epub", bad, "", "", "null") is Err(_),
+    msg="book_report_from_json 损坏字节报错",
+  )
+  assert_true(
+    @core.book_report_from_json("bad.epub", bad, "", "", "pdf") is Err(_),
+    msg="book_report_from_json 未知后端报错",
+  )
 }
 
 ///|
@@ -279,15 +287,16 @@ test "P2 门面：WIT 无状态 JSON 薄包装" {
   assert_true(empty.contains("book-1"), msg="书签空存储：" + empty)
   let added = match
     @core.bookmarks_add_json(
-      empty, "第一章", "笔记", 0, 0, "html[0]/body[1]/p[0]", 0, "2026-01-01T00:00:00Z",
+      empty, "第一章", "笔记", 0, 0, 5, "html[0]/body[1]/p[0]", 0, "2026-01-01T00:00:00Z",
     ) {
     Err(_) => panic()
     Ok(s) => s
   }
   assert_true(
     added.contains("\"label\":\"第一章\"") &&
-    added.contains("\"anchor\":\"html[0]/body[1]/p[0]\""),
-    msg="新增书签 JSON：" + added,
+    added.contains("\"anchor\":\"html[0]/body[1]/p[0]\"") &&
+    added.contains("\"total_pages\":5"),
+    msg="新增书签 JSON（含 total_pages）：" + added,
   )
   let removed = match @core.bookmarks_remove_json(added, 1) {
     Err(_) => panic()
@@ -298,9 +307,22 @@ test "P2 门面：WIT 无状态 JSON 薄包装" {
     msg="删除后空表：" + removed,
   )
   assert_true(
-    @core.bookmarks_add_json("{bad", "x", "", 0, 0, "", 0, "") is Err(_),
+    @core.bookmarks_add_json("{bad", "x", "", 0, 0, 0, "", 0, "") is Err(_),
     msg="坏 JSON 报错",
   )
+  // P1-3：负下标必须拒绝且不能把 store 写坏（仍可解析）。
+  for bad_args in [(-1, 0, 1, 0), (0, -1, 1, 0), (0, 0, -1, 0), (0, 0, 1, -1)] {
+    let (ch, pg, tp, off) = bad_args
+    assert_true(
+      @core.bookmarks_add_json(empty, "x", "", ch, pg, tp, "", off, "")
+      is Err(_),
+      msg="负下标应报错",
+    )
+  }
+  match @core.bookmarks_from_json(empty) {
+    Err(_) => panic()
+    Ok(_) => ()
+  }
   let ann0 = @core.annotations_new_json("book-1")
   let ann1 = match
     @core.annotations_add_json(

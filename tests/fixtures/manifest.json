@@ -465,6 +465,34 @@
         "reason": "实体声明内引用参数实体，违反 XML 1.0 §2.8 的 WFC：验证 lenient 恢复",
         "codes": []
       }
+    },
+    {
+      "file": "epub/semantic-ruby-mixed.epub",
+      "name": "semantic-ruby-mixed",
+      "license": "Apache-2.0",
+      "source": "self-generated",
+      "sha256": "d45eb165d5296c9fa23e77501fc7276b066290d9af7afa342c3bfe9e1c40a265",
+      "expect": {
+        "title": "MoonRead 样例",
+        "chapters": 2,
+        "toc_items": 2,
+        "resources": 4
+      },
+      "check": {
+        "expect": "valid"
+      },
+      "verify": {
+        "chapter_text_exact": [
+          "第一章前文漢字漢字後文前文漢字後文漢字文字前文後文前文後文",
+          "第二章前文漢字漢字後文前文漢字後文漢字文字前文後文前文後文"
+        ]
+      },
+      "crater": {
+        "chapter_lines": [
+          10,
+          10
+        ]
+      }
     }
   ]
 }

@@ -134,7 +134,11 @@ fn toc_evidence(
 }
 
 ///|
-fn probe_file(path : String, key : String) -> (String, @jsonio.Json) {
+fn probe_file(
+  path : String,
+  key : String,
+  backend : @render.Backend,
+) -> (String, @jsonio.Json) {
   let raw = @fs.read_file_to_bytes(path) catch {
     _ => {
       die("无法读取 " + path)
@@ -157,7 +161,7 @@ fn probe_file(path : String, key : String) -> (String, @jsonio.Json) {
           a.archive,
           @config.default_config(),
           empty_rules(),
-          @render.Null,
+          backend,
         ) {
         Err(e) => Err(e)
         Ok(b) => Ok(b)
@@ -178,6 +182,7 @@ fn probe_file(path : String, key : String) -> (String, @jsonio.Json) {
         ("chapters_empty", @jsonio.j_int(0)),
         ("pages_total", @jsonio.j_int(0)),
         ("chapter_pages", @jsonio.j_arr([])),
+        ("chapter_lines", @jsonio.j_arr([])),
         ("chapter_texts", @jsonio.j_arr([])),
         ("chapter_nodes", @jsonio.j_arr([])),
         ("toc_labels", @jsonio.j_arr([])),
@@ -202,6 +207,7 @@ fn probe_file(path : String, key : String) -> (String, @jsonio.Json) {
       // 逐章真实读取 + 分页：只数 spine 会让「打开后 0 页」蒙混过关。
       let paths = @epub.chapter_paths(b.epub)
       let chapter_pages : Array[@jsonio.Json] = []
+      let chapter_lines : Array[@jsonio.Json] = []
       let chapter_texts : Array[@jsonio.Json] = []
       let chapter_nodes : Array[@jsonio.Json] = []
       let chapter_attrs : Array[@jsonio.Json] = []
@@ -226,6 +232,11 @@ fn probe_file(path : String, key : String) -> (String, @jsonio.Json) {
                 ("pages", @jsonio.j_int(pages)),
               ]),
             )
+            let mut total_lines = 0
+            for blk in cp.blocks {
+              total_lines = total_lines + blk.lines
+            }
+            chapter_lines.push(@jsonio.j_int(total_lines))
             chapter_texts.push(@jsonio.j_str(chapter_texts_of(cp)))
             chapter_nodes.push(@jsonio.j_arr(chapter_nodes_of(cp)))
             chapter_attrs.push(@jsonio.j_arr(chapter_attrs_of(cp)))
@@ -240,6 +251,7 @@ fn probe_file(path : String, key : String) -> (String, @jsonio.Json) {
                 ("error", @jsonio.j_str(e)),
               ]),
             )
+            chapter_lines.push(@jsonio.j_int(0))
             chapter_texts.push(@jsonio.j_str(""))
             chapter_nodes.push(@jsonio.j_arr([]))
             chapter_attrs.push(@jsonio.j_arr([]))
@@ -272,6 +284,7 @@ fn probe_file(path : String, key : String) -> (String, @jsonio.Json) {
         ("chapters_empty", @jsonio.j_int(empty)),
         ("pages_total", @jsonio.j_int(pages_total)),
         ("chapter_pages", @jsonio.j_arr(chapter_pages)),
+        ("chapter_lines", @jsonio.j_arr(chapter_lines)),
         ("chapter_texts", @jsonio.j_arr(chapter_texts)),
         ("chapter_nodes", @jsonio.j_arr(chapter_nodes)),
         ("toc_labels", @jsonio.j_arr(toc_labels)),
@@ -308,9 +321,15 @@ fn main {
     )
   }
   let fields : Array[(String, @jsonio.Json)] = []
+  let mut backend = @render.Null
   let mut i = 1
   let empty : ArrayView[String] = []
   while i < args.length() {
+    if args[i] == "--crater" {
+      backend = @render.Crater
+      i = i + 1
+      continue
+    }
     // 语料目录里的 .epub 放在 `epub/`（自建夹具）或 `books/`（复核样本）下。
     // 两种布局都要能跑，不能为了目录名去复制文件。
     let epub_dir = args[i] + "/epub"
@@ -319,7 +338,9 @@ fn main {
     if epub_names.length() > 0 {
       for name in epub_names {
         if @util.ends_with(name, ".epub") {
-          fields.push(probe_file(epub_dir + "/" + name, "epub/" + name))
+          fields.push(
+            probe_file(epub_dir + "/" + name, "epub/" + name, backend),
+          )
         }
       }
     } else {
@@ -329,7 +350,9 @@ fn main {
       }
       for name in book_names {
         if @util.ends_with(name, ".epub") {
-          fields.push(probe_file(books_dir + "/" + name, "books/" + name))
+          fields.push(
+            probe_file(books_dir + "/" + name, "books/" + name, backend),
+          )
         }
       }
     }

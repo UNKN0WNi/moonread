@@ -88,6 +88,23 @@ pub fn open_book_from_json(
 }
 
 ///|
+/// WIT `open-book-report` 的无状态单函数门面：字节 + 配置/规则 JSON →
+/// 整本书 JSON 报告（不把不可序列化的 `Book` 中间态暴露给宿主）。
+pub fn book_report_from_json(
+  name : String,
+  bytes : Bytes,
+  config_json : String,
+  rules_json : String,
+  backend_name : String,
+) -> Result[String, String] {
+  match
+    open_book_from_json(name, bytes, config_json, rules_json, backend_name) {
+    Err(e) => Err(e)
+    Ok(b) => Ok(book_report_to_json(b))
+  }
+}
+
+///|
 /// 收集并预处理全书 CSS：解析相对 url、`@font-face`、缺失资源降级告警。
 /// 返回（可交给 crater 的 CSS 数组, 告警）。供 Crater 后端与宿主复用。
 pub fn css_bundle_for_book(b : Book) -> (Array[String], Array[String]) {
@@ -1461,16 +1478,25 @@ pub fn bookmarks_add_json(
   note : String,
   chapter : Int32,
   page : Int32,
+  total_pages : Int32,
   anchor : String,
   offset : Int32,
   created : String,
 ) -> Result[String, String] {
+  // 与 bookmarks_from_json 的负数校验对称：坏下标一旦写进存档，整份 store
+  // 会因 from_json 拒绝而自锁（连 remove 都无法读回）。
+  if chapter < 0 || page < 0 || total_pages < 0 || offset < 0 {
+    return Err(
+      "书签定位参数必须是非负整数（chapter/page/total_pages/offset）",
+    )
+  }
   let store = match bookmarks_from_json(store_json) {
     Err(e) => return Err(e)
     Ok(s) => s
   }
-  // WIT 无 total_pages 参数：书签快照总页数留 0（未知），页码/锚点/偏移照常保存。
-  let loc = @paginator.locator_at_offset(chapter, page, 0, anchor, offset)
+  let loc = @paginator.locator_at_offset(
+    chapter, page, total_pages, anchor, offset,
+  )
   let id = add_bookmark(store, label, note, loc, created)
   if id < 0 {
     return Err("书签编号空间耗尽，无法新增")

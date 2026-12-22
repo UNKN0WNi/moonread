@@ -5,6 +5,9 @@
 // 锚点落页、CSS 等全部在 `open-book-report` 的 JSON 中；宿主后续交互（跳转、
 // 搜索展示、批注/书签存储）基于该 JSON 数据结构完成，不依赖内核进程内状态。
 //
+// 整数类型与门面一致使用 s32；宿主 FFI 胶水层仍须对超出 s32 范围的数值做
+// 范围检查（JS 的 number / Python int 不能直接截断成负数写入）。
+//
 // 书签、批注与进度本身就是「JSON 进、JSON 出」的无状态纯函数，因此没有
 // book-key 句柄；对应门面：bookmarks_new_json / bookmarks_add_json /
 // bookmarks_remove_json、annotations_new_json / annotations_add_json /
@@ -17,7 +20,7 @@ interface types {
   /// 内核版本与能力矩阵（纯文本）。
   kernel-info: func() -> string;
 
-  /// 元数据 + 目录树 + 逐章分页报告（JSON）。
+  /// 元数据 + 目录树 + 逐章分页报告（JSON），门面对应 `book_report_from_json`。
   /// `bytes` 为 EPUB/CBZ 原始字节；`config-json` / `rules-json` 允许空串使用默认值；
   /// `backend` 取 `"null"` 或 `"crater"`。
   /// 报告内每章的 `html` 字段是**已清洗的静态 HTML**（不含 script/style/on* /
@@ -35,17 +38,19 @@ interface types {
   ) -> result<string, string>;
 
   /// 书签存储（严格 JSON，store-json 进、store-json 出）。
+  /// `total-pages` 为写入当时的章内总页数快照（未知填 0；宿主可从
+  /// `open-book-report` 的分页结果回填，避免显示「第 3 页 / 共 0 页」）。
   bookmarks-new: func(book-key: string) -> string;
-  bookmarks-add: func(store-json: string, label: string, note: string, chapter: u32, page: u32, anchor: string, offset: u32, created: string) -> result<string, string>;
-  bookmarks-remove: func(store-json: string, id: u32) -> result<string, string>;
+  bookmarks-add: func(store-json: string, label: string, note: string, chapter: s32, page: s32, total-pages: s32, anchor: string, offset: s32, created: string) -> result<string, string>;
+  bookmarks-remove: func(store-json: string, id: s32) -> result<string, string>;
 
   /// 进度（严格 JSON，无状态解析与描述）。
   progress-describe: func(progress-json: string) -> result<string, string>;
 
   /// 用户批注存储（严格 JSON，与 rules 的 annotate 规则动作不同）。
   annotations-new: func(book-key: string) -> string;
-  annotations-add: func(store-json: string, chapter-path: string, block-path: string, start: u32, end: u32, color: string, note: string, created: string) -> result<string, string>;
-  annotations-remove: func(store-json: string, id: u32) -> result<string, string>;
+  annotations-add: func(store-json: string, chapter-path: string, block-path: string, start: s32, end: s32, color: string, note: string, created: string) -> result<string, string>;
+  annotations-remove: func(store-json: string, id: s32) -> result<string, string>;
 }
 
 world moonread-kernel {
