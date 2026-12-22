@@ -43,7 +43,7 @@ test "P2 Crater：ruby 序列化插入宽度占位" {
   serialize_crater_dom(body, body_path, dom, out)
   let html = out.to_string()
   assert_true(
-    html.contains("<span>漢字"),
+    html.contains("<span>漢字</span>"),
     msg="ruby 降级为内联 span：" + html,
   )
   assert_true(
@@ -51,10 +51,10 @@ test "P2 Crater：ruby 序列化插入宽度占位" {
     msg="注音 rt/rp 不应进入 Crater 合成文档：" + html,
   )
   assert_true(
-    html.contains("mr-ruby-pad") &&
+    html.contains("</span><span class=\"mr-ruby-pad\"") &&
     html.contains("width:64px") &&
-    html.contains("height:0"),
-    msg="base 后应有 ruby 宽度占位（注音 12 字 8px 宽=96，base 32，额外 64）：" +
+    html.contains("vertical-align:top"),
+    msg="占位应作为 ruby span 之后的兄弟节点（注音 12 字 8px=96，base 32，额外 64）：" +
       html,
   )
 }

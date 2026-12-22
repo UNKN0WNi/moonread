@@ -765,17 +765,11 @@ test "P2 Crater：ruby 注音不参与行盒且宽度加宽生效" {
   let plain_300 = measure_crater_lines(
     "<html><body><p>漢字漢字</p></body></html>", 300.0,
   )
-  let plain_h = measure_crater_height(
-    "<html><body><p>漢字漢字</p></body></html>", 300.0,
-  )
-  // P1-1：宽度占位 height:0 不应把行盒抬高（对照段落高度）。
   assert_true(
-    long[0].block.height == plain_h,
-    msg="ruby 占位不应抬高段落高度：long=" +
-      long[0].block.height.to_string() +
+    long[0].block.lines > plain_300,
+    msg="长注音加宽应增加行数：long=" +
+      long[0].block.lines.to_string() +
       " plain=" +
-      plain_h.to_string() +
-      " plain_lines=" +
       plain_300.to_string(),
   )
   assert_true(
@@ -844,4 +838,134 @@ test "P0 Crater：ruby 混排与内联隐藏行数对齐 Null" {
       )
     }
   }
+}
+
+///|
+/// P1/P2：长注音（extra>0）与正文混排时，占位作为兄弟节点生效：
+/// 视口 130/160/300 下行数与 Null 对齐，且窄视口确实因加宽折行。
+test "P1 Crater：长注音与正文混排行数对齐 Null" {
+  let html = "<html><body><p>前文<ruby>漢字漢字<rt>かんじょかんじょかんじょかんじょ</rt></ruby>後文</p></body></html>"
+  let opts = @render.RenderOptions::{
+    ..@render.default_render_options(),
+    css: ["p { margin: 0; }"],
+  }
+  for width in [130.0, 160.0, 300.0] {
+    let doc = match @xml.parse_document(html) {
+      Ok(d) => d
+      Err(_) => panic()
+    }
+    let req = @render.RenderRequest::{
+      doc,
+      viewport_width: width,
+      line_height: 24.0,
+      font_size_px: 16.0,
+      avg_char_width_ratio: 0.5,
+    }
+    let null_blocks = match
+      @render.measure_with_options(@render.Null, req, opts) {
+      Ok(b) => b
+      Err(_) => panic()
+    }
+    let crater_blocks = match
+      @render.measure_with_options(@render.Crater, req, opts) {
+      Ok(b) => b
+      Err(_) => panic()
+    }
+    assert_true(
+      null_blocks[0].block.lines == crater_blocks[0].block.lines,
+      msg="宽度 " +
+        width.to_string() +
+        "：Null=" +
+        null_blocks[0].block.lines.to_string() +
+        " Crater=" +
+        crater_blocks[0].block.lines.to_string(),
+    )
+  }
+}
+
+///|
+/// P2：带额外宽度（extra>0）与正文混排的占位确实参与 Crater 折行：
+/// 窄视口下比无注音对照多行，宽视口下同样单行。
+test "P2 Crater：额外宽度占位影响混排段落折行" {
+  let base = "<html><body><p>前文<ruby>漢字漢字<rt>かんじょかんじょかんじょかんじょ</rt></ruby>後文</p></body></html>"
+  let plain = "<html><body><p>前文漢字漢字後文</p></body></html>"
+  let lines_ruby_130 = measure_crater_lines(base, 130.0)
+  let lines_plain_130 = measure_crater_lines(plain, 130.0)
+  assert_true(
+    lines_ruby_130 > lines_plain_130,
+    msg="窄视口长注音应增加行数：ruby=" +
+      lines_ruby_130.to_string() +
+      " plain=" +
+      lines_plain_130.to_string(),
+  )
+  let lines_ruby_300 = measure_crater_lines(base, 300.0)
+  let lines_plain_300 = measure_crater_lines(plain, 300.0)
+  assert_true(
+    lines_ruby_300 == lines_plain_300 && lines_ruby_300 == 1,
+    msg="宽视口应保持单行：ruby=" +
+      lines_ruby_300.to_string() +
+      " plain=" +
+      lines_plain_300.to_string(),
+  )
+}
+
+///|
+/// P1-1：占位与文本在同一行时不抬高行盒（vertical-align:top + 1em 高度，
+/// 不像默认基线对齐那样把行高抬高 1em）。
+test "P1 Crater：ruby 占位同行时不抬高行盒" {
+  let with_ruby = "<html><body><p>前文<ruby>漢字<rt>かんじょかんじょかんじょ</rt></ruby>後文</p></body></html>"
+  let plain = "<html><body><p>前文漢字後文</p></body></html>"
+  let h_ruby = measure_crater_height(with_ruby, 300.0)
+  let h_plain = measure_crater_height(plain, 300.0)
+  assert_true(
+    h_ruby == h_plain,
+    msg="同行占位不应抬高行盒：ruby=" +
+      h_ruby.to_string() +
+      " plain=" +
+      h_plain.to_string(),
+  )
+  assert_true(
+    measure_crater_lines(with_ruby, 300.0) == 1,
+    msg="宽视口单行",
+  )
+}
+
+///|
+/// P1：ruby 独占窄视口时占位换行参与行数，Crater 与 Null 都是 2 行。
+test "P1 Crater：ruby 独占窄视口占位参与折行" {
+  let html = "<html><body><p><ruby>漢字漢字<rt>かんじょかんじょかんじょかんじょ</rt></ruby></p></body></html>"
+  let doc = match @xml.parse_document(html) {
+    Ok(d) => d
+    Err(_) => panic()
+  }
+  let req = @render.RenderRequest::{
+    doc,
+    viewport_width: 100.0,
+    line_height: 24.0,
+    font_size_px: 16.0,
+    avg_char_width_ratio: 0.5,
+  }
+  let opts = @render.RenderOptions::{
+    ..@render.default_render_options(),
+    css: ["p { margin: 0; }"],
+  }
+  let null_blocks = match
+    @render.measure_with_options(@render.Null, req, opts) {
+    Ok(b) => b
+    Err(_) => panic()
+  }
+  let crater_blocks = match
+    @render.measure_with_options(@render.Crater, req, opts) {
+    Ok(b) => b
+    Err(_) => panic()
+  }
+  assert_true(
+    null_blocks[0].block.lines == 2,
+    msg="Null 应为 2 行，实际 " + null_blocks[0].block.lines.to_string(),
+  )
+  assert_true(
+    crater_blocks[0].block.lines == 2,
+    msg="Crater 应为 2 行，实际 " +
+      crater_blocks[0].block.lines.to_string(),
+  )
 }

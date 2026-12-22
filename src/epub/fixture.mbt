@@ -110,6 +110,9 @@ fn ruby_mixed_chapter_xhtml(title : String, with_css : Bool) -> String {
   lines.push(
     "<p>前文<ruby>漢字漢字<rp>(</rp><rt>かん</rt><rp>)</rp></ruby>後文</p>",
   )
+  lines.push(
+    "<p>前文<ruby>漢字漢字<rt>かんじょかんじょかんじょかんじょ</rt></ruby>後文</p>",
+  )
   lines.push("<p>前文<span>漢字</span>後文</p>")
   lines.push(
     "<p><ruby>漢<rt>かん</rt></ruby><ruby>字<rt>じ</rt></ruby><ruby>文<rt>ぶん</rt></ruby><ruby>字<rt>じ</rt></ruby></p>",

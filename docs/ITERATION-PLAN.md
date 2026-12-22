@@ -51,7 +51,7 @@
 - [x] 整章 DOM 一次布局：保留祖先/真实标题/内联标记；合成 marker `__mr_N`（marker 即真实 id，原 id 的 `#id` 选择器同步改写为 `#marker`，特异性不变）；从计算样式取实际 line-height，margin 计入块高的契约已写入 RENDER-BACKEND.md。
 - [x] 行盒级回归样本：`src/render/crater_test.mbt`（祖先选择器、真实行高、真实标题、margin、marker 冲突、`#text` 段、CSS id 重写）、`src/render/render_test.mbt`。
 - [~] 已知边界：正文内联 `<style>` 已收集经 `process_css` 作为外部 CSS（`ChapterPages.chapter_css`，导出器再过 `sanitize_css`）；无像素级截图回归。
-- [x] Crater 语料级对账：`tools/corpus_check.py` 在同一批语料上额外跑 `tools/probe --crater`，核对章节文本与 Null 一致、无渲染失败/零页，并核对 manifest 的 `crater.chapter_lines`；夹具 `semantic-ruby-mixed` 覆盖 ruby 混排、多 ruby 交替与内联隐藏内容。
+- [x] Crater 语料级对账：`tools/corpus_check.py` 在同一批语料上额外跑 `tools/probe --crater`（独立 900s 超时），核对章节文本与 Null 一致、无渲染失败/零页、Crater/Null 逐章行数比落在合理区间，并核对 manifest 的 `verify.chapter_lines`（Null）与 `crater.chapter_lines`（Crater）双端期望；夹具 `semantic-ruby-mixed` 覆盖 ruby 混排、长注音加宽（extra>0）、多 ruby 交替与内联隐藏内容。
 
 ### P1-2 字形度量抽象
 

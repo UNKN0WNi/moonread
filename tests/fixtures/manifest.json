@@ -471,7 +471,7 @@
       "name": "semantic-ruby-mixed",
       "license": "Apache-2.0",
       "source": "self-generated",
-      "sha256": "d45eb165d5296c9fa23e77501fc7276b066290d9af7afa342c3bfe9e1c40a265",
+      "sha256": "4e54dcf4306f79c2b9393ff19f07442a4c31eaf2a5a59077c6cd5d711cfd5f12",
       "expect": {
         "title": "MoonRead 样例",
         "chapters": 2,
@@ -482,15 +482,19 @@
         "expect": "valid"
       },
       "verify": {
+        "chapter_lines": [
+          6,
+          6
+        ],
         "chapter_text_exact": [
-          "第一章前文漢字漢字後文前文漢字後文漢字文字前文後文前文後文",
-          "第二章前文漢字漢字後文前文漢字後文漢字文字前文後文前文後文"
+          "第一章前文漢字漢字後文前文漢字漢字後文前文漢字後文漢字文字前文後文前文後文",
+          "第二章前文漢字漢字後文前文漢字漢字後文前文漢字後文漢字文字前文後文前文後文"
         ]
       },
       "crater": {
         "chapter_lines": [
-          10,
-          10
+          13,
+          13
         ]
       }
     }

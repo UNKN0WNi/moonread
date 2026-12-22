@@ -79,6 +79,7 @@ def ruby_mixed_chapter_xhtml(title: str, with_css: bool = True) -> str:
         "<body>\n"
         "<h1>{t}</h1>\n"
         "<p>前文<ruby>漢字漢字<rp>(</rp><rt>かん</rt><rp>)</rp></ruby>後文</p>\n"
+        "<p>前文<ruby>漢字漢字<rt>かんじょかんじょかんじょかんじょ</rt></ruby>後文</p>\n"
         "<p>前文<span>漢字</span>後文</p>\n"
         "<p><ruby>漢<rt>かん</rt></ruby><ruby>字<rt>じ</rt></ruby>"
         "<ruby>文<rt>ぶん</rt></ruby><ruby>字<rt>じ</rt></ruby></p>\n"
@@ -567,12 +568,13 @@ def main() -> int:
             # Crater 后端语料级对账：ruby 混排 + 内联隐藏的章行数须与
             # 预期一致（rt/rp 与隐藏子树不参与行盒）。
             entry["verify"] = {
+                "chapter_lines": [6, 6],
                 "chapter_text_exact": [
-                    "第一章前文漢字漢字後文前文漢字後文漢字文字前文後文前文後文",
-                    "第二章前文漢字漢字後文前文漢字後文漢字文字前文後文前文後文",
-                ]
+                    "第一章前文漢字漢字後文前文漢字漢字後文前文漢字後文漢字文字前文後文前文後文",
+                    "第二章前文漢字漢字後文前文漢字漢字後文前文漢字後文漢字文字前文後文前文後文",
+                ],
             }
-            entry["crater"] = {"chapter_lines": [10, 10]}
+            entry["crater"] = {"chapter_lines": [13, 13]}
         manifest["books"].append(entry)
     (OUT.parent / "manifest.json").write_text(
         json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"

@@ -47,6 +47,8 @@ VERIFY_FIELDS = (
     # REN-03/PAG-01：锚点落在真实页上（章内页序号，0 起），
     # 防止行内合并/强制断页这类改动把段首锚点推到末页。
     "anchor_page_at",
+    # Null 后端逐章总行数（与 manifest.crater.chapter_lines 对照时区分后端口径）。
+    "chapter_lines",
 )
 
 
@@ -244,6 +246,9 @@ def verify_checks(spec, got):
                             actual = pair[1]
                             break
                 add(f"anchor_page_at[{i}]={anchor}@{page}", actual == page)
+        elif field == "chapter_lines":
+            got_lines = got.get("chapter_lines") or []
+            add(f"chapter_lines={want}", got_lines == list(want))
     return out
 
 
@@ -294,14 +299,14 @@ def check_manifests(corpus_dirs):
     return entries, problems
 
 
-def run_kernel_probe(dirs, crater: bool = False):
+def run_kernel_probe(dirs, crater: bool = False, timeout: int = 300):
     """调用内核导出程序；跑不起来则返回 None。"""
     cmd = ["moon", "run", "--target", "native", "tools/probe"]
     if crater:
         cmd.append("--crater")
     cmd += [str(d.relative_to(ROOT)) for d in dirs]
     try:
-        out = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, timeout=300)
+        out = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, timeout=timeout)
     except (FileNotFoundError, subprocess.TimeoutExpired):
         return None
     if out.returncode != 0:
@@ -446,7 +451,7 @@ def main() -> int:
         # Crater 后端语料级行数对账：同一批语料切到 Crater 再跑一遍，
         # 验证章节文本与 Null 一致、无渲染失败/零页，并核对 manifest 中
         # 可选的 `crater` 期望（如新夹具的 chapter_lines）。
-        crater_probe = run_kernel_probe(dirs, crater=True)
+        crater_probe = run_kernel_probe(dirs, crater=True, timeout=900)
         if crater_probe is None:
             print("== Crater 后端对账：SKIP ==")
             if args.require_probe:
@@ -466,6 +471,19 @@ def main() -> int:
                 if ngot.get("chapter_texts") != cgot.get("chapter_texts"):
                     print(f"  FAIL {tag}: Crater 章节文本与 Null 不一致")
                     cbad += 1
+                # 两后端行数允许因真实字体/UA margin 有差异，但比值应落在
+                # 合理区间；ruby 混排塌缩这类问题会让比值明显偏低。
+                nl = ngot.get("chapter_lines") or []
+                cl = cgot.get("chapter_lines") or []
+                for i in range(min(len(nl), len(cl))):
+                    if nl[i] > 0 and cl[i] > 0:
+                        ratio = cl[i] / nl[i]
+                        if ratio < 0.4 or ratio > 3.0:
+                            print(
+                                f"  FAIL {tag}: 第 {i} 章 Crater/Null 行数比异常 "
+                                f"{cl[i]}/{nl[i]}={ratio:.2f}"
+                            )
+                            cbad += 1
                 if b["expect"].get("chapters", 0) > 0:
                     if ngot.get("chapters_failed", 0) == 0:
                         if cgot.get("chapters_failed", 0):

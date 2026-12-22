@@ -324,9 +324,11 @@ fn serialize_crater_dom(
   if layout_drop_tag(tag) {
     return
   }
-  // Crater 对 `<ruby>` 有专用布局会忽略隐藏注音后的宽度占位；序列化降级为
-  // 普通内联 `<span>`，用 `rt/rp{display:none}` + inline-block 宽度占位
-  // 与 Null 模型对齐（注音不排进正文、只补超出 base 的宽度）。
+  // Crater 对 `<ruby>` 有专用布局；序列化降级为普通内联 `<span>`，
+  // `rt/rp` 在 layout_drop_tag 中直接丢弃（避免 crater 行内盒内
+  // display:none 子元素导致段落行高塌缩），注音超出 base 的宽度在
+  // `</span>` 之后追加 inline-block 宽度占位作为兄弟节点（放在 span 内部
+  // 会破坏 crater 行内布局）。
   let out_tag = if tag == "ruby" { "span" } else { tag_out }
   out.write_string("<")
   out.write_string(out_tag)
@@ -336,19 +338,19 @@ fn serialize_crater_dom(
     return
   }
   write_crater_children(el, path, dom, out)
+  out.write_string("</")
+  out.write_string(out_tag)
+  out.write_string(">")
   if tag == "ruby" {
     let extra = ruby_self_extra(el, dom.metrics, dom.ruby_scale)
     if extra > 0.000001 {
       out.write_string(
-        "<span class=\"mr-ruby-pad\" style=\"display:inline-block;height:0;width:",
+        "<span class=\"mr-ruby-pad\" style=\"display:inline-block;height:1em;vertical-align:top;width:",
       )
       out.write_string(extra.to_string())
       out.write_string("px\"></span>")
     }
   }
-  out.write_string("</")
-  out.write_string(out_tag)
-  out.write_string(">")
 }
 
 ///|
