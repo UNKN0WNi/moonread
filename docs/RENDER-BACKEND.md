@@ -97,9 +97,12 @@ pub fn apply_break_marks(
   保留），需要外壳隔离的宿主/导出器应使用更严格的白名单（如 `sanitize_css`）。
 - Crater 中 `<ruby>` 按内联 `<span>` 布局、`rt/rp` 不进入合成文档，作者 CSS 里仅用
   `ruby` 标签选择器书写的规则不会命中（class/id 选择器仍保留）。超出 base 的宽度
-  在 ruby span 之后以兄弟 inline-block 占位（`height:1em;vertical-align:top`：
-  同行不抬高行盒，换行时可参与行数）；CSS 属性选择器只改写精确 `[id="…"]`
-  （保留 `i` 等 flag）；`[id^=]`/`[id*=]` 等其它运算符保持原样，作者规则可能失配。
+  在 ruby span 之后以兄弟 inline-block 占位（`height:0`，不抬高行盒；占位是否参与
+  折行取决于位置：段落中间可影响折行，段末/独占时可能不参与）。因此 Crater 对含
+  注音加宽的块以 Null 的 `break_lines_with_extras` 行数模型作为下限
+  （`max(crater_lines, null_ruby_lines)`），紧凑行高、放大字号与窄视口下均对齐
+  Null 行数。CSS 属性选择器只改写精确 `[id="…"]`（保留 `i` 等 flag）；
+  `[id^=]`/`[id*=]` 等其它运算符保持原样，作者规则可能失配。
 - 合成文档直接丢弃 `hidden`/内联 `display:none` 子树（与 Null 可见性一致），因此
   这些节点不参与 Crater 的 `:nth-child` / `+` / `~` 兄弟序号；作者 CSS 规则
   隐藏的节点仍保留。margin 折入整数行盒导致 1 行短段落在 Crater 下常报告 2 行

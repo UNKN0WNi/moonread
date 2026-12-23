@@ -53,7 +53,7 @@ test "P2 Crater：ruby 序列化插入宽度占位" {
   assert_true(
     html.contains("</span><span class=\"mr-ruby-pad\"") &&
     html.contains("width:64px") &&
-    html.contains("vertical-align:top"),
+    html.contains("height:0"),
     msg="占位应作为 ruby span 之后的兄弟节点（注音 12 字 8px=96，base 32，额外 64）：" +
       html,
   )

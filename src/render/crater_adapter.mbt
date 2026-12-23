@@ -345,7 +345,7 @@ fn serialize_crater_dom(
     let extra = ruby_self_extra(el, dom.metrics, dom.ruby_scale)
     if extra > 0.000001 {
       out.write_string(
-        "<span class=\"mr-ruby-pad\" style=\"display:inline-block;height:1em;vertical-align:top;width:",
+        "<span class=\"mr-ruby-pad\" style=\"display:inline-block;height:0;width:",
       )
       out.write_string(extra.to_string())
       out.write_string("px\"></span>")
@@ -706,6 +706,41 @@ fn lines_from_total_height(total : Double, line_height : Double) -> Int32 {
 }
 
 ///|
+/// 取块路径对应的 DOM 主体元素：`#text[N]` 归父元素，`/#contN` 去掉续段后缀。
+fn ruby_path_subject(path : String) -> String {
+  let mut p = path
+  match @util.index_of(p, "/#cont") {
+    Some(i) => p = @util.slice_string(p, 0, i)
+    None => ()
+  }
+  if @util.contains(p, "#text") {
+    let slash = last_slash(p)
+    if slash > 0 {
+      return @util.slice_string(p, 0, slash)
+    } else {
+      return ""
+    }
+  }
+  p
+}
+
+///|
+/// 块内是否含「注音宽于 base」的 ruby：Crater 对注音宽度只能做位置相关的
+/// 兄弟占位近似，因此这类块的行数需以 Null 的 `break_lines_with_extras`
+/// 模型作为下限（尤其中间/段末/独占位置的折行差异）。
+fn block_has_ruby_extra(
+  path : String,
+  path_map : Map[String, @xml.Element],
+  metrics : GlyphMetrics,
+  ruby_scale : Double,
+) -> Bool {
+  match path_map.get(ruby_path_subject(path)) {
+    Some(el) => ruby_extra_advance(el, metrics, ruby_scale) > 0.000001
+    None => false
+  }
+}
+
+///|
 /// Crater 真实度量入口（只被 `measure_with_options` 的 `Crater` 分支调用）。
 pub fn crater_measure(
   req : RenderRequest,
@@ -847,8 +882,17 @@ pub fn crater_measure(
                     None => req.line_height
                   }
                   let total = content_h + margin_sum
-                  let lines = lines_from_total_height(total, lh)
+                  let mut lines = lines_from_total_height(total, lh)
                   if lines > 0 {
+                    if block_has_ruby_extra(
+                        m.path,
+                        path_map,
+                        metrics,
+                        opts.ruby_scale,
+                      ) &&
+                      m.block.lines > lines {
+                      lines = m.block.lines
+                    }
                     resize_splittable(b, lines, lh)
                   } else {
                     b

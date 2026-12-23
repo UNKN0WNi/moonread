@@ -574,7 +574,7 @@ def main() -> int:
                     "第二章前文漢字漢字後文前文漢字漢字後文前文漢字後文漢字文字前文後文前文後文",
                 ],
             }
-            entry["crater"] = {"chapter_lines": [13, 13]}
+            entry["crater"] = {"chapter_lines": [12, 12]}
         manifest["books"].append(entry)
     (OUT.parent / "manifest.json").write_text(
         json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"

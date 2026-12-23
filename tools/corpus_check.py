@@ -478,7 +478,7 @@ def main() -> int:
                 for i in range(min(len(nl), len(cl))):
                     if nl[i] > 0 and cl[i] > 0:
                         ratio = cl[i] / nl[i]
-                        if ratio < 0.4 or ratio > 3.0:
+                        if ratio < 0.5 or ratio > 2.5:
                             print(
                                 f"  FAIL {tag}: 第 {i} 章 Crater/Null 行数比异常 "
                                 f"{cl[i]}/{nl[i]}={ratio:.2f}"
