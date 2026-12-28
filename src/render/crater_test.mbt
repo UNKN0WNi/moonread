@@ -1029,3 +1029,119 @@ test "P1 Crater：ruby 独占窄视口占位参与折行" {
       plain_blocks[0].block.lines.to_string(),
   )
 }
+
+///|
+/// P1：`#text` 段与列表段（含 `/#cont` 续段）的 Null 行数也计入 ruby 注音加宽，
+/// 且 Crater 不低于 Null。
+test "P1 Null/Crater：#text 与列表段接入注音加宽" {
+  let ruby_note = "かんじょかんじょかんじょかんじょ"
+  let div_ruby = "<html><body><div>前文<ruby>漢字漢字<rt>" +
+    ruby_note +
+    "</rt></ruby>後文<p>段落</p></div></body></html>"
+  let div_plain = "<html><body><div>前文漢字漢字後文<p>段落</p></div></body></html>"
+  let li_ruby = "<html><body><ul><li>前文<ruby>漢字漢字<rt>" +
+    ruby_note +
+    "</rt></ruby>後文</li></ul></body></html>"
+  let li_plain = "<html><body><ul><li>前文漢字漢字後文</li></ul></body></html>"
+  let cont_ruby = "<html><body><ul><li>前文<p>子<ruby>漢字漢字<rt>" +
+    ruby_note +
+    "</rt></ruby></p></li></ul></body></html>"
+  let cont_plain = "<html><body><ul><li>前文<p>子漢字漢字</p></li></ul></body></html>"
+  let opts = @render.RenderOptions::{
+    ..@render.default_render_options(),
+    css: ["p { margin: 0; }"],
+  }
+  let first_lines = fn(
+    html : String,
+    width : Double,
+    backend : @render.Backend,
+    needle : String,
+  ) -> Int32 {
+    let doc = match @xml.parse_document(html) {
+      Ok(d) => d
+      Err(_) => panic()
+    }
+    let req = @render.RenderRequest::{
+      doc,
+      viewport_width: width,
+      line_height: 24.0,
+      font_size_px: 16.0,
+      avg_char_width_ratio: 0.5,
+    }
+    let blocks = match @render.measure_with_options(backend, req, opts) {
+      Ok(b) => b
+      Err(_) => panic()
+    }
+    for m in blocks {
+      if @util.contains(m.path, needle) {
+        return m.block.lines
+      }
+    }
+    -1
+  }
+  for width in [80.0, 130.0, 160.0] {
+    let null_ruby = first_lines(div_ruby, width, @render.Null, "#text")
+    let null_plain = first_lines(div_plain, width, @render.Null, "#text")
+    let crater_ruby = first_lines(div_ruby, width, @render.Crater, "#text")
+    assert_true(
+      null_ruby > null_plain,
+      msg="#text 段注音应增加 Null 行数：w=" +
+        width.to_string() +
+        " ruby=" +
+        null_ruby.to_string() +
+        " plain=" +
+        null_plain.to_string(),
+    )
+    assert_true(
+      crater_ruby >= null_ruby,
+      msg="Crater #text 不低于 Null：w=" +
+        width.to_string() +
+        " null=" +
+        null_ruby.to_string() +
+        " crater=" +
+        crater_ruby.to_string(),
+    )
+  }
+  for width in [80.0, 100.0, 130.0, 160.0] {
+    let null_g = first_lines(li_ruby, width, @render.Null, "li[")
+    let null_p = first_lines(li_plain, width, @render.Null, "li[")
+    let crater_g = first_lines(li_ruby, width, @render.Crater, "li[")
+    assert_true(
+      null_g > null_p,
+      msg="li 段注音应增加 Null 行数：w=" +
+        width.to_string() +
+        " ruby=" +
+        null_g.to_string() +
+        " plain=" +
+        null_p.to_string(),
+    )
+    assert_true(
+      crater_g >= null_g,
+      msg="Crater li 不低于 Null：w=" +
+        width.to_string() +
+        " null=" +
+        null_g.to_string() +
+        " crater=" +
+        crater_g.to_string(),
+    )
+  }
+  // w=200 时注音展开后仍可容纳 1 行，只验证 Crater 不低于 Null。
+  let null_200 = first_lines(li_ruby, 200.0, @render.Null, "li[")
+  let crater_200 = first_lines(li_ruby, 200.0, @render.Crater, "li[")
+  assert_true(
+    crater_200 >= null_200,
+    msg="Crater li 不低于 Null：w=200 null=" +
+      null_200.to_string() +
+      " crater=" +
+      crater_200.to_string(),
+  )
+  let cont_r = first_lines(cont_ruby, 80.0, @render.Null, "#cont")
+  let cont_p = first_lines(cont_plain, 80.0, @render.Null, "#cont")
+  assert_true(
+    cont_r > cont_p,
+    msg="列表续段注音应增加 Null 行数：ruby=" +
+      cont_r.to_string() +
+      " plain=" +
+      cont_p.to_string(),
+  )
+}

@@ -708,20 +708,15 @@ fn lines_from_total_height(total : Double, line_height : Double) -> Int32 {
 ///|
 /// 取块路径对应的 DOM 主体元素：`#text[N]` 归父元素，`/#contN` 去掉续段后缀。
 fn ruby_path_subject(path : String) -> String {
-  let mut p = path
-  match @util.index_of(p, "/#cont") {
-    Some(i) => p = @util.slice_string(p, 0, i)
-    None => ()
-  }
-  if @util.contains(p, "#text") {
-    let slash = last_slash(p)
+  if @util.contains(path, "#text") {
+    let slash = last_slash(path)
     if slash > 0 {
-      return @util.slice_string(p, 0, slash)
+      return @util.slice_string(path, 0, slash)
     } else {
       return ""
     }
   }
-  p
+  path
 }
 
 ///|

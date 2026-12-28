@@ -69,7 +69,7 @@ pub fn apply_break_marks(
 - **margin**：计入块高。文本可拆块把上下 margin 与内容高合并后按实际行高折算为整数行盒（`height = lines * line_height` 仍严格成立）；原子块高度为 `border-box + margin-top + margin-bottom`。相邻 margin 折叠未单独建模（保守上界）。
 - **marker**：统一用合成 `__mr_N`（前缀自动避开文档已有 id），不存在作者 id/后代 id 覆盖 marker 的冲突；被标记元素的原 `id` 选择器在 CSS 中改写为 `#__mr_N`（仍是 id 选择器，特异性不变），支持转义 id 与 `[id="…"]` 属性选择器，不再输出 `data-mr-id`。
 - **文本段**：`#text[N]` 块在 Null 与 Crater 侧共用 `partition_child_segments` 切分（遇列表、块级、含块子元素或带 `id` 的元素才切断），Crater 把整段包进 marker span，跨行高度由 crater 行盒布局给出。
-- **ruby**：Null 把注音超出 base 的宽度按字符位置注入折行；Crater 序列化把 `<ruby>` 降级为内联 `<span>`、`rt/rp{display:none}`，并在 base 后插入 inline-block 宽度占位，两个后端都以「注音不进入正文行盒、只补宽度」为模型。
+- **ruby**：Null 把注音超出 base 的宽度按字符位置注入折行（叶子元素块、`#text` 段与列表项段含 `/#cont` 续段均已接入）；Crater 序列化把 `<ruby>` 降级为内联 `<span>`、`rt/rp{display:none}`，并在 base 后插入 inline-block 宽度占位，两个后端都以「注音不进入正文行盒、只补宽度」为模型。
 - **属性**：`xmlns*` 不输出成错误属性，`xml:lang`→`lang`、`epub:type`→`data-epub-type`，事件属性不进合成文档的敏感路径（`on*` 过滤在清洗阶段完成；块内联 style 仍保留用于排版）。
 
 接入约束：
@@ -100,14 +100,20 @@ pub fn apply_break_marks(
   在 ruby span 之后以兄弟 inline-block 占位（`height:0`，不抬高行盒；占位是否参与
   折行取决于位置：段落中间可影响折行，段末/独占时可能不参与）。因此 Crater 对含
   注音加宽的块以 Null 的 `break_lines_with_extras` 行数模型作为下限
-  （`max(crater_lines, null_ruby_lines)`），紧凑行高、放大字号与窄视口下均对齐
-  Null 行数。CSS 属性选择器只改写精确 `[id="…"]`（保留 `i` 等 flag）；
+  （`max(crater_lines, null_ruby_lines)`）：只保证 Crater 不低于 Null，行数对齐
+  仅在叶子元素块成立；`#text` 段与列表项段（含 `/#cont` 续段）的 Null 行数已计入
+  注音加宽，但列表项段 Crater/Null 仍系统性背离（Null 未建模列表缩进与 marker
+  宽度，且 Crater 把 margin 折入整数行盒），下限只保证 Crater ≥ Null，不保证 li
+  对齐。CSS 属性选择器只改写精确 `[id="…"]`（保留 `i` 等 flag）；
   `[id^=]`/`[id*=]` 等其它运算符保持原样，作者规则可能失配。
 - 合成文档直接丢弃 `hidden`/内联 `display:none` 子树（与 Null 可见性一致），因此
   这些节点不参与 Crater 的 `:nth-child` / `+` / `~` 兄弟序号；作者 CSS 规则
   隐藏的节点仍保留。margin 折入整数行盒导致 1 行短段落在 Crater 下常报告 2 行
   （`lines_from_total_height(content_h + margin_sum, lh)`）：正常页面内容高度
   ≥2 行时不会产生空碎片；若内容区高度不足 2 行，单行段落的整数行盒可能被分片
-  逻辑拆成两页（按 `paginate` 分片逻辑推导，尚无像素级回归）。
+  逻辑拆成两页（按 `paginate` 分片逻辑推导，尚无像素级回归）。margin 折入也使
+  短段落为主的章节 Crater/Null 行数比常恰好为 2.00；当前门禁区间 `[0.5, 2.5]`
+  只能拦截明显塌缩或膨胀，改进方向是输出剔除 margin 的行数或补全逐章 Crater
+  行数基线。
 - 远程资源与字体文件加载仍只做到策略/告警与 `url()` 校验；不加载字体二进制；
   无像素级截图回归（当前有行盒级、祖先 CSS、真实行高、margin、marker 冲突、ruby 回归）。

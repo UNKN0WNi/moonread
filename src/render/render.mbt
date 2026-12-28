@@ -464,8 +464,18 @@ fn collect_leaf_blocks(
   let mut text_idx = 0
   for seg in partition_child_segments(el) {
     match seg {
-      ChildSegment::TextRun(_start, _end, _elem_idx, pending) => {
-        flush_text(pending, my_path, text_idx, out, ctx, line_height)
+      ChildSegment::TextRun(start, end, _elem_idx, pending) => {
+        flush_text(
+          pending,
+          el.children,
+          start,
+          end,
+          my_path,
+          text_idx,
+          out,
+          ctx,
+          line_height,
+        )
         if @util.trim(pending).length() > 0 {
           text_idx = text_idx + 1
         }
@@ -487,6 +497,9 @@ fn collect_leaf_blocks(
 ///|
 fn flush_text(
   raw : String,
+  children : Array[@xml.Node],
+  start : Int32,
+  end : Int32,
   parent_path : String,
   text_idx : Int32,
   out : Array[MeasuredBlock],
@@ -496,10 +509,32 @@ fn flush_text(
   let trimmed = @util.trim(raw)
   if trimmed.length() > 0 {
     let path = @xml.child_path(parent_path, "#text", text_idx)
+    let lines = if slice_has_ruby_tag(children, start, end) {
+      let raw_chars : Array[Char] = []
+      let raw_extras : Array[Double] = []
+      collect_run_visible_chars(
+        children,
+        start,
+        end,
+        ctx.metrics,
+        ctx.opts.ruby_scale,
+        raw_chars,
+        raw_extras,
+      )
+      let (chars, extras) = trim_chars_with_extras(raw_chars, raw_extras)
+      let text2 = @util.from_chars(chars)
+      if text2 == trimmed && has_positive_extra(extras) {
+        lines_in_with_extras(ctx, trimmed, extras)
+      } else {
+        lines_in(ctx, trimmed)
+      }
+    } else {
+      lines_in(ctx, trimmed)
+    }
     out.push(MeasuredBlock::{
       path,
       block: @paginate.with_text(
-        text_block_of(path, trimmed, ctx, line_height),
+        @paginate.text_block(path, lines, line_height),
         trimmed,
       ),
     })
@@ -539,14 +574,18 @@ fn emit_list_item(
   item : Int32,
   ordered : Bool,
 ) -> Unit {
-  let mut buf = ""
+  let raw_chars : Array[Char] = []
+  let raw_extras : Array[Double] = []
+  let ruby_metrics : (GlyphMetrics, Double)? = Some(
+    (ctx.metrics, ctx.opts.ruby_scale),
+  )
   let mut seg = 0
   // 真实元素子节点序号（含隐藏兄弟），用于构造与 `@xml.walk_paths` 一致的
   // 嵌套列表路径；旧实现误用块分段序号 seg（REN-02）。
   let mut child_idx = 0
   for c in li.children {
     match c {
-      @xml.EText(t) => buf = buf + t
+      @xml.EText(t) => append_visible_text(raw_chars, Some(raw_extras), t)
       @xml.EPi(_, _) => ()
       @xml.EElement(child) => {
         let this_idx = child_idx
@@ -557,42 +596,59 @@ fn emit_list_item(
         let tag = @util.ascii_lower(@xml.local_name(child.tag))
         if is_list_tag(child.tag) {
           flush_list_segment(
-            buf, cp, seg, out, ctx, line_height, depth, item, ordered,
+            raw_chars, raw_extras, cp, seg, out, ctx, line_height, depth, item, ordered,
           )
-          buf = ""
+          raw_chars.clear()
+          raw_extras.clear()
           let nested_cp = @xml.child_path(cp, child.tag, this_idx)
           seg = seg + 1
           collect_list(child, nested_cp, out, ctx, line_height, depth + 1)
         } else if tag == "br" {
           // `text_of(<br>)` 看不到父节点里的 br 标记，这里单独补上（R4）。
-          buf = buf + BR_MARK.to_string()
+          push_visible_char(raw_chars, Some(raw_extras), BR_MARK, 0.0)
         } else if tag == "img" {
-          buf = buf + alt_text(child)
+          append_visible_text(raw_chars, Some(raw_extras), alt_text(child))
         } else if is_block_tag(child.tag) {
           // R9：li 内两个 p 不能压成 FirstSecond。块级子节点各自成为
           // 一个续段，保留边界与顺序；第一段仍持有列表编号。
           flush_list_segment(
-            buf, cp, seg, out, ctx, line_height, depth, item, ordered,
+            raw_chars, raw_extras, cp, seg, out, ctx, line_height, depth, item, ordered,
           )
           seg = seg + 1
-          buf = text_of(child)
+          raw_chars.clear()
+          raw_extras.clear()
+          collect_element_visible_chars(
+            child,
+            ruby_metrics,
+            raw_chars,
+            Some(raw_extras),
+          )
           flush_list_segment(
-            buf, cp, seg, out, ctx, line_height, depth, item, ordered,
+            raw_chars, raw_extras, cp, seg, out, ctx, line_height, depth, item, ordered,
           )
           seg = seg + 1
-          buf = ""
+          raw_chars.clear()
+          raw_extras.clear()
         } else {
-          buf = buf + text_of(child)
+          collect_element_visible_chars(
+            child,
+            ruby_metrics,
+            raw_chars,
+            Some(raw_extras),
+          )
         }
       }
     }
   }
-  flush_list_segment(buf, cp, seg, out, ctx, line_height, depth, item, ordered)
+  flush_list_segment(
+    raw_chars, raw_extras, cp, seg, out, ctx, line_height, depth, item, ordered,
+  )
 }
 
 ///|
 fn flush_list_segment(
-  raw : String,
+  raw_chars : Array[Char],
+  raw_extras : Array[Double],
   cp : String,
   seg : Int32,
   out : Array[MeasuredBlock],
@@ -602,14 +658,19 @@ fn flush_list_segment(
   item : Int32,
   ordered : Bool,
 ) -> Unit {
-  let text = normalize_ws(raw, false)
+  let (chars, extras) = normalize_ws_chars(raw_chars, Some(raw_extras), false)
+  let text = @util.from_chars(chars)
   if @util.trim(text).length() == 0 {
     return
   }
   let path = if seg == 0 { cp } else { cp + "/#cont" + seg.to_string() }
   // 续文块不重复列表标记，否则一个 li 会被画成多个编号。
   let show_marker = seg == 0
-  let lines = lines_in(ctx, text)
+  let lines = if has_positive_extra(extras) {
+    lines_in_with_extras(ctx, text, extras)
+  } else {
+    lines_in(ctx, text)
+  }
   let block = @paginate.with_text(
     @paginate.list_block(
       path,
@@ -833,16 +894,51 @@ fn ruby_extra_advance(
   metrics : GlyphMetrics,
   ruby_scale : Double,
 ) -> Double {
+  if is_hidden_element(el) || is_ruby_annotation(el) {
+    return 0.0
+  }
   let mut extra = 0.0
-  for d in @xml.descendants(el) {
-    if @util.ascii_lower(@xml.local_name(d.tag)) == "ruby" {
-      extra = extra + ruby_self_extra(d, metrics, ruby_scale)
+  if @util.ascii_lower(@xml.local_name(el.tag)) == "ruby" {
+    extra = extra + ruby_self_extra(el, metrics, ruby_scale)
+  }
+  for c in el.children {
+    match c {
+      @xml.EElement(child) =>
+        extra = extra + ruby_extra_advance(child, metrics, ruby_scale)
+      @xml.EText(_) => ()
+      @xml.EPi(_, _) => ()
     }
   }
   extra
 }
 
 ///|
+
+///|
+/// 收集一个元素自身的可见文本与 ruby 额外宽度；与 `collect_visible_chars`
+/// 的区别是：当 `el` 本身是 `<ruby>` 时也补上它自己的注音加宽（直接调用
+/// `collect_visible_chars(el)` 只遍历子节点，会漏掉外层 ruby）。
+fn collect_element_visible_chars(
+  el : @xml.Element,
+  ruby_metrics : (GlyphMetrics, Double)?,
+  chars : Array[Char],
+  extras : Array[Double]?,
+) -> Unit {
+  let start_len = chars.length()
+  collect_visible_chars(el, ruby_metrics, chars, extras)
+  match (ruby_metrics, extras) {
+    (Some((metrics, scale)), Some(ex)) =>
+      if @util.ascii_lower(@xml.local_name(el.tag)) == "ruby" &&
+        chars.length() > start_len {
+        let extra = ruby_self_extra(el, metrics, scale)
+        if extra > 0.0 {
+          let last = ex.length() - 1
+          ex[last] = ex[last] + extra
+        }
+      }
+    _ => ()
+  }
+}
 
 ///|
 fn push_visible_char(
@@ -998,33 +1094,7 @@ fn lines_for_el(el : @xml.Element, ctx : LineCtx, text : String) -> Int32 {
   if chars.length() == 0 {
     return 1
   }
-  let cap = if ctx.opts.writing_mode == "vertical-rl" {
-    if ctx.opts.viewport_height > 0.0 {
-      ctx.opts.viewport_height
-    } else {
-      ctx.req_width
-    }
-  } else {
-    ctx.req_width
-  }
-  @cjk.break_lines_with_extras(
-    @util.from_chars(chars),
-    cap,
-    advance_fn_of(ctx.metrics),
-    extras,
-    squeeze=ctx.opts.punctuation_squeeze,
-  ).length()
-}
-
-///|
-fn text_block_of(
-  path : String,
-  text : String,
-  ctx : LineCtx,
-  line_height : Double,
-) -> @paginate.Block {
-  let lines = lines_in(ctx, text)
-  @paginate.text_block(path, lines, line_height)
+  lines_in_with_extras(ctx, @util.from_chars(chars), extras)
 }
 
 ///|
@@ -1683,4 +1753,134 @@ fn partition_child_segments(el : @xml.Element) -> Array[ChildSegment] {
     out.push(ChildSegment::TextRun(run_start, n, run_elem_idx, pending))
   }
   out
+}
+
+///|
+fn has_positive_extra(extras : Array[Double]) -> Bool {
+  for e in extras {
+    if e > 0.000001 {
+      return true
+    }
+  }
+  false
+}
+
+///|
+/// 带逐字符额外宽度的折行路径（与 `lines_for_el` 的 ruby 分支共用）。
+fn lines_in_with_extras(
+  ctx : LineCtx,
+  text : String,
+  extras : Array[Double],
+) -> Int32 {
+  if text.length() == 0 {
+    return 1
+  }
+  let cap = if ctx.opts.writing_mode == "vertical-rl" {
+    if ctx.opts.viewport_height > 0.0 {
+      ctx.opts.viewport_height
+    } else {
+      ctx.req_width
+    }
+  } else {
+    ctx.req_width
+  }
+  @cjk.break_lines_with_extras(
+    text,
+    cap,
+    advance_fn_of(ctx.metrics),
+    extras,
+    squeeze=ctx.opts.punctuation_squeeze,
+  ).length()
+}
+
+///|
+/// 按 `@util.trim` 的 XML 空白规则裁掉首尾字符，同时保持 extras 对齐。
+fn trim_chars_with_extras(
+  chars : Array[Char],
+  extras : Array[Double],
+) -> (Array[Char], Array[Double]) {
+  let n = chars.length()
+  let mut a = 0
+  while a < n && @util.is_xml_space(chars[a]) {
+    a = a + 1
+  }
+  let mut b = n
+  while b > a && @util.is_xml_space(chars[b - 1]) {
+    b = b - 1
+  }
+  let out_chars : Array[Char] = []
+  let out_extras : Array[Double] = []
+  let mut i = a
+  while i < b {
+    out_chars.push(chars[i])
+    out_extras.push(if i < extras.length() { extras[i] } else { 0.0 })
+    i = i + 1
+  }
+  (out_chars, out_extras)
+}
+
+///|
+fn el_has_ruby_tag(el : @xml.Element) -> Bool {
+  if is_hidden_element(el) || is_ruby_annotation(el) {
+    return false
+  }
+  if @util.ascii_lower(@xml.local_name(el.tag)) == "ruby" {
+    return true
+  }
+  for c in el.children {
+    match c {
+      @xml.EElement(child) => if el_has_ruby_tag(child) { return true }
+      @xml.EText(_) => ()
+      @xml.EPi(_, _) => ()
+    }
+  }
+  false
+}
+
+///|
+fn slice_has_ruby_tag(
+  children : Array[@xml.Node],
+  start : Int32,
+  end : Int32,
+) -> Bool {
+  let mut k = start
+  while k < end {
+    match children[k] {
+      @xml.EElement(child) => if el_has_ruby_tag(child) { return true }
+      @xml.EText(_) => ()
+      @xml.EPi(_, _) => ()
+    }
+    k = k + 1
+  }
+  false
+}
+
+///|
+/// 为 `#text[N]` 段收集与块文本逐字符对齐的 ruby 额外宽度。
+fn collect_run_visible_chars(
+  children : Array[@xml.Node],
+  start : Int32,
+  end : Int32,
+  metrics : GlyphMetrics,
+  ruby_scale : Double,
+  chars : Array[Char],
+  extras : Array[Double],
+) -> Unit {
+  let mut k = start
+  while k < end {
+    match children[k] {
+      @xml.EPi(_, _) => ()
+      @xml.EText(t) => append_visible_text(chars, Some(extras), t)
+      @xml.EElement(child) =>
+        if !is_hidden_element(child) && !is_ruby_annotation(child) {
+          collect_element_visible_chars(
+            child,
+            Some((metrics, ruby_scale)),
+            chars,
+            Some(extras),
+          )
+        }
+    }
+    k = k + 1
+  }
 }

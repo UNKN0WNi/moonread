@@ -68,3 +68,60 @@ test "P3 CSS：属性选择器保留 flag 且不 trim 引号值" {
   let got = rewrite_css_ids(css, pairs)
   assert_true(got == want, msg="got: " + got)
 }
+
+///|
+/// P3：ruby 路径主体映射与块注音检测（元素、#text、隐藏 ruby、无 ruby）。
+test "P2 Crater：ruby_path_subject 与 block_has_ruby_extra" {
+  let doc = match
+    @xml.parse_document(
+      "<html><body><div>前文<ruby>漢字<rt>かんじょかんじょ</rt></ruby><p>段落</p></div></body></html>",
+    ) {
+    Ok(d) => d
+    Err(_) => panic()
+  }
+  let elements : Array[(String, @xml.Element)] = []
+  @xml.walk_paths(doc, "", elements)
+  let path_map : Map[String, @xml.Element] = Map([])
+  for kv in elements {
+    path_map.set(kv.0, kv.1)
+  }
+  let div_path = @xml.path_of_first(doc, "div")
+  let p_path = @xml.path_of_first(doc, "p")
+  let text_path = div_path + "/#text[0]"
+  let metrics = default_glyph_metrics(16.0, 0.5)
+  assert_true(
+    ruby_path_subject(text_path) == div_path,
+    msg="text 路径归父元素：" + ruby_path_subject(text_path),
+  )
+  assert_true(ruby_path_subject(div_path) == div_path, msg="元素路径保持")
+  assert_true(
+    block_has_ruby_extra(text_path, path_map, metrics, 0.5),
+    msg="#text 路径应检测到 ruby 加宽",
+  )
+  assert_true(
+    block_has_ruby_extra(div_path, path_map, metrics, 0.5),
+    msg="元素路径应检测到 ruby 加宽",
+  )
+  assert_true(
+    !block_has_ruby_extra(p_path, path_map, metrics, 0.5),
+    msg="无 ruby 的块应为 false",
+  )
+  let hidden_doc = match
+    @xml.parse_document(
+      "<html><body><p>前<span style=\"display:none\"><ruby>漢字<rt>かんじょかんじょ</rt></ruby></span>後</p></body></html>",
+    ) {
+    Ok(d) => d
+    Err(_) => panic()
+  }
+  let hidden_elems : Array[(String, @xml.Element)] = []
+  @xml.walk_paths(hidden_doc, "", hidden_elems)
+  let hidden_map : Map[String, @xml.Element] = Map([])
+  for kv in hidden_elems {
+    hidden_map.set(kv.0, kv.1)
+  }
+  let hidden_p = @xml.path_of_first(hidden_doc, "p")
+  assert_true(
+    !block_has_ruby_extra(hidden_p, hidden_map, metrics, 0.5),
+    msg="隐藏子树内的 ruby 不应计入加宽",
+  )
+}
