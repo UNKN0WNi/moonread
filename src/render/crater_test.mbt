@@ -1145,3 +1145,225 @@ test "P1 Null/Crater：#text 与列表段接入注音加宽" {
       cont_p.to_string(),
   )
 }
+
+///|
+/// P2：ruby 占位从嵌套内联元素（span/em）冒泡到最外层内联元素之后；
+/// 文本段里的 `<br/>` 保留硬换行；空 base 的 ruby 不产生单侧占位；
+/// li 主段 marker 不再覆盖块级子，`/#cont` 续段明确沿用 Null。
+test "P2 Null/Crater：嵌套内联 ruby、文本段 br 与空 base" {
+  let ruby_note = "かんじょかんじょかんじょかんじょ"
+  let opts = @render.RenderOptions::{
+    ..@render.default_render_options(),
+    css: ["p { margin: 0; }"],
+  }
+  let lines_by_needle = fn(
+    html : String,
+    width : Double,
+    backend : @render.Backend,
+    needle : String,
+  ) -> Int32 {
+    let doc = match @xml.parse_document(html) {
+      Ok(d) => d
+      Err(_) => panic()
+    }
+    let req = @render.RenderRequest::{
+      doc,
+      viewport_width: width,
+      line_height: 24.0,
+      font_size_px: 16.0,
+      avg_char_width_ratio: 0.5,
+    }
+    let blocks = match @render.measure_with_options(backend, req, opts) {
+      Ok(b) => b
+      Err(_) => panic()
+    }
+    for m in blocks {
+      if @util.contains(m.path, needle) {
+        return m.block.lines
+      }
+    }
+    -1
+  }
+  let p_span = "<html><body><p>前文<span><ruby>漢字漢字<rt>" +
+    ruby_note +
+    "</rt></ruby></span>後文</p></body></html>"
+  let p_em = "<html><body><p>前文<em><ruby>漢字漢字<rt>" +
+    ruby_note +
+    "</rt></ruby></em>後文</p></body></html>"
+  let p_deep = "<html><body><p>前文<span><em><ruby>漢字漢字<rt>" +
+    ruby_note +
+    "</rt></ruby></em></span>後文</p></body></html>"
+  let div_span = "<html><body><div>前文<span><ruby>漢字漢字<rt>" +
+    ruby_note +
+    "</rt></ruby></span>後文<p>段落</p></div></body></html>"
+  for html in [p_span, p_em, p_deep] {
+    for width in [130.0, 200.0, 300.0] {
+      let null_l = lines_by_needle(html, width, @render.Null, "p[")
+      let crater_l = lines_by_needle(html, width, @render.Crater, "p[")
+      assert_true(
+        crater_l == null_l,
+        msg="嵌套内联 ruby 不应多算行：w=" +
+          width.to_string() +
+          " null=" +
+          null_l.to_string() +
+          " crater=" +
+          crater_l.to_string(),
+      )
+      if width >= 200.0 {
+        assert_true(
+          null_l == 1,
+          msg="宽视口注音仍应 1 行：w=" +
+            width.to_string() +
+            " null=" +
+            null_l.to_string(),
+        )
+      }
+    }
+  }
+  for width in [130.0, 200.0, 300.0] {
+    let null_l = lines_by_needle(div_span, width, @render.Null, "#text")
+    let crater_l = lines_by_needle(div_span, width, @render.Crater, "#text")
+    assert_true(
+      crater_l == null_l,
+      msg="#text 段嵌套内联 ruby 不应多算行：w=" +
+        width.to_string() +
+        " null=" +
+        null_l.to_string() +
+        " crater=" +
+        crater_l.to_string(),
+    )
+  }
+  let div_br = "<html><body><div>前文<br/>後文<p>段落</p></div></body></html>"
+  let p_br = "<html><body><p>前文<br/>後文</p></body></html>"
+  for width in [130.0, 200.0, 300.0] {
+    let null_div = lines_by_needle(div_br, width, @render.Null, "#text")
+    let crater_div = lines_by_needle(div_br, width, @render.Crater, "#text")
+    assert_true(
+      null_div == 2 && crater_div == 2,
+      msg="文本段 br 应保留两行：w=" +
+        width.to_string() +
+        " null=" +
+        null_div.to_string() +
+        " crater=" +
+        crater_div.to_string(),
+    )
+    let null_p = lines_by_needle(p_br, width, @render.Null, "p[")
+    assert_true(
+      null_p == 2,
+      msg="元素块 br 基线两行：w=" +
+        width.to_string() +
+        " null=" +
+        null_p.to_string(),
+    )
+  }
+  let div_br_ruby = "<html><body><div>前文<ruby>漢字漢字<rt>" +
+    ruby_note +
+    "</rt></ruby><br/>後文<p>段落</p></div></body></html>"
+  let null_br_ruby = lines_by_needle(div_br_ruby, 130.0, @render.Null, "#text")
+  let crater_br_ruby = lines_by_needle(
+    div_br_ruby,
+    130.0,
+    @render.Crater,
+    "#text",
+  )
+  assert_true(
+    crater_br_ruby == null_br_ruby && null_br_ruby >= 2,
+    msg="文本段 br+ruby 对齐且至少两行：null=" +
+      null_br_ruby.to_string() +
+      " crater=" +
+      crater_br_ruby.to_string(),
+  )
+  let div_empty_base = "<html><body><div>前文<ruby><rt>" +
+    ruby_note +
+    "</rt></ruby>後文<p>段落</p></div></body></html>"
+  for width in [130.0, 200.0] {
+    let null_l = lines_by_needle(div_empty_base, width, @render.Null, "#text")
+    let crater_l = lines_by_needle(
+      div_empty_base,
+      width,
+      @render.Crater,
+      "#text",
+    )
+    assert_true(
+      null_l == 1 && crater_l == 1,
+      msg="空 base ruby 不产生单侧占位：w=" +
+        width.to_string() +
+        " null=" +
+        null_l.to_string() +
+        " crater=" +
+        crater_l.to_string(),
+    )
+  }
+  let li_empty_base = "<html><body><ul><li>前文<ruby><rt>" +
+    ruby_note +
+    "</rt></ruby>後文</li></ul></body></html>"
+  for width in [130.0, 160.0, 200.0] {
+    let null_l = lines_by_needle(li_empty_base, width, @render.Null, "li[")
+    let crater_l = lines_by_needle(li_empty_base, width, @render.Crater, "li[")
+    assert_true(
+      null_l == 1 && crater_l == 1,
+      msg="li 空 base ruby 不应多算：w=" +
+        width.to_string() +
+        " null=" +
+        null_l.to_string() +
+        " crater=" +
+        crater_l.to_string(),
+    )
+  }
+  let li_ruby_cont = "<html><body><ul><li>前文<ruby>漢字漢字<rt>" +
+    ruby_note +
+    "</rt></ruby>後文<p>块级子</p></li></ul></body></html>"
+  let li_plain_cont = "<html><body><ul><li>前文漢字漢字後文<p>块级子</p></li></ul></body></html>"
+  for width in [80.0, 130.0, 160.0, 200.0] {
+    let null_main = lines_by_needle(li_ruby_cont, width, @render.Null, "li[")
+    let crater_main = lines_by_needle(
+      li_ruby_cont,
+      width,
+      @render.Crater,
+      "li[",
+    )
+    assert_true(
+      crater_main <= null_main + 1,
+      msg="li 主段不应覆盖块级子：w=" +
+        width.to_string() +
+        " null=" +
+        null_main.to_string() +
+        " crater=" +
+        crater_main.to_string(),
+    )
+    let null_cont = lines_by_needle(li_ruby_cont, width, @render.Null, "#cont")
+    let crater_cont = lines_by_needle(
+      li_ruby_cont,
+      width,
+      @render.Crater,
+      "#cont",
+    )
+    assert_true(
+      null_cont > 0 && crater_cont == null_cont,
+      msg="#cont 续段沿用 Null：w=" +
+        width.to_string() +
+        " null=" +
+        null_cont.to_string() +
+        " crater=" +
+        crater_cont.to_string(),
+    )
+  }
+  for width in [130.0, 160.0, 200.0] {
+    let null_main = lines_by_needle(li_plain_cont, width, @render.Null, "li[")
+    let crater_main = lines_by_needle(
+      li_plain_cont,
+      width,
+      @render.Crater,
+      "li[",
+    )
+    assert_true(
+      crater_main <= null_main + 1,
+      msg="无注音 li 主段也不应覆盖块级子：w=" +
+        width.to_string() +
+        " null=" +
+        null_main.to_string() +
+        " crater=" +
+        crater_main.to_string(),
+    )
+  }
+}

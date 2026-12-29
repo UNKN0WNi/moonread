@@ -218,9 +218,45 @@ fn write_layout_attrs(
 }
 
 ///|
+fn emit_ruby_pad(out : StringBuilder, extra : Double) -> Unit {
+  if extra > 0.000001 {
+    out.write_string(
+      "<span class=\"mr-ruby-pad\" style=\"display:inline-block;height:0;width:",
+    )
+    out.write_string(extra.to_string())
+    out.write_string("px\"></span>")
+  }
+}
+
+///|
+fn emit_ruby_pads(out : StringBuilder, pads : Array[Double]) -> Unit {
+  for p in pads {
+    emit_ruby_pad(out, p)
+  }
+}
+
+///|
+/// 块边界（内联元素里的 ruby 占位需冒泡到最外层内联元素之后再输出）。
+fn is_pad_block_tag(tag : String) -> Bool {
+  is_block_tag(tag) ||
+  tag == "body" ||
+  tag == "html" ||
+  tag == "td" ||
+  tag == "th" ||
+  tag == "tr" ||
+  tag == "tbody" ||
+  tag == "thead" ||
+  tag == "tfoot"
+}
+
+///|
 /// 输出一个文本段 `[start, end)` 内的子节点，返回更新后的元素子节点序号。
 /// 文本段按 `collect_leaf_blocks` 的同一谓词切分：空白的直接文本节点与不带
 /// `id` 的行内元素都属于同一段，不在此切断 marker。
+///
+/// `pad_sink` 为 `Some` 时，内联后代里的 ruby 占位宽度收集到该数组，
+/// 由外层最内/最外内联边界统一输出；为 `None` 且 `emit_after_each` 时，
+/// 每个直接行内子元素各自冒泡并在其后作为兄弟占位输出。
 fn write_crater_run(
   children : Array[@xml.Node],
   start : Int32,
@@ -229,6 +265,8 @@ fn write_crater_run(
   dom : CraterDom,
   out : StringBuilder,
   child_idx : Int32,
+  pad_sink : Array[Double]?,
+  emit_after_each : Bool,
 ) -> Unit {
   let mut idx = child_idx
   let mut k = start
@@ -240,7 +278,17 @@ fn write_crater_run(
         let cp = @xml.child_path(path, child.tag, idx)
         idx = idx + 1
         if !is_hidden_element(child) {
-          serialize_crater_dom(child, cp, dom, out)
+          match pad_sink {
+            Some(sink) => serialize_crater_dom(child, cp, dom, out, Some(sink))
+            None =>
+              if emit_after_each {
+                let pads : Array[Double] = []
+                serialize_crater_dom(child, cp, dom, out, Some(pads))
+                emit_ruby_pads(out, pads)
+              } else {
+                serialize_crater_dom(child, cp, dom, out, None)
+              }
+          }
         }
       }
     }
@@ -272,6 +320,7 @@ fn write_crater_children(
   path : String,
   dom : CraterDom,
   out : StringBuilder,
+  pad_sink : Array[Double]?,
 ) -> Unit {
   let children = el.children
   let queue = dom.text_queues.get(path)
@@ -293,16 +342,83 @@ fn write_crater_children(
             out.write_string("<span id=\"")
             out.write_string(m)
             out.write_string("\" class=\"mr-text\">")
-            write_crater_run(children, start, end, path, dom, out, elem_idx)
-            out.write_string("</span>")
+            match pad_sink {
+              Some(sink) => {
+                write_crater_run(
+                  children,
+                  start,
+                  end,
+                  path,
+                  dom,
+                  out,
+                  elem_idx,
+                  Some(sink),
+                  false,
+                )
+                out.write_string("</span>")
+              }
+              None => {
+                let pads : Array[Double] = []
+                write_crater_run(
+                  children,
+                  start,
+                  end,
+                  path,
+                  dom,
+                  out,
+                  elem_idx,
+                  Some(pads),
+                  false,
+                )
+                out.write_string("</span>")
+                emit_ruby_pads(out, pads)
+              }
+            }
           }
           None =>
-            write_crater_run(children, start, end, path, dom, out, elem_idx)
+            match pad_sink {
+              Some(sink) =>
+                write_crater_run(
+                  children,
+                  start,
+                  end,
+                  path,
+                  dom,
+                  out,
+                  elem_idx,
+                  Some(sink),
+                  false,
+                )
+              None =>
+                write_crater_run(
+                  children,
+                  start,
+                  end,
+                  path,
+                  dom,
+                  out,
+                  elem_idx,
+                  None,
+                  true,
+                )
+            }
         }
       }
       ChildSegment::BlockChild(_pos, child, child_elem_idx) => {
         let cp = @xml.child_path(path, child.tag, child_elem_idx)
-        serialize_crater_dom(child, cp, dom, out)
+        let tag = @util.ascii_lower(@xml.local_name(child.tag))
+        if is_pad_block_tag(tag) {
+          serialize_crater_dom(child, cp, dom, out, None)
+        } else {
+          match pad_sink {
+            Some(sink) => serialize_crater_dom(child, cp, dom, out, Some(sink))
+            None => {
+              let pads : Array[Double] = []
+              serialize_crater_dom(child, cp, dom, out, Some(pads))
+              emit_ruby_pads(out, pads)
+            }
+          }
+        }
       }
     }
   }
@@ -315,6 +431,7 @@ fn serialize_crater_dom(
   path : String,
   dom : CraterDom,
   out : StringBuilder,
+  pad_sink : Array[Double]?,
 ) -> Unit {
   if is_hidden_element(el) {
     return
@@ -326,9 +443,9 @@ fn serialize_crater_dom(
   }
   // Crater 对 `<ruby>` 有专用布局；序列化降级为普通内联 `<span>`，
   // `rt/rp` 在 layout_drop_tag 中直接丢弃（避免 crater 行内盒内
-  // display:none 子元素导致段落行高塌缩），注音超出 base 的宽度在
-  // `</span>` 之后追加 inline-block 宽度占位作为兄弟节点（放在 span 内部
-  // 会破坏 crater 行内布局）。
+  // display:none 子元素导致段落行高塌缩）。注音超出 base 的宽度不在
+  // ruby span 内部输出，而是冒泡到最外层内联元素之后作为兄弟占位
+  // （嵌在 span/em 内部会打乱 crater 行内布局并系统性多算行数）。
   let out_tag = if tag == "ruby" { "span" } else { tag_out }
   out.write_string("<")
   out.write_string(out_tag)
@@ -337,18 +454,17 @@ fn serialize_crater_dom(
   if crater_void_tag(tag) {
     return
   }
-  write_crater_children(el, path, dom, out)
+  write_crater_children(el, path, dom, out, pad_sink)
   out.write_string("</")
   out.write_string(out_tag)
   out.write_string(">")
   if tag == "ruby" {
     let extra = ruby_self_extra(el, dom.metrics, dom.ruby_scale)
     if extra > 0.000001 {
-      out.write_string(
-        "<span class=\"mr-ruby-pad\" style=\"display:inline-block;height:0;width:",
-      )
-      out.write_string(extra.to_string())
-      out.write_string("px\"></span>")
+      match pad_sink {
+        Some(sink) => sink.push(extra)
+        None => emit_ruby_pad(out, extra)
+      }
     }
   }
 }
@@ -706,7 +822,8 @@ fn lines_from_total_height(total : Double, line_height : Double) -> Int32 {
 }
 
 ///|
-/// 取块路径对应的 DOM 主体元素：`#text[N]` 归父元素，`/#contN` 去掉续段后缀。
+/// 取块路径对应的 DOM 主体元素：`#text[N]` 归父元素，其余（含 `/#contN`）
+/// 原样返回；`/#cont` 无元素 marker，查询不到时由调用方回退 Null。
 fn ruby_path_subject(path : String) -> String {
   if @util.contains(path, "#text") {
     let slash = last_slash(path)
@@ -785,16 +902,32 @@ pub fn crater_measure(
     } else {
       let m = prefix + counter.to_string()
       counter = counter + 1
-      elem_markers.set(path, m)
-      marker_by_block.set(bi, m)
-      match path_map.get(path) {
+      // li 含块级子节点时，`<li>` 的 box 会包含块级子内容；主段 marker
+      // 改挂到 li 首个文本段的 marker span（同 `#text` 队列），只度量
+      // li 自身的行内内容，避免把块级子高度算进主块。
+      let wrap_li_main = match path_map.get(path) {
         Some(el) =>
-          match @xml.attr_ci(el, "id") {
-            Some(orig) => if orig.length() > 0 { orig_ids.push((orig, m)) }
-            None => ()
-          }
-        None => ()
+          @util.ascii_lower(@xml.local_name(el.tag)) == "li" &&
+          contains_block_child(el)
+        None => false
       }
+      if wrap_li_main {
+        match text_queues.get(path) {
+          Some(q) => q.push(m)
+          None => text_queues.set(path, [m])
+        }
+      } else {
+        elem_markers.set(path, m)
+        match path_map.get(path) {
+          Some(el) =>
+            match @xml.attr_ci(el, "id") {
+              Some(orig) => if orig.length() > 0 { orig_ids.push((orig, m)) }
+              None => ()
+            }
+          None => ()
+        }
+      }
+      marker_by_block.set(bi, m)
     }
     bi = bi + 1
   }
@@ -817,9 +950,9 @@ pub fn crater_measure(
   match @xml.find_descendant(req.doc, "body") {
     Some(body) => {
       let body_path = @xml.path_of_first(req.doc, "body")
-      serialize_crater_dom(body, body_path, dom, parts)
+      serialize_crater_dom(body, body_path, dom, parts, None)
     }
-    None => serialize_crater_dom(req.doc, "", dom, parts)
+    None => serialize_crater_dom(req.doc, "", dom, parts, None)
   }
   parts.write_string("</html>")
   // 3) 基础排版参数 + 书内 CSS（标记改写的 #id 同步转换）

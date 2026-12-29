@@ -51,7 +51,7 @@
 - [x] 整章 DOM 一次布局：保留祖先/真实标题/内联标记；合成 marker `__mr_N`（marker 即真实 id，原 id 的 `#id` 选择器同步改写为 `#marker`，特异性不变）；从计算样式取实际 line-height，margin 计入块高的契约已写入 RENDER-BACKEND.md。
 - [x] 行盒级回归样本：`src/render/crater_test.mbt`（祖先选择器、真实行高、真实标题、margin、marker 冲突、`#text` 段、CSS id 重写）、`src/render/render_test.mbt`。
 - [~] 已知边界：正文内联 `<style>` 已收集经 `process_css` 作为外部 CSS（`ChapterPages.chapter_css`，导出器再过 `sanitize_css`）；无像素级截图回归。
-- [x] Crater 语料级对账：`tools/corpus_check.py` 在同一批语料上额外跑 `tools/probe --crater`（独立 900s 超时），核对章节文本与 Null 一致、无渲染失败/零页、Crater/Null 逐章行数比落在 `[0.5, 2.5]`，并核对 manifest 的 `verify.chapter_lines`（Null）与 `crater.chapter_lines`（Crater）双端期望；夹具 `semantic-ruby-mixed` 覆盖 ruby 混排、长注音加宽（extra>0）、多 ruby 交替与内联隐藏内容。Crater 对含注音加宽的块以 Null `break_lines_with_extras` 行数作为下限，弥补兄弟占位位置相关性的限制；`#text` 段与列表项段（含 `/#cont` 续段）的 Null 行数同样计入注音加宽，但下限只保证 Crater ≥ Null，叶子元素块之外不保证对齐（li 段还存在列表缩进/marker 与 margin 折入的未建模差异）。
+- [x] Crater 语料级对账：`tools/corpus_check.py` 在同一批语料上额外跑 `tools/probe --crater`（独立 900s 超时），核对章节文本与 Null 一致、无渲染失败/零页、Crater/Null 逐章行数比落在 `[0.5, 2.5]`，并核对 manifest 的 `verify.chapter_lines`（Null）与 `crater.chapter_lines`（Crater）双端期望；夹具 `semantic-ruby-mixed` 覆盖 ruby 混排、长注音加宽（extra>0）、多 ruby 交替与内联隐藏内容。Crater 对含注音加宽的块以 Null `break_lines_with_extras` 行数作为下限，弥补兄弟占位位置相关性的限制；ruby 占位会从嵌套 `span/em` 冒泡到最外层内联元素之后，空 base ruby 不产生单侧占位，文本段中的 `<br/>` 在两侧都保留硬换行；`#text` 段与列表项段（含 `/#cont` 续段）的 Null 行数同样计入注音加宽。li 主段 marker 在含块级子时改挂到首个文本段的 marker span（不再覆盖块级子），`/#cont` 续段则明确不分配 marker、Crater 沿用 Null；下限只保证 Crater ≥ Null，li 段仍存在列表缩进/marker 宽度与 margin 折入的未建模差异。
 
 ### P1-2 字形度量抽象
 
@@ -68,8 +68,8 @@
 ### P2-1 CJK 排版
 
 - [x] `src/cjk`：禁则处理（行首/行尾禁则 + 拉丁单词不可断）、标点挤压（显式开关、连续标点 1.5em）、ruby 文本抽取与宽度、竖排 `vertical-rl`；横排默认启用禁则（`typography.cjk_kinsoku=true`），挤压默认关闭（`typography.punctuation_squeeze=false`）。
-- [x] ruby 已接入 render 度量（块文本排除 `rt`，注音加宽影响行盒）。
-- [x] 回归样本：`src/cjk/cjk_test.mbt`、`src/render/render_test.mbt`、`src/render/ruby_test.mbt`、`src/render/crater_test.mbt`（含 `#text`/li/`#cont` 注音加宽与 Crater 下限）。
+- [x] ruby 已接入 render 度量（块文本排除 `rt`，注音加宽影响行盒）；含 ruby 加宽的段统一走 `break_lines_with_extras`（不走纯拉丁 legacy 近似），空 base ruby 不产生额外宽度。
+- [x] 回归样本：`src/cjk/cjk_test.mbt`、`src/render/render_test.mbt`、`src/render/ruby_test.mbt`、`src/render/crater_test.mbt`（含 `#text`/li/`#cont` 注音加宽与 Crater 下限、嵌套内联 ruby 占位、文本段 br、空 base ruby）。
 - [~] 已知边界：竖排目前改度量层折行模型，页面级竖排排版由宿主/后端完成。
 
 ### P2-2 阅读语义扩展

@@ -506,8 +506,8 @@ fn flush_text(
   ctx : LineCtx,
   line_height : Double,
 ) -> Unit {
-  let trimmed = @util.trim(raw)
-  if trimmed.length() > 0 {
+  let text = normalize_ws(raw, false)
+  if text.length() > 0 {
     let path = @xml.child_path(parent_path, "#text", text_idx)
     let lines = if slice_has_ruby_tag(children, start, end) {
       let raw_chars : Array[Char] = []
@@ -521,21 +521,25 @@ fn flush_text(
         raw_chars,
         raw_extras,
       )
-      let (chars, extras) = trim_chars_with_extras(raw_chars, raw_extras)
+      let (chars, extras) = normalize_ws_chars(
+        raw_chars,
+        Some(raw_extras),
+        false,
+      )
       let text2 = @util.from_chars(chars)
-      if text2 == trimmed && has_positive_extra(extras) {
-        lines_in_with_extras(ctx, trimmed, extras)
+      if text2 == text && has_positive_extra(extras) {
+        lines_in_with_extras(ctx, text, extras)
       } else {
-        lines_in(ctx, trimmed)
+        lines_in(ctx, text)
       }
     } else {
-      lines_in(ctx, trimmed)
+      lines_in(ctx, text)
     }
     out.push(MeasuredBlock::{
       path,
       block: @paginate.with_text(
         @paginate.text_block(path, lines, line_height),
-        trimmed,
+        text,
       ),
     })
   }
@@ -871,7 +875,7 @@ fn ruby_self_extra(
   ruby_scale : Double,
 ) -> Double {
   let (base, ann) = ruby_parts(el)
-  if ann.length() == 0 {
+  if base.length() == 0 || ann.length() == 0 {
     return 0.0
   }
   let rw = ruby_advance(el, metrics, ruby_scale)
@@ -1733,6 +1737,10 @@ fn partition_child_segments(el : @xml.Element) -> Array[ChildSegment] {
         if is_hidden_element(child) || is_ruby_annotation(child) {
           // 不可见元素 / ruby 注音不产生文本、不切断 pending。
           i = i + 1
+        } else if @util.ascii_lower(@xml.local_name(child.tag)) == "br" {
+          // 直接子节点 `<br/>`：text_of(br) 为空，显式补硬换行占位（R4）。
+          pending = pending + BR_MARK.to_string()
+          i = i + 1
         } else if text_run_boundary(child) {
           if run_start < i {
             out.push(ChildSegment::TextRun(run_start, i, run_elem_idx, pending))
@@ -1794,32 +1802,6 @@ fn lines_in_with_extras(
 }
 
 ///|
-/// 按 `@util.trim` 的 XML 空白规则裁掉首尾字符，同时保持 extras 对齐。
-fn trim_chars_with_extras(
-  chars : Array[Char],
-  extras : Array[Double],
-) -> (Array[Char], Array[Double]) {
-  let n = chars.length()
-  let mut a = 0
-  while a < n && @util.is_xml_space(chars[a]) {
-    a = a + 1
-  }
-  let mut b = n
-  while b > a && @util.is_xml_space(chars[b - 1]) {
-    b = b - 1
-  }
-  let out_chars : Array[Char] = []
-  let out_extras : Array[Double] = []
-  let mut i = a
-  while i < b {
-    out_chars.push(chars[i])
-    out_extras.push(if i < extras.length() { extras[i] } else { 0.0 })
-    i = i + 1
-  }
-  (out_chars, out_extras)
-}
-
-///|
 fn el_has_ruby_tag(el : @xml.Element) -> Bool {
   if is_hidden_element(el) || is_ruby_annotation(el) {
     return false
@@ -1856,7 +1838,8 @@ fn slice_has_ruby_tag(
 }
 
 ///|
-/// 为 `#text[N]` 段收集与块文本逐字符对齐的 ruby 额外宽度。
+/// 为 `#text[N]` 段收集与块文本对齐的可见字符与 ruby 额外宽度；
+/// 直接子节点 `<br/>` 与 `collect_visible_chars` 一致地贡献 `BR_MARK`。
 fn collect_run_visible_chars(
   children : Array[@xml.Node],
   start : Int32,
@@ -1871,8 +1854,13 @@ fn collect_run_visible_chars(
     match children[k] {
       @xml.EPi(_, _) => ()
       @xml.EText(t) => append_visible_text(chars, Some(extras), t)
-      @xml.EElement(child) =>
-        if !is_hidden_element(child) && !is_ruby_annotation(child) {
+      @xml.EElement(child) => {
+        let tag = @util.ascii_lower(@xml.local_name(child.tag))
+        if is_hidden_element(child) || is_ruby_annotation(child) {
+          ()
+        } else if tag == "br" {
+          push_visible_char(chars, Some(extras), BR_MARK, 0.0)
+        } else {
           collect_element_visible_chars(
             child,
             Some((metrics, ruby_scale)),
@@ -1880,6 +1868,7 @@ fn collect_run_visible_chars(
             Some(extras),
           )
         }
+      }
     }
     k = k + 1
   }

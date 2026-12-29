@@ -68,14 +68,17 @@ pub fn apply_break_marks(
 - **行高**：来自 crater 计算样式（`Style.line_height`），不是配置里的默认值反推；作者 CSS 改 `line-height` / `font-size` 会直接反映在 `Block.line_height` 与行数上。
 - **margin**：计入块高。文本可拆块把上下 margin 与内容高合并后按实际行高折算为整数行盒（`height = lines * line_height` 仍严格成立）；原子块高度为 `border-box + margin-top + margin-bottom`。相邻 margin 折叠未单独建模（保守上界）。
 - **marker**：统一用合成 `__mr_N`（前缀自动避开文档已有 id），不存在作者 id/后代 id 覆盖 marker 的冲突；被标记元素的原 `id` 选择器在 CSS 中改写为 `#__mr_N`（仍是 id 选择器，特异性不变），支持转义 id 与 `[id="…"]` 属性选择器，不再输出 `data-mr-id`。
-- **文本段**：`#text[N]` 块在 Null 与 Crater 侧共用 `partition_child_segments` 切分（遇列表、块级、含块子元素或带 `id` 的元素才切断），Crater 把整段包进 marker span，跨行高度由 crater 行盒布局给出。
-- **ruby**：Null 把注音超出 base 的宽度按字符位置注入折行（叶子元素块、`#text` 段与列表项段含 `/#cont` 续段均已接入）；Crater 序列化把 `<ruby>` 降级为内联 `<span>`、`rt/rp{display:none}`，并在 base 后插入 inline-block 宽度占位，两个后端都以「注音不进入正文行盒、只补宽度」为模型。
+- **文本段**：`#text[N]` 块在 Null 与 Crater 侧共用 `partition_child_segments` 切分（遇列表、块级、含块子元素或带 `id` 的元素才切断），直接子节点 `<br/>` 两侧都产出 `BR_MARK`/`<br>` 硬换行；Crater 把整段包进 marker span，跨行高度由 crater 行盒布局给出。
+- **ruby**：Null 把注音超出 base 的宽度按字符位置注入折行（叶子元素块、`#text` 段与列表项段含 `/#cont` 续段均已接入）；空 base 或空注音的 ruby 不产生额外宽度。Crater 序列化把 `<ruby>` 降级为内联 `<span>`、`rt/rp{display:none}`，宽度占位冒泡到包含它的最外层内联元素之后作为兄弟 inline-block（空 base 同样不占位），两个后端都以「注音不进入正文行盒、只补宽度」为模型。
 - **属性**：`xmlns*` 不输出成错误属性，`xml:lang`→`lang`、`epub:type`→`data-epub-type`，事件属性不进合成文档的敏感路径（`on*` 过滤在清洗阶段完成；块内联 style 仍保留用于排版）。
 
 接入约束：
 
 - `Crater` 分支只影响 `Crater` 后端；`Null` 对纯拉丁文本保持历史近似，含 CJK
   文本按默认禁则折行（`typography.cjk_kinsoku=true`），四端测试与一致性脚本保持一致。
+  含 ruby 加宽的段统一走 `break_lines_with_extras`，不再遵循纯拉丁 legacy
+  行数近似（默认 `legacy` 与 `kinsoku=true` 在现有回归宽度下行数一致，但契约上
+  含 ruby 的块/`#text`/li 段不属于 legacy 路径）。
 - 默认 `measure` 使用 `RenderOptions` 默认值；新增的 `measure_with_options`
   支持注入真实字形 advance（`GlyphMetrics`）、CJK 禁则/标点挤压、竖排与外部 CSS。
 - 分页几何仍由 `src/paginate` 负责，Crater 只提供块高度/行盒数；结构路径仍由
@@ -97,14 +100,17 @@ pub fn apply_break_marks(
   保留），需要外壳隔离的宿主/导出器应使用更严格的白名单（如 `sanitize_css`）。
 - Crater 中 `<ruby>` 按内联 `<span>` 布局、`rt/rp` 不进入合成文档，作者 CSS 里仅用
   `ruby` 标签选择器书写的规则不会命中（class/id 选择器仍保留）。超出 base 的宽度
-  在 ruby span 之后以兄弟 inline-block 占位（`height:0`，不抬高行盒；占位是否参与
-  折行取决于位置：段落中间可影响折行，段末/独占时可能不参与）。因此 Crater 对含
+  在包含它的最外层内联元素之后以兄弟 inline-block 占位（`height:0`，不抬高行盒；
+  嵌套 `span/em` 内的 ruby 会冒泡到最外层内联元素之后，不再嵌在嵌套内联盒里；
+  空 base ruby 不插入占位；占位是否参与折行仍取决于位置）。因此 Crater 对含
   注音加宽的块以 Null 的 `break_lines_with_extras` 行数模型作为下限
-  （`max(crater_lines, null_ruby_lines)`）：只保证 Crater 不低于 Null，行数对齐
-  仅在叶子元素块成立；`#text` 段与列表项段（含 `/#cont` 续段）的 Null 行数已计入
-  注音加宽，但列表项段 Crater/Null 仍系统性背离（Null 未建模列表缩进与 marker
-  宽度，且 Crater 把 margin 折入整数行盒），下限只保证 Crater ≥ Null，不保证 li
-  对齐。CSS 属性选择器只改写精确 `[id="…"]`（保留 `i` 等 flag）；
+  （`max(crater_lines, null_ruby_lines)`）：只保证 Crater 不低于 Null；叶子元素块
+  与 `#text` 段在常规宽度下已与 Null 对齐。列表项主段 marker 现在挂在 li 首个
+  文本段的 marker span 上（li 含块级子时不再被块级子撑高），但 Null 未建模列表
+  缩进与 marker 宽度、Crater 又把 margin 折入整数行盒，列表项段仍存在系统性背离；
+  `/#contN` 续段不分配 marker，Crater 直接沿用 Null 行数（不做二次布局度量）。
+  下限只保证 Crater ≥ Null，不保证 li 精确对齐。CSS 属性选择器只改写精确
+  `[id="…"]`（保留 `i` 等 flag）；
   `[id^=]`/`[id*=]` 等其它运算符保持原样，作者规则可能失配。
 - 合成文档直接丢弃 `hidden`/内联 `display:none` 子树（与 Null 可见性一致），因此
   这些节点不参与 Crater 的 `:nth-child` / `+` / `~` 兄弟序号；作者 CSS 规则

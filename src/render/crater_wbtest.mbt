@@ -40,7 +40,7 @@ test "P2 Crater：ruby 序列化插入宽度占位" {
     ruby_scale: 0.5,
   }
   let out = StringBuilder()
-  serialize_crater_dom(body, body_path, dom, out)
+  serialize_crater_dom(body, body_path, dom, out, None)
   let html = out.to_string()
   assert_true(
     html.contains("<span>漢字</span>"),
@@ -123,5 +123,49 @@ test "P2 Crater：ruby_path_subject 与 block_has_ruby_extra" {
   assert_true(
     !block_has_ruby_extra(hidden_p, hidden_map, metrics, 0.5),
     msg="隐藏子树内的 ruby 不应计入加宽",
+  )
+}
+
+///|
+/// P2：嵌套内联元素里的 ruby 占位冒泡到最外层内联元素之后；空 base 不插占位。
+test "P2 Crater：ruby 占位提到最外层内联元素之后且空 base 无占位" {
+  let serialize = fn(html : String) -> String {
+    let doc = match @xml.parse_document(html) {
+      Ok(d) => d
+      Err(_) => panic()
+    }
+    let body = match @xml.find_descendant(doc, "body") {
+      Some(b) => b
+      None => panic()
+    }
+    let body_path = @xml.path_of_first(doc, "body")
+    let dom = CraterDom::{
+      elem_markers: Map([]),
+      text_queues: Map([]),
+      text_pos: Map([]),
+      metrics: default_glyph_metrics(16.0, 0.5),
+      ruby_scale: 0.5,
+    }
+    let out = StringBuilder()
+    serialize_crater_dom(body, body_path, dom, out, None)
+    out.to_string()
+  }
+  let nested = serialize(
+    "<html><body><p>前文<span><ruby>漢字<rt>かんじょかんじょかんじょ</rt></ruby></span>後文</p></body></html>",
+  )
+  assert_true(
+    nested.contains("</span></span><span class=\"mr-ruby-pad\""),
+    msg="占位应在最外层 span 之后：" + nested,
+  )
+  assert_true(
+    !nested.contains("<span><span>漢字</span><span class=\"mr-ruby-pad\""),
+    msg="占位不应嵌在嵌套 span 内部：" + nested,
+  )
+  let empty_base = serialize(
+    "<html><body><p>前文<ruby><rt>かんじょかんじょかんじょ</rt></ruby>後文</p></body></html>",
+  )
+  assert_true(
+    !empty_base.contains("mr-ruby-pad"),
+    msg="空 base 的 ruby 不应插入占位：" + empty_base,
   )
 }
