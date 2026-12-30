@@ -22,20 +22,20 @@
 
 - [x] **XML-01** 预定义实体优先于 XHTML 词表（`src/xml/xml.mbt`）
   - `resolve_entity` 先处理 `lt/gt/amp/quot/apos` 与 `#` 字符引用，再查实体表；`decode_entities_in` 对预定义引用跳过 `replacement_has_markup_lt` 的 WFC 判断。
-  - 验证：`moon test -p moonread/moonread/src/xml`
+  - 验证：`moon test -p UNKN0WNi/moonread/src/xml`
 - [x] **XML-02** XML 1.0 §4.5 声明期构造实体替换文本（`src/xml/xml.mbt`）
   - 新增 `construct_replacement_text(raw, lenient)`：声明期把字符引用展开一次、保留一般实体引用；`prepare_replacement_markup` 不再把数字引用改写成字面标记。
   - 风险：实体值里的属性值若写 `&#60;`，strict 下按规范报 AttValue 错误（规范如此，非回归）。
-  - 验证：`moon test -p moonread/moonread/src/xml`
+  - 验证：`moon test -p UNKN0WNi/moonread/src/xml`
 - [x] **REN-01** `expected_visible_text` 的 `BLOCK_MARK` 只加在块级/列表元素后（`src/render/render.mbt`）
   - 重写为 `is_leaf_block_element` / `leaf_expected_text` / `expected_list_text` / `expected_list_item_text`，与度量侧同构，仅块级/列表/叶子块处插标记。
-  - 验证：`moon test -p moonread/moonread/src/render`
+  - 验证：`moon test -p UNKN0WNi/moonread/src/render`
 - [x] **REN-02** `collect_list` / `emit_list_item` 的 DOM 路径索引（`src/render/render.mbt`）
   - 隐藏 `li` 也消耗 `idx`；嵌套列表路径改用真实元素子序号 `child_idx`。
-  - 验证：`moon test -p moonread/moonread/src/render`
+  - 验证：`moon test -p UNKN0WNi/moonread/src/render`
 - [x] **EPUB-01** `with_ops_prefixes` 逐字匹配 + `collect_navs` XHTML 命名空间守卫（`src/epub/parse.mbt`）
   - `xmlns:` 逐字匹配、URI 大小写敏感；`collect_navs` 改用 `@xml.element_is(el, "nav", @xml.XHTML_NS)`（无命名空间的历史语料仍兼容）。
-  - 验证：`moon test -p moonread/moonread/src/epub`
+  - 验证：`moon test -p UNKN0WNi/moonread/src/epub`
 - [x] **EXP-01** 导出器 `<a href>` 控制字符剥离 + 协议白名单、SVG `<style>` / MathML `<annotation-xml>` 拦截（`tools/render_html.py`）
   - 新增 `_strip_url_control_chars` / `_url_scheme` / `_is_safe_data_type` / `_safe_nav_href`；`<a href>` 只放行 `#`、相对路径、http/https/mailto，不安全降级 `href="#"` 且不交给 `rewrite_link`；`_safe_url` 复用清洗并拒绝 `data:image/svg+xml`；`_SVG_ACTIVE` 加入 `style`、`annotation-xml`。
   - 验证（已实跑）：`python tools/test_render_html.py`
@@ -44,79 +44,79 @@
 
 - [x] **XML-03** `scan_subset` 不再静默跳过非法文本与未知声明
   - fall-through 在 strict 下对非空白字符报错（新增 `valid_entity_name`）。
-  - 验证：`moon test -p moonread/moonread/src/xml`
+  - 验证：`moon test -p UNKN0WNi/moonread/src/xml`
 - [x] **XML-04** `skip_doctype` 校验 `]`→`>` 尾部与多个 `[...]`
   - 新增 `seen_subset`：第二个 `[` / 子集内 `[` 在 strict 报错；`]` 与 `>` 之间只允许空白。
-  - 验证：`moon test -p moonread/moonread/src/xml`
+  - 验证：`moon test -p UNKN0WNi/moonread/src/xml`
 - [x] **XML-05** `validate_xml_decl` 拒绝 `standalone` 后的第 3 个伪属性、伪属性名首字符
   - 伪属性名首字符须 `is_name_start_char`；`standalone` 之后拒绝更多伪属性。
-  - 验证：`moon test -p moonread/moonread/src/xml`
+  - 验证：`moon test -p UNKN0WNi/moonread/src/xml`
 - [x] **XML-06** 子集注释/PI/`<!ENTITY>`/`<!ATTLIST>`/DeclSep 良构性
   - 注释体内 `--` 与未闭合、PI 未闭合与 `valid_pi_target`、`<!ENTITY` 关键字后 / `%` 后 / 名称后必需空白 + NCName 实体名、DeclSep `%name;` 首字符、`validate_replacement_refs` 拒绝裸 `&`/裸 `%`、`parse_attlist` 名称首字符与字段间空白。
-  - 验证：`moon test -p moonread/moonread/src/xml`
+  - 验证：`moon test -p UNKN0WNi/moonread/src/xml`
 - [x] **XML-07** PITarget 禁 `:`、`xml:lang` 优先、`xml:id`
   - `valid_pi_target` 拒绝 `:`；`attr_ci` 中 `lang` 查询优先 `xml:lang`；`plain_attr` 只查无前缀 `id`，不混用 `xml:id`。
   - 补修：`tag_is` / `attr_ci` / `element_is` / `plain_attr` 已改为大小写敏感且按展开名判定；`element_is` 不再让无命名空间元素命中带 URI 的词汇。新增 `tag_is_forgiving` / `attr_ci_forgiving` / `element_is_legacy` 三个显式兼容入口，仅用于已知脏语料路径；新增 `xml_id` / `find_by_xml_id` 独立访问器。
-  - 验证：`moon test -p moonread/moonread/src/xml`
+  - 验证：`moon test -p UNKN0WNi/moonread/src/xml`
 - [x] **XML-08** `is_xml_space` 去 `\u{0c}`、`collapse_ws` 只折叠 `#x20`、`declares_xhtml_dtd` 只看头部、`&;` lenient 恢复、`is_void_tag` 补 `meta`
-  - 验证：`moon test -p moonread/moonread/src/xml`；`moon test -p moonread/moonread/src/util`
+  - 验证：`moon test -p UNKN0WNi/moonread/src/xml`；`moon test -p UNKN0WNi/moonread/src/util`
 
 ## P2 OCF / 资源
 
 - [x] **OCF-01** `mimetype` 本地头 extra field 与加密标志（`src/zipio/fzip_adapter.mbt`）
   - `mimetype_warning` 补 `extra field length`（offset 28）与加密标志（`le16(d,6) & 1`）。
-  - 验证：`moon test -p moonread/moonread/src/zipio`
+  - 验证：`moon test -p UNKN0WNi/moonread/src/zipio`
 - [x] **OCF-02** 无 BOM UTF-16 与非 UTF-8 文本编码（`src/zipio/fzip_adapter.mbt`、`src/zipio/legacy_codecs.mbt`）
   - `utf16_endian_guess` / `cp1252_char` / `latin1_fallback` / `is_text_like_name` 支持无 BOM UTF-16 与单字节旧编码。
   - 补修：新增 Shift_JIS / GBK 全量双字节码表（`tools/gen_legacy_codecs.py` 生成），`declared_encoding` 从 XML 声明选码表；只有文本类条目走兜底，二进制图片/字体仍按字节降级。
-  - 验证：`moon test -p moonread/moonread/src/zipio`
+  - 验证：`moon test -p UNKN0WNi/moonread/src/zipio`
 - [x] **OCF-03** 消除 `build_checked_with_raw` 的 O(N²) 重编码 + `entry_count`/`total_bytes` 计入 `binaries`（`src/container/container.mbt`）
   - 用增量名称表 `seen` + `seen_index` 取代每项 `archive_with_binaries(...)` 重编码；`entry_count` / `entries` 计入 `binaries`。
   - 遗留：`raw_bytes_of` 仍是每项 O(N) 线性扫描（未引入 `Map`，仓库 src 中无 `Map[` 用法，避免编译风险）。
-  - 验证：`moon test -p moonread/moonread/src/container`
+  - 验证：`moon test -p UNKN0WNi/moonread/src/container`
 - [x] **RES-01** `has_scheme` 首字符必须 ALPHA（`src/util/path.mbt`）
-  - 验证：`moon test -p moonread/moonread/src/util`
+  - 验证：`moon test -p UNKN0WNi/moonread/src/util`
 - [x] **RES-02** forgiving-base64 填充规则 + `data:` 剥离 `#fragment`（`src/resource/resource.mbt`）
   - `forgiving_base64_len` 仅在长度整除 4 时剥离 `=`；`resolve_at_reported` 先剥 `#fragment` 再分流 `data:`/scheme。
-  - 验证：`moon test -p moonread/moonread/src/resource`
+  - 验证：`moon test -p UNKN0WNi/moonread/src/resource`
 - [x] **RES-03** 媒体类型剥离 MIME 参数 + 常用别名（`src/resource/resource.mbt`）
   - 新增 `pub fn media_type_base`，`is_markup_media`/`is_css_media`/`is_image_media`/`is_font_media` 改用它；补 `application/x-font-ttf` / `font/opentype`；`media_type_of` 补 `.m4a`/`.ogg`/`.oga`/`.webm`。
-  - 验证：`moon test -p moonread/moonread/src/resource`
+  - 验证：`moon test -p UNKN0WNi/moonread/src/resource`
 
 ## P2 EPUB / 导航 / 分页
 
 - [x] **EPUB-02** `<base href>` 根/上跳/当前目录与空 `href=""`
   - `resolve_at_reported` 允许 `/`、`../` 等目录引用规范化为归档根 `""`；`effective_base` 只认 `<head>` 内首个 `<base>`，并区分目录型（`/`、`../`、`.`）与文件型基址。
   - nav 的 `<a href="">` 按 URL 规范指向有效基址文档自身，不再报「引用为空」。
-  - 验证：`moon test -p moonread/moonread/src/epub`
+  - 验证：`moon test -p UNKN0WNi/moonread/src/epub`
 - [x] **EPUB-03** nav `hidden` 沿 `<nav>`/`<ol>`/父 `<li>` 继承（`src/epub/parse.mbt`）
   - 新增 `has_hidden_attr`；`parse_nav_list` 增加 `parent_hidden` 形参，顶层传入 `has_hidden_attr(nav) || has_hidden_attr(list)`，递归传入 `is_hidden || has_hidden_attr(list2)`。
-  - 验证：`moon test -p moonread/moonread/src/epub`
+  - 验证：`moon test -p UNKN0WNi/moonread/src/epub`
 - [x] **EPUB-04** 内置 EPUB 3.3 §7.2 保留前缀 + 用 URI 识别 `dcterms:modified` 等（`src/epub/parse.mbt`）
   - 新增 `reserved_prefix_uri`（a11y / dcterms / marc / media / onix / rendition / schema / xsd），在 `resolve_scheme_uri` 与 `resolve_property_uri` 中优先于 `package@prefix` 与 `xmlns`；`parse_opf` 对重新声明保留前缀（URI 不同）告警。
   - `meta` 分支改按展开 URI 判定：`http://purl.org/dc/terms/modified`、`http://www.idpf.org/vocab/rendition/#layout`、`.../#flow`，不再做字面前缀比对（`prop_l` 已删除，避免未使用变量告警）。
   - 行为变化：`property_uri` / `scheme_uri` 对保留前缀不再为空串；`schema:*` 走 `meta_values` 的 URI 判定分支。
-  - 验证：`moon test -p moonread/moonread/src/epub`
+  - 验证：`moon test -p UNKN0WNi/moonread/src/epub`
 - [x] **EPUB-05** 元数据细节（`src/epub/parse.mbt`、`src/epub/model.mbt`）
   - `unique-identifier` / `spine@toc` 做 `trim`；`RefineInfo.value` 折叠空白；`refine` 入参 `property` 小写化。
   - 补修：`metadata_children` 只展开 OPF 命名空间的 `dc-metadata` / `x-metadata`；`ncx_nav_lists` 合并全部 `navList`；重复 metadata/manifest/spine 告警；解析 OPF 3.0 `<bindings>` 并提供 `binding_handler_for`；多条 `meta name=cover` 逐条寻找可用条目。
-  - 验证：`moon test -p moonread/moonread/src/epub`
+  - 验证：`moon test -p UNKN0WNi/moonread/src/epub`
 - [x] **EPUB-06** spine 未解析项 `resolved`、NCX 缺 `src` 保留子树（`src/epub/parse.mbt`、`src/toc/toc.mbt`）
   - `parse_spine` 的 `resolved: content.path.length() > 0`；NCX 父 `navPoint` 缺 `content` 时仍收集子 `navPoint`。
   - 补修：`TocItem` 新增 `lang` / `purpose` / `href`，由 `NavPoint.labels[0].lang` / `purpose` / 原始 `href` 填充，公开接口已同步。
-  - 验证：`moon test -p moonread/moonread/src/epub`；`moon test -p moonread/moonread/src/toc`
+  - 验证：`moon test -p UNKN0WNi/moonread/src/epub`；`moon test -p UNKN0WNi/moonread/src/toc`
 - [x] **EPUB-07** 加密检测与 `open_with` 校验 `mimetype` 内容（`src/epub/open.mbt`、`src/epub/parse.mbt`）
   - `open_with` 精确校验 `mimetype` 内容。
   - 补修：`detect_encryption` 用 strict 解析 `encryption.xml`，失败时保守按加密处理并保留诊断；`EncryptedData` / `EncryptionMethod` / `CipherReference` 必须绑定 `http://www.w3.org/2001/04/xmlenc#`；OPF 加密标记只认 OPF 命名空间下的 `item`。样本夹具的错误命名空间已同步更正。
-  - 验证：`moon test -p moonread/moonread/src/epub`
+  - 验证：`moon test -p UNKN0WNi/moonread/src/epub`
 - [x] **REN-03** `<ruby>`/`<math>`、混合行内、块级标签补全（`src/render/render.mbt`）
   - `is_block_tag` 增补 header/footer/nav/aside/main/figcaption/dl/dt/dd/address/details/summary/caption/math；`math` / `figure` / `svg` / `table` 作为原子块；`text_of` 跳过 `<rp>`；`style_hides` 剥离 CSS 注释并支持 `!important`。
   - 补修：相邻行内元素合并进同一文本块并保留纯空白间隔；带 `id` 的行内元素保留独立路径以免锚点失效；`caption` 加入块级词汇但表格仍保持 BKTable 单块。
-  - 验证：`moon test -p moonread/moonread/src/render`
+  - 验证：`moon test -p UNKN0WNi/moonread/src/render`
 - [x] **PAG-01** `keep_chain_height` 计入 `orphan_min`、`prefix_before` 折叠空白（`src/paginate/paginate.mbt`、`src/core/core.mbt`）
   - `tail_piece_height(b, orphan_min)` 与 `keep_chain_height(..., orphan_min)` 处理链尾与零高度块；`prefix_before` 计入 `<br>` / `<img alt>` 并折叠空白。
   - 补修确认：`heading_block` 自带 `break_before: true`，`is_heading` 覆盖 h1–h6；新增测试逐项钉死 h1–h6 均强制断页。
-  - 验证：`moon test -p moonread/moonread/src/paginate`；`moon test -p moonread/moonread/src/core`；`moon test -p moonread/moonread/src/render`
+  - 验证：`moon test -p UNKN0WNi/moonread/src/paginate`；`moon test -p UNKN0WNi/moonread/src/core`；`moon test -p UNKN0WNi/moonread/src/render`
 - [x] **EXP-02** 导出器规范一致性（`tools/render_html.py`）
   - `_style_cascade` 剥 CSS 注释 + `!important` 优先；`add_common` 去重 `lang`；`parse_nav` 继承 `hidden` 并按空 `href` 指向基址；`parse_ncx` 只取直接子 `navLabel/text`；DOCTYPE 内部子集、路径越界、重名与 `mimetype` 判定均已修正。
   - 补修：`find_rootfile` / `parse_opf` / `parse_nav` / `parse_ncx` 按 OCF / OPF / DC / OPS / XHTML / NCX 展开名过滤外来入口；`meta refines` 保留在 `parse_epub` 结果；`linear="no"` 不进主章节；独立 SVG 章节内联 DOM 保留文字与锚点；章节 `<style>` 与 `.css` 样式表经转义后注入模板。
@@ -126,7 +126,7 @@
 
 - [x] **RUL-01** 选择器引号后空白、`set_attr` 前缀、`natural_cmp` 溢出保护
   - `src/rules/load.mbt`：属性选择器闭合引号后允许空白；`src/rules/apply.mbt`：`set_attr` 按完整限定名匹配（不再按 local_name 误改 `xlink:href`）；`src/util/util.mbt`：`read_num` 增加 Int32 饱和防溢出。
-  - 验证：`moon test -p moonread/moonread/src/rules`；`moon test -p moonread/moonread/src/util`
+  - 验证：`moon test -p UNKN0WNi/moonread/src/rules`；`moon test -p UNKN0WNi/moonread/src/util`
 
 ## 全量验证命令（维护者本地执行，PowerShell 5.1 不支持 `&&`）
 

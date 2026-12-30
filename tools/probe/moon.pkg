@@ -3,17 +3,17 @@
 pkgtype(kind: "executable")
 
 import {
-  "moonread/moonread/src/config",
-  "moonread/moonread/src/core",
-  "moonread/moonread/src/epub",
-  "moonread/moonread/src/jsonio",
-  "moonread/moonread/src/paginate",
-  "moonread/moonread/src/render",
-  "moonread/moonread/src/rules",
-  "moonread/moonread/src/toc",
-  "moonread/moonread/src/xml",
-  "moonread/moonread/src/util",
-  "moonread/moonread/src/zipio",
+  "UNKN0WNi/moonread/src/config",
+  "UNKN0WNi/moonread/src/core",
+  "UNKN0WNi/moonread/src/epub",
+  "UNKN0WNi/moonread/src/jsonio",
+  "UNKN0WNi/moonread/src/paginate",
+  "UNKN0WNi/moonread/src/render",
+  "UNKN0WNi/moonread/src/rules",
+  "UNKN0WNi/moonread/src/toc",
+  "UNKN0WNi/moonread/src/xml",
+  "UNKN0WNi/moonread/src/util",
+  "UNKN0WNi/moonread/src/zipio",
   "moonbitlang/x/fs",
   "moonbitlang/core/env",
 }

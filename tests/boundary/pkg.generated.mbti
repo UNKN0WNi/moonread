@@ -1,5 +1,5 @@
 // Generated using `moon info`, DON'T EDIT IT
-package "moonread/moonread/tests/boundary"
+package "UNKN0WNi/moonread/tests/boundary"
 
 import {
   "moonbitlang/core/debug",

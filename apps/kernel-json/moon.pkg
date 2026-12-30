@@ -3,7 +3,7 @@
 pkgtype(kind: "executable")
 
 import {
-  "moonread/moonread/src/core",
+  "UNKN0WNi/moonread/src/core",
   "moonbitlang/x/fs",
   "moonbitlang/core/env",
 }

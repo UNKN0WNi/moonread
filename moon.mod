@@ -1,4 +1,4 @@
-name = "moonread/moonread"
+name = "UNKN0WNi/moonread"
 
 version = "0.1.0"
 

@@ -1,10 +1,10 @@
 // Generated using `moon info`, DON'T EDIT IT
-package "moonread/moonread/src/render"
+package "UNKN0WNi/moonread/src/render"
 
 import {
+  "UNKN0WNi/moonread/src/paginate",
+  "UNKN0WNi/moonread/src/xml",
   "moonbitlang/core/debug",
-  "moonread/moonread/src/paginate",
-  "moonread/moonread/src/xml",
 }
 
 // Values

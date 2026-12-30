@@ -1,5 +1,5 @@
 // Generated using `moon info`, DON'T EDIT IT
-package "moonread/moonread/src/paginate"
+package "UNKN0WNi/moonread/src/paginate"
 
 import {
   "moonbitlang/core/debug",

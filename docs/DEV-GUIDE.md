@@ -45,8 +45,8 @@ python3 tools/corpus_check.py --require-manifest --skip-missing-books
 ```moonbit
 // 包清单：imports 列出本包依赖的其他包，路径为「模块名/目录」。
 import {
-  "moonread/moonread/src/util",
-  "moonread/moonread/src/jsonio",
+  "UNKN0WNi/moonread/src/util",
+  "UNKN0WNi/moonread/src/jsonio",
 }
 ```
 

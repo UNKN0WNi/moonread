@@ -26,16 +26,20 @@ moon check --deny-warn     # 编译检查
 moon test --target native  # 单元测试
 ```
 
-库的模块坐标是 `moonread/moonread`（发布到 mooncakes.io 后可用
-`moon add moonread/moonread@0.1.0` 引入）；也可以直接 clone 本仓库，利用
-`moon.work.json` 作为本地模块 / 工作区使用。
+库的模块坐标是 `UNKN0WNi/moonread`，已发布到 mooncakes.io（`0.1.0`）：
+
+```bash
+moon add UNKN0WNi/moonread@0.1.0
+```
+
+也可以直接 clone 本仓库，利用 `moon.work.json` 作为本地模块 / 工作区使用。
 
 维护者发布新版本前确认 `moon version --all` 的 `moonc >= v1.0.0-rc3`，然后：
 
 ```bash
 moon login          # 登录 mooncakes.io
 moon check --deny-warn
-moon publish        # 发布 moonread/moonread@<moon.mod version>
+moon publish        # 发布 UNKN0WNi/moonread@<moon.mod version>
 ```
 
 ## Quick Start

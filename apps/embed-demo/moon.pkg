@@ -3,13 +3,13 @@
 pkgtype(kind: "executable")
 
 import {
-  "moonread/moonread/src/config",
-  "moonread/moonread/src/container",
-  "moonread/moonread/src/core",
-  "moonread/moonread/src/epub",
-  "moonread/moonread/src/paginate",
-  "moonread/moonread/src/paginator",
-  "moonread/moonread/src/render",
-  "moonread/moonread/src/rules",
-  "moonread/moonread/src/toc",
+  "UNKN0WNi/moonread/src/config",
+  "UNKN0WNi/moonread/src/container",
+  "UNKN0WNi/moonread/src/core",
+  "UNKN0WNi/moonread/src/epub",
+  "UNKN0WNi/moonread/src/paginate",
+  "UNKN0WNi/moonread/src/paginator",
+  "UNKN0WNi/moonread/src/render",
+  "UNKN0WNi/moonread/src/rules",
+  "UNKN0WNi/moonread/src/toc",
 }

@@ -4,8 +4,8 @@
 // 用例表放在普通源文件里、断言放在 `_test.mbt` 里：`tests/boundary` 本身
 // 只是一个测试支撑包，四个被测包都在这里被真正引用一次。
 import {
-  "moonread/moonread/src/config",
-  "moonread/moonread/src/rules",
-  "moonread/moonread/src/bookmark",
-  "moonread/moonread/src/jsonio",
+  "UNKN0WNi/moonread/src/config",
+  "UNKN0WNi/moonread/src/rules",
+  "UNKN0WNi/moonread/src/bookmark",
+  "UNKN0WNi/moonread/src/jsonio",
 }

@@ -1,20 +1,20 @@
 // Generated using `moon info`, DON'T EDIT IT
-package "moonread/moonread/src/core"
+package "UNKN0WNi/moonread/src/core"
 
 import {
+  "UNKN0WNi/moonread/src/annotation",
+  "UNKN0WNi/moonread/src/bookmark",
+  "UNKN0WNi/moonread/src/config",
+  "UNKN0WNi/moonread/src/container",
+  "UNKN0WNi/moonread/src/epub",
+  "UNKN0WNi/moonread/src/jsonio",
+  "UNKN0WNi/moonread/src/paginate",
+  "UNKN0WNi/moonread/src/paginator",
+  "UNKN0WNi/moonread/src/render",
+  "UNKN0WNi/moonread/src/rules",
+  "UNKN0WNi/moonread/src/toc",
+  "UNKN0WNi/moonread/src/xml",
   "moonbitlang/core/debug",
-  "moonread/moonread/src/annotation",
-  "moonread/moonread/src/bookmark",
-  "moonread/moonread/src/config",
-  "moonread/moonread/src/container",
-  "moonread/moonread/src/epub",
-  "moonread/moonread/src/jsonio",
-  "moonread/moonread/src/paginate",
-  "moonread/moonread/src/paginator",
-  "moonread/moonread/src/render",
-  "moonread/moonread/src/rules",
-  "moonread/moonread/src/toc",
-  "moonread/moonread/src/xml",
 }
 
 // Values

@@ -1,5 +1,5 @@
 // Generated using `moon info`, DON'T EDIT IT
-package "moonread/moonread/src/resource"
+package "UNKN0WNi/moonread/src/resource"
 
 import {
   "moonbitlang/core/debug",
