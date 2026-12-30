@@ -382,7 +382,7 @@ E6（违反 EPUB MUST NOT）：`<!ENTITY % ext SYSTEM "http://evil/x.dtd">` → 
 
 ## 2.11 测试语料的合法性边界（2026-11-30）
 
-「我们的解析器能读」不等于「这本书合法」。此前 27 本自建样书里有一批自称标准正例，
+「我们的解析器能读」不等于「这本书合法」。此前 28 本自建样书里有一批自称标准正例，
 却含 EPUBCheck 会直接判错的写法；这类漂移只有规范检查器能兜住，所以现在把边界写死：
 
 **（1）每本样书在 `tests/fixtures/manifest.json` 里声明检查期望**
@@ -392,7 +392,7 @@ E6（违反 EPUB MUST NOT）：`<!ENTITY % ext SYSTEM "http://evil/x.dtd">` → 
 | `valid` | 必须 **0 错误**，任何一条 ERROR 都算回归 | `tools/epubcheck.py` |
 | `invalid` | 故意非法，必须**至少 1 个 ERROR**，`reason` 写明它服务于哪条容错测试 | 同上 |
 
-27 本里 **17 本声明为 `valid`，10 本声明为 `invalid`**（`malformed-opf`、
+28 本里 **18 本声明为 `valid`，10 本声明为 `invalid`**（`malformed-opf`、
 `semantic-param-entity`、`mimetype-last`、`no-container`、`broken-idref`、`encrypted`、
 `zero-chapters`、`no-nav`、`missing-creator-lang`、`semantic-namespace-foreign`）。
 这份名单就是「哪些书我们只保证读取不崩、不保证合法」的公开边界，不再靠口头约定。
@@ -441,7 +441,7 @@ python3 tools/corpus_check.py --require-manifest --require-probe
 
 ## 4. 语料来源
 
-- 27 本自建最小 EPUB：由 `tools/gen_fixtures.py` 与 `src/epub/fixture.mbt` 成对生成，Apache-2.0，见 `tests/fixtures/manifest.json`；每本的 EPUBCheck 期望（`valid` / `invalid` + 理由）也在同一份 manifest 里，由 `tools/epubcheck.py` 执行（见 §2.11）。其中 `rich-metadata.epub` 承载本文 §2.2–2.4 的合法语义样例，`internal-entities.epub` 承载 §2.6 的内部实体标题与命名空间案例，`semantic-*` 承载 §2.7–2.8 的逐条款回归；`semantic-namespace-foreign.epub` 承载 §2.9 的案例 D；`semantic-param-entity.epub` 是 §2.10 案例 E3 的非良构恢复样例（实体声明内引用参数实体）。
+- 28 本自建最小 EPUB：由 `tools/gen_fixtures.py` 与 `src/epub/fixture.mbt` 成对生成，Apache-2.0，见 `tests/fixtures/manifest.json`；每本的 EPUBCheck 期望（`valid` / `invalid` + 理由）也在同一份 manifest 里，由 `tools/epubcheck.py` 执行（见 §2.11）。其中 `rich-metadata.epub` 承载本文 §2.2–2.4 的合法语义样例，`internal-entities.epub` 承载 §2.6 的内部实体标题与命名空间案例，`semantic-*` 承载 §2.7–2.8 的逐条款回归；`semantic-namespace-foreign.epub` 承载 §2.9 的案例 D；`semantic-param-entity.epub` 是 §2.10 案例 E3 的非良构恢复样例（实体声明内引用参数实体）。
 - 2 本第三方公版 EPUB：来源 URL 与 SHA-256 钉在 `tests/corpus/manifest.json`，避免上游静默变更。
 
 ## 2026-12-10 追加决策与已知限制

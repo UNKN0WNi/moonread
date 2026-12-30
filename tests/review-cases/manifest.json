@@ -150,7 +150,7 @@
           ]
         ]
       },
-      "sha256": "e0e6948eb259655d6b2d0c5dfcc5833695f2cb4c57ba8d042bfd9be503be722d"
+      "sha256": "dd2ebed03685ea5eb3624a105896478f96543ff797dac45a480296e65838e3c7"
     },
     {
       "file": "books/epub2guide.epub",
@@ -172,7 +172,7 @@
           "Wanted"
         ]
       },
-      "sha256": "5e1cc8cdbb6e46105bee86dca38186205ddc04bf97b5b7671c142f413817722a"
+      "sha256": "eec5ae5ab00ce66550e6674dea439db1bbae53b20ab09e9a717d8984ddf37b0a"
     },
     {
       "file": "books/epub3-illustration.epub",
@@ -512,7 +512,7 @@
           "Answers"
         ]
       },
-      "sha256": "7e3200260f23b555d72bfa50fb75fa806da8f3269dedf198480e15e0b582fc90"
+      "sha256": "952cc00150ab0b95f711396ae5b533fceb1db7481bb0bcdd6553fdf34f298f21"
     },
     {
       "file": "books/ocf-prefix.epub",
@@ -536,7 +536,7 @@
           ]
         ]
       },
-      "sha256": "ec4ffe27386aab5a1c5d971646767ddfd22bcf814ef55081c8edd9c6e09ac850"
+      "sha256": "ba9c67f0a9d31df091bc7101e25c7bac09db4d88d2dab6f3813fc034e437da37"
     },
     {
       "file": "books/pageextra.epub",
@@ -607,7 +607,7 @@
           ]
         ]
       },
-      "sha256": "1ac9ded29c8d35f07083b69389d650e83be18fa8cddb9dbbe1efe734973b9ecd"
+      "sha256": "a02fb13f95ee30073ad02145caa3b81b2df53805a5e30c566abd00cc2625a350"
     },
     {
       "file": "books/tilde.epub",

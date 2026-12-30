@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import posixpath
 import shutil
 import zipfile
 from pathlib import Path
@@ -45,13 +46,15 @@ def zip_epub(files: list[tuple[str, bytes]]) -> bytes:
 
 def container_xml(opf_path: str, prefix: bool = False) -> str:
     if prefix:
+        # 复核场景 ocf-prefix：在 rootfile 上声明未使用的带连字符前缀；
+        # 属性 full-path 本身没有命名空间前缀（EPUBCheck 5.3.0 零错误）。
         return (
             '<?xml version="1.0" encoding="utf-8"?>\n'
-            '<ocf:container xmlns:ocf="urn:oasis:names:tc:opendocument:xmlns:container" version="1.0">\n'
-            '  <ocf:rootfiles>\n'
-            f'    <ocf:rootfile full-path="{opf_path}" media-type="application/oebps-package+xml"/>\n'
-            '  </ocf:rootfiles>\n'
-            '</ocf:container>\n'
+            '<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container" version="1.0">\n'
+            '  <rootfiles>\n'
+            f'    <rootfile xmlns:full-path="urn:example" full-path="{opf_path}" media-type="application/oebps-package+xml"/>\n'
+            '  </rootfiles>\n'
+            '</container>\n'
         )
     return (
         '<?xml version="1.0" encoding="utf-8"?>\n'
@@ -118,6 +121,7 @@ def build_epub3(
     extra_manifest: list[tuple[str, str, str]] | None = None,
     extra_files: list[tuple[str, str]] | None = None,
     spine_paths: list[str] | None = None,
+    nonlinear: list[str] | None = None,
     ids: tuple[str, str] = ("uid-1", "urn:uuid:00000000-0000-0000-0000-000000000001"),
     extra_identifier: tuple[str, str] | None = None,
     uid_id: str = "uid-1",
@@ -129,11 +133,11 @@ def build_epub3(
 ) -> bytes:
     css = css or {}
     extra_manifest = extra_manifest or []
+    nonlinear = nonlinear or []
     base = opf_path.rsplit("/", 1)[0] if "/" in opf_path else ""
-    base_prefix = (base + "/") if base else ""
-    # 相对 opf 的路径 helper
+    # 相对 opf 的路径 helper（允许 ../ 引用 OPF 目录外的 CSS/资源）
     def rel(p: str) -> str:
-        return p[len(base_prefix):] if base_prefix and p.startswith(base_prefix) else p
+        return posixpath.relpath(p, base) if base else p
 
     if nav_links is None:
         nav_links = [(0, title or "Start", rel(chapters[0][0]))]
@@ -167,6 +171,8 @@ def build_epub3(
         if sp not in path_to_id:
             continue
         spine_items.append(f'<itemref idref="{path_to_id[sp]}"/>')
+    for iid in nonlinear:
+        spine_items.append(f'<itemref idref="{iid}" linear="no"/>')
     dc_title_lang = f' xml:lang="{title_lang}"' if title_lang else ""
     creator_attrs = ' id="creator1"'
     meta_role = ""
@@ -242,8 +248,11 @@ def build_epub2(
     files: list[tuple[str, bytes]] = []
     ncx = (
         '<?xml version="1.0" encoding="utf-8"?>\n'
-        '<ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1">\n'
-        '<head><meta name="dtb:uid" content="urn:uuid:00000000-0000-0000-0000-000000000002"/></head>\n'
+        '<ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1" xml:lang="en">\n'
+        '<head><meta name="dtb:uid" content="urn:uuid:00000000-0000-0000-0000-000000000002"/>'
+        '<meta name="dtb:depth" content="1"/>'
+        '<meta name="dtb:totalPageCount" content="0"/>'
+        '<meta name="dtb:maxPageNumber" content="0"/></head>\n'
         '<docTitle><text>' + title + '</text></docTitle>\n'
         '<navMap><navPoint id="np1" playOrder="1"><navLabel><text>' + ncx_label +
         '</text></navLabel><content src="' + target + '"/></navPoint></navMap>\n'
@@ -275,6 +284,9 @@ def build_epub2(
             f'<head><title>{title}</title>{link}</head>\n'
             f'<body>{chapter_body}</body>\n</html>\n'
         )
+    elif link and '</head>' in chapter:
+        # 预包装的 XHTML 场景也要真正引用清单里的 CSS，避免未引用资源。
+        chapter = chapter.replace('</head>', link + '</head>', 1)
     files = [(n, d) for n, d in files if n != chapter_path]
     files.append((chapter_path, chapter.encode("utf-8")))
     guide_xml = f'  <guide>\n{guide}\n  </guide>\n' if guide else ""
@@ -462,6 +474,7 @@ def specs() -> dict[str, bytes]:
         nav_links=[(0, "Read", "read.xhtml"), (0, "Answers", "answers.xhtml")],
         extra_manifest=[("answers", "answers.xhtml", "application/xhtml+xml")],
         extra_files=[("EPUB/answers.xhtml", xhtml("<p>Answer</p>"))],
+        nonlinear=["answers"],
     )
     # 20 ocf-prefix
     out["ocf-prefix.epub"] = build_epub3(

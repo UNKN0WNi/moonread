@@ -12,7 +12,7 @@
 ```text
 tests/
 ├── fixtures/
-│   ├── epub/            27 本最小 EPUB（由 tools/gen_fixtures.py 生成）
+│   ├── epub/            28 本最小 EPUB（由 tools/gen_fixtures.py 生成）
 │   └── manifest.json    文件名、来源、许可、SHA-256 与期望值
 ├── corpus/
 │   ├── epub/            2 本第三方公版 EPUB（含 Kobo 变体）

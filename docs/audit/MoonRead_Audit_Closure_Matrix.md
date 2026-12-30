@@ -108,11 +108,11 @@
 
 | 项 | 修复 | 状态 |
 |---|---|---|
-| fixture SHA-256 | 27 本自建 + 30 本复核样本全部写入 manifest；`corpus_check.py` 把 `sha256` 列为必填并校验格式/内容 | 已修 |
+| fixture SHA-256 | 28 本自建 + 2 本公版 + 30 本复核样本全部写入 manifest；`corpus_check.py` 把 `sha256` 列为必填并校验格式/内容 | 已修 |
 | tests/README 许可与册数 | 改为如实描述复核样本许可未决；册数改为 27/2/30 | 已修 |
 | 两套 fixture 生成器对账 | `gen_fixtures.py` 生成时同步写 SHA-256，`corpus_check.py` 用内核探针 + 哈希三方对账 | 已修 |
 | 本地脚本与 CI 门禁分叉 | `scripts/ci.sh` 改为转发 `scripts/verify_all.sh` | 已修 |
-| 工具链/依赖钉版 | setup-moonbit 钉 `0.1.20261117` 并校验；cache-key 含版本；jsonschema `==4.23.0` | 已修 |
+| 工具链/依赖钉版 | setup-moonbit 钉 `0.1.20261218`（`moonc v1.0.0-rc3`）并校验；cache-key 含版本；jsonschema `==4.23.0` | 已修 |
 | z3 无哈希校验 | apt 安装走签名包；release 退路必须显式提供 `Z3_SHA256` 否则失败 | 已修 |
 | 仅 Ubuntu CI | 新增 windows-latest native smoke job | 已修 |
 | 过期数字 | DEV-GUIDE 测试数不再钉死；tests/README 册数校正 | 已修 |

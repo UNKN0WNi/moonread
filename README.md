@@ -12,7 +12,49 @@
 - **开箱即看的示范**：附带独立工具，一条命令把任意 EPUB 渲染成可翻章的单文件 HTML（仅需 Python）
 - **质量门禁**：CI 覆盖格式、四端测试、跨端一致性与数据自检
 
+## 环境要求与安装
+
+- **MoonBit 工具链**：`moonc >= v1.0.0-rc3`（CI 钉 `moon 0.1.20261218`，对应 `moonc v1.0.0-rc3+59b6157b9`；用 `moon version --all` 查看本机版本）
+- **Python 3.11+**：仅可选语料对账 / HTML 导出 / EPUBCheck 脚本需要
+- **Node.js 18+**：仅 JS 目标与 `packages/moonread-kernel` 需要
+
+```bash
+git clone https://github.com/UNKN0WNi/moonread.git
+cd moonread
+moon update                # 刷新 registry index / 拉取依赖
+moon check --deny-warn     # 编译检查
+moon test --target native  # 单元测试
+```
+
+库的模块坐标是 `moonread/moonread`（发布到 mooncakes.io 后可用
+`moon add moonread/moonread@0.1.0` 引入）；也可以直接 clone 本仓库，利用
+`moon.work.json` 作为本地模块 / 工作区使用。
+
+维护者发布新版本前确认 `moon version --all` 的 `moonc >= v1.0.0-rc3`，然后：
+
+```bash
+moon login          # 登录 mooncakes.io
+moon check --deny-warn
+moon publish        # 发布 moonread/moonread@<moon.mod version>
+```
+
 ## Quick Start
+
+### 可复现的内核示例
+
+```bash
+# 内存构造 EPUB：打开 → 目录 → 分页 → 进度往返 → 规则命中（无需外部文件）
+moon run --target native apps/embed-demo
+
+# 读取磁盘上的真实 EPUB（仓库自带夹具）并打印元数据 / 目录 / 逐章分页
+moon run --target native apps/epub-cli tests/fixtures/epub/epub3-basic.epub
+
+# 输出完整 JSON 报告（元数据、目录树、章节文本、分页、锚点落页）
+moon run --target native apps/kernel-json tests/fixtures/epub/epub3-basic.epub
+```
+
+最小嵌入示例见 [`apps/embed-demo/main.mbt`](apps/embed-demo/main.mbt)（只用 `core` API 完成
+打开书 → 读元数据 → 出目录 → 分页 → 逐页输出 → 保存/恢复进度）。
 
 ### 渲染一本 EPUB
 
@@ -46,8 +88,19 @@ CLI 统一取末位作为书路径，两个后端都能直接打开合法 EPUB�
 ### 跑示例与验证
 
 ```bash
-moon run apps/embed-demo        # 内存示例（四端）
-bash scripts/ci.sh              # 全部本地检查
+moon run --target native apps/embed-demo   # 内存示例
+moon test --target native                  # 单元测试（JS / wasm / wasm-gc 同样支持）
+moon test --target js
+moon test --target wasm
+moon test --target wasm-gc
+bash scripts/ci.sh                         # 全部本地检查（等价 CI quality + test）
+```
+
+可选重型校验（需要 Java 11+ / EPUBCheck 5.3.0 与 SMT 求解器）：
+
+```bash
+python3 tools/epubcheck.py --jar /path/to/epubcheck.jar
+bash scripts/setup_solver.sh && bash scripts/prove.sh
 ```
 
 ## Desktop app
@@ -79,6 +132,6 @@ bash scripts/ci.sh              # 全部本地检查
 
 Apache-2.0。根目录 `LICENSE` 是来自 <https://www.apache.org/licenses/LICENSE-2.0>、与 OSI 批准条目逐字节一致的未删改原文（SHA-256 `cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30`），版权归属声明见 `NOTICE`。`tools/check_license.py` 在 CI 中校验这一一致性，防止出现实质删改的变体。
 
-语料来源：27 本自建 fixture 的许可与逐本 SHA-256 见 `tests/fixtures/manifest.json`；2 本第三方公版 EPUB 的来源 URL 与 SHA-256 见 `tests/corpus/manifest.json`；30 本复核样本已全部替换为 `tools/gen_review_cases.py` 从零生成的自建 EPUB（Apache-2.0），逐本来源、许可与 SHA-256 见 `tests/review-cases/manifest.json`。全部 59 本语料都由 `tools/corpus_check.py` 校验哈希，缺失或改动即失败。
+语料来源：28 本自建 fixture 的许可与逐本 SHA-256 见 `tests/fixtures/manifest.json`；2 本第三方公版 EPUB 的来源 URL 与 SHA-256 见 `tests/corpus/manifest.json`；30 本复核样本已全部替换为 `tools/gen_review_cases.py` 从零生成的自建 EPUB（Apache-2.0），逐本来源、许可与 SHA-256 见 `tests/review-cases/manifest.json`。全部 60 本语料都由 `tools/corpus_check.py` 校验哈希，缺失或改动即失败。
 
 证据强度说明：把 30 本第三方复核样本替换为自建等价样本清除了许可隐患，但**削弱了独立第三方一致性证据**——这部分现在只能证明回归可复现，不能再作为外部样本交叉验证；当前独立对照仅剩 `tests/corpus/` 的 2 本来源明确公版 EPUB，后续应补充更多 Project Gutenberg 等公版书作为独立对照。

@@ -39,7 +39,7 @@
 
 ## 3. 测试语料
 
-`tools/gen_fixtures.py` 生成 27 本最小 EPUB，覆盖：
+`tools/gen_fixtures.py` 生成 28 本最小 EPUB，覆盖：
 
 - EPUB2 + NCX / EPUB3 + nav / 双目录 / 无目录；
 - 零章节 / 三十章节；
