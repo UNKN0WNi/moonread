@@ -4,6 +4,12 @@
 
 一个用 MoonBit 编写、可嵌入任何宿主的 EPUB / 漫画阅读内核。它解析容器格式、管理阅读语义（分页、目录、书签、进度、规则），把实际绘制交给渲染后端，并可整体编译为 wasm。
 
+## 演示视频
+
+[![MoonRead 演示视频（点击观看完整 MP4）](docs/moonread-promo-preview.gif)](https://github.com/UNKN0WNi/moonread/blob/main/docs/moonread-promo.mp4)
+
+上方为循环播放的动图预览；点击图片可打开 [完整 MP4（1920×1080，33 秒）](https://github.com/UNKN0WNi/moonread/blob/main/docs/moonread-promo.mp4)，使用 GitHub 内置视频播放器观看，或[直接下载原片](https://raw.githubusercontent.com/UNKN0WNi/moonread/main/docs/moonread-promo.mp4)。
+
 ## Features
 
 - **真实文件解析**：通过 `hustcer/fzip` 从磁盘直接解压 `.epub` / `.cbz`，解析 OPF、NCX、nav 目录与 DRM 标记
