@@ -6,9 +6,9 @@
 
 ## 演示视频
 
-[![MoonRead 演示视频（点击观看完整 MP4）](docs/moonread-promo-preview.gif)](https://github.com/UNKN0WNi/moonread/blob/main/docs/moonread-promo.mp4)
+https://github.com/user-attachments/assets/c3c75a4a-c43c-42ab-bc43-9176f2a9601d
 
-上方为循环播放的动图预览；点击图片可打开 [完整 MP4（1920×1080，33 秒）](https://github.com/UNKN0WNi/moonread/blob/main/docs/moonread-promo.mp4)，使用 GitHub 内置视频播放器观看，或[直接下载原片](https://raw.githubusercontent.com/UNKN0WNi/moonread/main/docs/moonread-promo.mp4)。
+也可[下载完整 MP4（1920×1080，33 秒）](https://raw.githubusercontent.com/UNKN0WNi/moonread/main/docs/moonread-promo.mp4)。
 
 ## Features
 
